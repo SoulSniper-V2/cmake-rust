@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 
-use super::super::{ctx::GenCtx, flags, link, osx_bundle, target as gt};
+use super::super::{ctx::GenCtx, flags, install_name, link, osx_bundle, target as gt};
 use super::pbx::{Attributes, Graph, Index, Kind, Value, attributes, references};
 use super::{CONFIGURATION, architectures, commands, escape_path, scheme, target_temp_dir};
 use crate::cache::CacheType;
@@ -347,18 +347,18 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
         let names = gt::full_name_components(&ctx, target, config, gt::ArtifactType::Runtime);
         attrs.extend(attributes([
             ("CONFIGURATION_BUILD_DIR", dir.into()),
-            ("PRODUCT_NAME", names.base.into()),
+            ("PRODUCT_NAME", names.base.clone().into()),
             ("TARGET_TEMP_DIR", temp_dir.into()),
         ]));
         if target.kind != TargetKind::ObjectLibrary {
             let prefix = if target.is_framework_on_apple() || target.is_cf_bundle_on_apple() {
-                String::new()
+                ""
             } else {
-                names.prefix
+                names.prefix.as_str()
             };
             attrs.extend(attributes([
                 ("EXECUTABLE_PREFIX", prefix.into()),
-                ("EXECUTABLE_SUFFIX", names.suffix.into()),
+                ("EXECUTABLE_SUFFIX", names.suffix.as_str().into()),
             ]));
         }
         let language = gt::linker_language(&ctx, target, config);
@@ -402,6 +402,43 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
         let link_flags = flags::link_flag_vars(&ctx, target, config, &language);
         let mut extra = link_flags.flags;
         flags::append(&mut extra, &link_flags.link_flags);
+        if target.kind == TargetKind::SharedLibrary {
+            let library = gt::names(&ctx, target, config);
+            if !target.is_framework_on_apple() && library.real != library.output {
+                let product = library
+                    .real
+                    .strip_prefix(&names.prefix)
+                    .and_then(|name| name.strip_suffix(&names.suffix))
+                    .unwrap_or(&library.real);
+                attrs.insert("PRODUCT_NAME".to_owned(), product.into());
+            }
+            let mut directory = install_name::install_name_dir_for_build_tree(&ctx, target, config);
+            if library.real != library.shared_object || directory.is_empty() {
+                let name = format!("{directory}{}", library.shared_object);
+                flags::append(&mut extra, &format!("-install_name {}", escape_path(&name)));
+                directory.clear();
+            }
+            attrs.insert(
+                "INSTALL_PATH".to_owned(),
+                directory.strip_suffix('/').unwrap_or(&directory).into(),
+            );
+            for (attribute, property, fallback) in [
+                ("DYLIB_CURRENT_VERSION", "MACHO_CURRENT_VERSION", "VERSION"),
+                (
+                    "DYLIB_COMPATIBILITY_VERSION",
+                    "MACHO_COMPATIBILITY_VERSION",
+                    "SOVERSION",
+                ),
+            ] {
+                let (major, minor, patch) = gt::target_version_fallback(target, property, fallback);
+                let version = if (major, minor, patch) == (0, 0, 0) {
+                    String::new()
+                } else {
+                    format!("{major}.{minor}.{patch}")
+                };
+                attrs.insert(attribute.to_owned(), version.into());
+            }
+        }
         let mut link_settings = vec![extra];
         link_settings.extend(
             gt::sources(&ctx, target, config)

@@ -9,7 +9,7 @@ use super::pbx::{Graph, Index};
 use super::project::shell_phase;
 use super::use_effective_platform_name;
 use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_IS_UNIX, escape_for_shell};
-use crate::state::{CustomCommand, CustomCommandKind, Target};
+use crate::state::{CustomCommand, CustomCommandKind, Target, TargetKind};
 use crate::util::{filename_name, is_on_opt, relative_if_under};
 
 fn script_variables(value: &str) -> String {
@@ -44,16 +44,17 @@ fn append_script(
         let mut line = escape_for_shell(&executable.replace("/./", "/"), flags);
         for argument in &argv[1..] {
             line.push(' ');
+            let path = argument.replace("${EFFECTIVE_PLATFORM_NAME}", "$(EFFECTIVE_PLATFORM_NAME)");
             let argument = if command.escape_old_style {
-                argument.replace(' ', "\\ ")
+                path.replace(' ', "\\ ")
             } else {
                 let flags = FLAG_IS_UNIX
-                    | if command.escape_allow_make_vars {
+                    | if command.escape_allow_make_vars || path != *argument {
                         FLAG_ALLOW_MAKE_VARIABLES
                     } else {
                         0
                     };
-                escape_for_shell(argument, flags)
+                escape_for_shell(&path, flags)
             };
             line.push_str(&argument);
         }
@@ -131,10 +132,27 @@ pub(super) fn target_phase(
     target: &Target,
     stage: CustomCommandKind,
 ) -> io::Result<Option<Index>> {
+    let symlinks = (stage == CustomCommandKind::PostBuild
+        && target.kind == TargetKind::SharedLibrary
+        && !target.is_framework_on_apple())
+    .then(|| CustomCommand {
+        kind: stage,
+        makefile: target.makefile,
+        command_lines: vec![vec![
+            ctx.var_safe(target.makefile, "CMAKE_COMMAND"),
+            "-E".to_owned(),
+            "cmake_symlink_library".to_owned(),
+            format!("$<TARGET_FILE:{}>", target.name),
+            format!("$<TARGET_SONAME_FILE:{}>", target.name),
+            format!("$<TARGET_LINKER_LIBRARY_FILE:{}>", target.name),
+        ]],
+        ..CustomCommand::default()
+    });
     let commands: Vec<_> = target
         .custom_commands
         .iter()
         .filter(|command| command.kind == stage)
+        .chain(symlinks.as_ref())
         .collect();
     if commands.is_empty() {
         return Ok(None);

@@ -12,6 +12,7 @@ The validation host is the arm64 Namespace devbox `exhibit-mac`, running macOS
 | `ef2d2a7` | Passed | — | — | — | 5788/5845 |
 | `c969124` | Passed | 1269/1283 | 525/538 | 109/178 | — |
 | `98e80b9` | Passed | — | 534/538 | — | 5797/5845 |
+| `c021628` | Passed | 1269/1283 | 534/538 | 109/178 | — |
 
 The initial candidate had five compile errors across four files. Darwin
 does not expose Linux's `pipe2` or `__errno_location`, and its `mode_t`
@@ -111,6 +112,8 @@ to the generated install script. With `7e5c89b`, both CMake binaries built
 and installed an iOS app bundle and its C++ static library with Xcode.
 Before the change, the candidate failed the iOS compiler probe because
 its Clang command replaced Xcode's selected SDK with the SDK name.
+The completed suite logs on `7e5c89b` scored 41/64 for CMakePackage and
+36/52 for XcodeProject-Device, up from 3/64 and 3/52 on `ef2d2a7`.
 
 Xcode now exposes the multi-config global property used by modules such
 as GoogleTest. Before the property change, GoogleTest reached 84/100 on
@@ -119,7 +122,19 @@ settings use the selected wrapper and framework version, with a static
 Mach-O type for static frameworks.
 Kitware's `Tests/Simple` built with both binaries before this change.
 Kitware's `Tests/Framework` reproduced the candidate's wrapper path and
-signing failures. Validation of the framework change is pending.
+signing failures. On `c021628`, Xcode built the shared and static
+frameworks at the same paths as the oracle. The complete project still
+failed because an ExternalProject custom-command cycle was detected.
+All five Xcode tree cases configured on `c021628`. The raw comparisons
+were 0/5 exact, with 3, 32, 31, 58, and 61 differing files in
+`basic/none`, `basic/c_libs`, `platform/darwin_app`,
+`Tests/Simple`, and `Tests/Framework`, respectively.
+The completed suite logs on `c021628` scored 100/100 for GoogleTest
+and 33/38 for Framework, up from 3/100 and 7/38 on `ef2d2a7`.
+
+Versioned shared libraries use Xcode's Mach-O version settings. The
+post-build phase creates the soname and linker-name symlinks used by
+downstream targets. Native validation is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set
