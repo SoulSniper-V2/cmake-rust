@@ -79,6 +79,18 @@ fn errno_location() -> *mut libc::c_int {
     }
 }
 
+/// `ULONG_MAX`: C `unsigned long` is 32 bits on Windows (LLP64).
+pub const C_ULONG_MAX: u64 = if cfg!(windows) {
+    u32::MAX as u64
+} else {
+    u64::MAX
+};
+
+/// Whether `value` is beyond C `ULONG_MAX` (strtoul's ERANGE).
+pub fn exceeds_c_ulong(value: u64) -> bool {
+    cfg!(windows) && value > u64::from(u32::MAX)
+}
+
 /// C `strtol(value, &end, 10)` semantics: (parsed, fully consumed).
 pub fn strtol(value: &str, base: i32) -> (i64, bool) {
     let Ok(c) = CString::new(value) else {

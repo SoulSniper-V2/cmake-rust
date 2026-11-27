@@ -232,7 +232,8 @@ fn separate_arguments_command(interp: &mut Interp, args: &[String]) -> CmdResult
     }
 
     // split command given
-    if native_command {
+    // NATIVE_COMMAND: WINDOWS_COMMAND rules on Windows, UNIX_COMMAND elsewhere.
+    if native_command && !cfg!(windows) {
         unix_command = true;
     }
     let mut values = if unix_command {

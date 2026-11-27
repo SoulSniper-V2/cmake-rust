@@ -3696,7 +3696,7 @@ fn str_to_ulong(text: &str) -> Option<u64> {
             .checked_add(u64::from(bytes[index] - b'0'))?;
         index += 1;
     }
-    if index == digits || index != bytes.len() {
+    if index == digits || index != bytes.len() || crate::util::exceeds_c_ulong(value) {
         return None;
     }
     Some(value)

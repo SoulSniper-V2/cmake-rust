@@ -60,10 +60,14 @@ def run(binary, script, args, env_extra):
         except subprocess.TimeoutExpired:
             code, out, err = "timeout", b"", b""
         def norm(data):
-            data = (data.replace(os.fsencode(work), b"<WORK>")
-                        .replace(os.fsencode(work).replace(b"\\", b"/"), b"<WORK>")
-                        .replace(os.fsencode(binary.parent.parent), b"<PREFIX>")
-                        .replace(os.fsencode(DATA_ROOT), b"<ROOT>"))
+            # Each path in its native and forward-slash spellings, longest
+            # first (CMake reports Windows paths with '/').
+            paths = ((work, b"<WORK>"), (binary.parent.parent, b"<PREFIX>"),
+                     (Path(DATA_ROOT), b"<ROOT>"))
+            for path, token in sorted(paths, key=lambda item: -len(os.fsencode(item[0]))):
+                native = os.fsencode(path)
+                for spelling in (native, native.replace(b"\\", b"/")):
+                    data = data.replace(spelling, token)
             # cmGeneratedFileStream temporaries end in a random hex suffix.
             return re.sub(rb"\.tmp[0-9a-f]{5}\b", b".tmp<R>", data)
         return code, norm(out), norm(err)

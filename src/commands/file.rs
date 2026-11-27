@@ -976,11 +976,9 @@ fn different(interp: &mut Interp, args: &[String]) -> CmdResult {
     Ok(())
 }
 
+/// `cmFileTimes(source).Store(dest)`.
 fn copy_times(source: &str, dest: &str) -> io::Result<()> {
-    let meta = fs::metadata(source)?;
-    let (actime, _) = crate::platform::atime(&meta);
-    let (modtime, _) = crate::platform::mtime(&meta);
-    crate::platform::set_file_times(dest, actime, modtime)
+    crate::platform::copy_file_times(source, dest)
 }
 
 /// `kwsys::SystemTools::CopyFileAlways`.

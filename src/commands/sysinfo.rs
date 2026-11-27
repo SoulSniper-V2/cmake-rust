@@ -119,6 +119,25 @@ fn site_name(interp: &mut Interp, args: &[String]) -> CmdResult {
     let command = interp
         .read_definition("HOSTNAME")
         .unwrap_or_else(find_hostname_program);
+    // Windows: the ComputerName registry value; no hostname command runs.
+    #[cfg(windows)]
+    {
+        let _ = command;
+        let name = crate::platform::read_registry_value(
+            "HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Control\\ComputerName\\ComputerName;ComputerName",
+            crate::platform::KeyWow64::Default,
+        )
+        .unwrap_or_else(|| "unknown".to_owned());
+        interp.add_cache_def(
+            output,
+            Some(&name),
+            Some("Name of the computer/site where compile is being run"),
+            CacheType::String,
+            false,
+        );
+        return Ok(());
+    }
+    #[cfg_attr(windows, allow(unreachable_code))]
     let name = if is_off(&command) {
         None
     } else {

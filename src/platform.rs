@@ -1629,3 +1629,72 @@ pub fn remove_file(path: &str) -> io::Result<()> {
         }
     }
 }
+
+/// `cmFileTimes(source).Store(dest)`: on Windows the creation, access and
+/// write `FILETIME`s at full precision; elsewhere `stat` seconds through
+/// `utime`.
+pub fn copy_file_times(source: &str, dest: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+            GetFileTime, OPEN_EXISTING, SetFileTime,
+        };
+        const GENERIC_READ: u32 = 0x8000_0000;
+        let zero = FILETIME {
+            dwLowDateTime: 0,
+            dwHighDateTime: 0,
+        };
+        let (mut created, mut accessed, mut written) = (zero, zero, zero);
+        let src = wide_extended_path(source);
+        // SAFETY (all calls): NUL-terminated paths, valid FILETIME pointers,
+        // handles closed before returning.
+        let handle = unsafe {
+            CreateFileW(
+                src.as_ptr(),
+                GENERIC_READ,
+                FILE_SHARE_READ,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let ok = unsafe { GetFileTime(handle, &mut created, &mut accessed, &mut written) } != 0;
+        let error = io::Error::last_os_error();
+        unsafe { CloseHandle(handle) };
+        if !ok {
+            return Err(error);
+        }
+        let dst = wide_extended_path(dest);
+        let handle = unsafe {
+            CreateFileW(
+                dst.as_ptr(),
+                FILE_WRITE_ATTRIBUTES,
+                0,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let ok = unsafe { SetFileTime(handle, &created, &accessed, &written) } != 0;
+        let error = io::Error::last_os_error();
+        unsafe { CloseHandle(handle) };
+        if ok { Ok(()) } else { Err(error) }
+    }
+    #[cfg(not(windows))]
+    {
+        let meta = std::fs::metadata(source)?;
+        let (actime, _) = atime(&meta);
+        let (modtime, _) = mtime(&meta);
+        set_file_times(dest, actime, modtime)
+    }
+}
