@@ -8,7 +8,7 @@ The validation host is the arm64 Namespace devbox `exhibit-mac`, running macOS
 |---|---|---:|---:|---:|---:|
 | `843b9f8174e8` | Failed | Blocked | Blocked | Blocked | Blocked |
 | `f6b84658dbde7` | Passed | 1263/1283 | 514/538 | 47/178 | Unscored |
-| Darwin libraries and XCFramework slices | Passed | 1269/1283 | 526/538 | Running | Running |
+| `cdee797` | Passed | 1269/1283 | 526/538 | 109/178 | 5774/5845 |
 
 The initial candidate had five compile errors across four files. Darwin
 does not expose Linux's `pipe2` or `__errno_location`, and its `mode_t`
@@ -31,6 +31,18 @@ and pass CTest on Ninja, Ninja Multi-Config, and Unix Makefiles (6/6 tests).
 The restored devbox uses a workspace-local Ninja 1.13.1 because its original
 Homebrew Ninja did not survive suspension. Scores from the resumed run
 before restoring Ninja do not measure successful Ninja configurations.
+The restored Ninja RunCMake report counted 71 candidate failures and excluded
+102 cases for which the oracle did not establish a passing verdict. Gaps
+include Apple text stubs, Mach-O runtime dependency collection, Swift
+compilation and host libarchive's Zstandard support.
+
+The initial Rust Xcode port writes the OpenStep project graph, caches target
+and project IDs, sets per-configuration settings, and writes shared schemes,
+workspace preferences and the regeneration makefile. It uses the installed
+`xcodebuild` for compiler probes and builds. The Linux tests verify a keyed
+target ID against the Xcode oracle. Mac testing of the new generator is
+pending. Source-level custom commands, several target build phases and
+options, and full Apple build-setting and scheme parity remain open.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set
@@ -47,3 +59,7 @@ The default Xcode oracle configuration is Release (`--build-config`).
 Linux gates passed for the portability change. The counts were 941/941 Rust
 tests, 1283/1283 difftest, 538/538 clitest, and 178/178 projdiff. Formatting
 and release Clippy with warnings denied also passed.
+
+Linux gates for the initial Xcode port passed with 942/942 Rust tests,
+1283/1283 difftest, 538/538 clitest, and 178/178 projdiff. The trace-filter
+change also passed the audited Linux RunCMake.add_library suite (22/22).

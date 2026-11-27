@@ -129,6 +129,17 @@ fn mark_generator(text: &str, generator: &str) -> String {
 }
 
 fn generator_documentation(text: &str) -> String {
+    let apple_text;
+    let text = if cfg!(target_os = "macos") {
+        apple_text = text.replacen(
+            "  CodeBlocks - Ninja",
+            "  Xcode                        = Generate Xcode project files.\n  CodeBlocks - Ninja",
+            1,
+        );
+        apple_text.as_str()
+    } else {
+        text
+    };
     let generator = std::env::var("CMAKE_GENERATOR").unwrap_or_default();
     if generator.is_empty() {
         return text.to_owned();
@@ -176,6 +187,9 @@ fn load_environment_presets(options: &mut ConfigureOptions) {
 }
 
 pub(crate) fn known_generator(name: &str) -> bool {
+    if cfg!(target_os = "macos") && name == "Xcode" {
+        return true;
+    }
     GENERATORS.lines().any(|line| {
         line.get(2..)
             .and_then(|tail| tail.split_once(" = "))
@@ -2009,7 +2023,8 @@ fn build(argv: &[String], cwd: &str) -> i32 {
         eprintln!("Error: could not find CMAKE_GENERATOR in Cache");
         return 1;
     };
-    if !matches!(generator, "Ninja" | "Ninja Multi-Config" | "Unix Makefiles") {
+    let xcode = cfg!(target_os = "macos") && generator == "Xcode";
+    if !xcode && !matches!(generator, "Ninja" | "Ninja Multi-Config" | "Unix Makefiles") {
         eprintln!("Error: could not create CMAKE_GENERATOR \"{generator}\"");
         return 1;
     }
@@ -2018,7 +2033,9 @@ fn build(argv: &[String], cwd: &str) -> i32 {
         ("CMAKE_GENERATOR_PLATFORM", "platform"),
         ("CMAKE_GENERATOR_TOOLSET", "toolset"),
     ] {
-        if let Some(value) = cache.value(key).filter(|value| !value.is_empty()) {
+        if !(xcode && setting == "toolset")
+            && let Some(value) = cache.value(key).filter(|value| !value.is_empty())
+        {
             let message = format!(
                 "Generator\n  {generator}\ndoes not support {setting} specification, but {setting}\n  {value}\nwas specified."
             );
@@ -2059,6 +2076,50 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
     let mut command = Vec::new();
     if verbose {
         println!("Change Dir: '{}'", options.dir);
+    }
+    if generator == "Xcode" {
+        let project = cache.value("CMAKE_PROJECT_NAME").unwrap_or_default();
+        let sysroot = cache.value("CMAKE_OSX_SYSROOT").unwrap_or_default();
+        let run = |targets: &[String], action: &str| {
+            for command in
+                crate::generator::xcode::commands(crate::generator::xcode::BuildRequest {
+                    directory: dir,
+                    project,
+                    make_program,
+                    config: &options.config,
+                    targets,
+                    jobs: options.jobs,
+                    native: &options.native,
+                    sysroot,
+                })
+            {
+                if verbose {
+                    println!("\nRun {action} Command(s): {}", quote_command(&command));
+                }
+                match Command::new(&command[0])
+                    .args(&command[1..])
+                    .current_dir(dir)
+                    .status()
+                {
+                    Ok(status) if status.success() => {}
+                    Ok(status) => return status.code().unwrap_or(1),
+                    Err(error) => {
+                        cmcmd::error(format!(
+                            "Generator: execution of xcodebuild failed: {error}"
+                        ));
+                        return 1;
+                    }
+                }
+            }
+            0
+        };
+        if options.clean_first {
+            let status = run(&["clean".to_owned()], "Clean");
+            if status != 0 {
+                return status;
+            }
+        }
+        return run(&options.targets, "Build");
     }
     if generator == "Unix Makefiles" {
         if verbose {

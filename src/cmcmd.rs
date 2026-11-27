@@ -236,6 +236,17 @@ fn capabilities(args: &[String]) -> i32 {
     // registration order (without extra generators). File API
     // versions follow the 4.1 protocol. The debugger flag reflects this build
     // (cmDebugger support is compiled in).
+    let mut generators = vec![
+        serde_json::json!({"extraGenerators": ["Kate"], "name": "Ninja Multi-Config", "platformSupport": false, "toolsetSupport": false}),
+        serde_json::json!({"extraGenerators": [
+            "CodeBlocks", "CodeLite", "Eclipse CDT4", "Kate", "Sublime Text 2"
+        ], "name": "Ninja", "platformSupport": false, "toolsetSupport": false}),
+    ];
+    if cfg!(target_os = "macos") {
+        generators.insert(0, serde_json::json!({
+            "extraGenerators": [], "name": "Xcode", "platformSupport": false, "toolsetSupport": true
+        }));
+    }
     println!(
         "{}",
         serde_json::json!({
@@ -247,12 +258,7 @@ fn capabilities(args: &[String]) -> i32 {
                 {"kind": "cmakeFiles", "version": [{"major": 1, "minor": 1}]},
                 {"kind": "toolchains", "version": [{"major": 1, "minor": 0}]}
             ] },
-            "generators": [
-                {"extraGenerators": ["Kate"], "name": "Ninja Multi-Config", "platformSupport": false, "toolsetSupport": false},
-                {"extraGenerators": [
-                    "CodeBlocks", "CodeLite", "Eclipse CDT4", "Kate", "Sublime Text 2"
-                ], "name": "Ninja", "platformSupport": false, "toolsetSupport": false}
-            ],
+            "generators": generators,
             "serverMode": false,
             "tls": true,
             "version": {

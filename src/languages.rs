@@ -115,6 +115,12 @@ fn set_language_enabled_maps(interp: &mut Interp, lang: &str) {
 fn find_make_program(interp: &mut Interp) -> bool {
     let current = interp.get_def("CMAKE_MAKE_PROGRAM").map(str::to_owned);
     let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja");
+    if generator == "Xcode" {
+        if current.as_deref().is_none_or(util::is_off) {
+            interp.set_def("CMAKE_MAKE_PROGRAM", crate::generator::xcode::build_tool());
+        }
+        return true;
+    }
     if current.as_deref().is_none_or(util::is_off) {
         let module = if generator == "Unix Makefiles" {
             "CMakeUnixFindMake.cmake"
@@ -185,8 +191,16 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
     // for single-configuration generators and "${CONFIGURATION}" for
     // multi-configuration generators.
     let multi_config = interp.ext.multi_config;
+    let xcode = interp.get_def("CMAKE_GENERATOR") == Some("Xcode");
     if multi_config {
-        interp.set_def("CMAKE_CFG_INTDIR", "${CONFIGURATION}");
+        interp.set_def(
+            "CMAKE_CFG_INTDIR",
+            if xcode {
+                crate::generator::xcode::CONFIGURATION
+            } else {
+                "${CONFIGURATION}"
+            },
+        );
         // cmGlobalNinjaGenerator::EnableLanguage ->
         // cmMakefile::InitCMAKE_CONFIGURATION_TYPES.
         if interp.get_def("CMAKE_CONFIGURATION_TYPES").is_none() {
@@ -195,7 +209,14 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             } else {
                 std::env::var("CMAKE_CONFIGURATION_TYPES").ok()
             };
-            let def = env.unwrap_or_else(|| "Debug;Release;RelWithDebInfo".to_owned());
+            let def = env.unwrap_or_else(|| {
+                if xcode {
+                    "Debug;Release;MinSizeRel;RelWithDebInfo"
+                } else {
+                    "Debug;Release;RelWithDebInfo"
+                }
+                .to_owned()
+            });
             interp.add_cache_def(
                 "CMAKE_CONFIGURATION_TYPES",
                 Some(&def),
@@ -285,7 +306,9 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
         read(interp, &path);
     }
     if read_system {
-        let generator = if interp.ext.multi_config {
+        let generator = if xcode {
+            "Xcode"
+        } else if interp.ext.multi_config {
             "Ninja Multi-Config"
         } else {
             "Ninja"
@@ -310,7 +333,7 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             return;
         }
         let toolset = interp.get_safe("CMAKE_GENERATOR_TOOLSET");
-        if !toolset.is_empty() {
+        if !xcode && !toolset.is_empty() {
             let text = format!(
                 "Generator\n  {generator}\ndoes not support toolset specification, but toolset\n  {toolset}\nwas specified."
             );

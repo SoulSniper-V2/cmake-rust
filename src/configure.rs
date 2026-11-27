@@ -951,10 +951,23 @@ fn actual_configure(
         .as_deref()
         .and_then(crate::generator::extra::split_generator_name)
         .map_or_else(
-            || (resolved.clone().unwrap_or_else(|| "Ninja".to_owned()), None),
+            || {
+                let default = if cfg!(target_os = "macos") {
+                    "Unix Makefiles"
+                } else {
+                    "Ninja"
+                };
+                (resolved.clone().unwrap_or_else(|| default.to_owned()), None)
+            },
             |(extra, global)| (global, Some(extra)),
         );
-    if generator != "Ninja" && generator != "Ninja Multi-Config" && generator != "Unix Makefiles" {
+    let xcode = generator == "Xcode" && cfg!(target_os = "macos");
+    if !xcode
+        && !matches!(
+            generator.as_str(),
+            "Ninja" | "Ninja Multi-Config" | "Unix Makefiles"
+        )
+    {
         let name = resolved.as_deref().unwrap_or(&generator);
         let mut message = format!("Could not create named generator {name}");
         if crate::cli::known_generator(name) {
@@ -967,7 +980,7 @@ fn actual_configure(
         system_error(Some(interp), &message);
         return -1;
     }
-    interp.ext.multi_config = generator == "Ninja Multi-Config";
+    interp.ext.multi_config = xcode || generator == "Ninja Multi-Config";
     interp.ext.no_progress = options.no_progress;
     // cmake::ActualConfigure compares the generator's full name with the
     // cached CMAKE_GENERATOR/CMAKE_EXTRA_GENERATOR pair.
@@ -1097,6 +1110,9 @@ fn actual_configure(
         interp.issue_at(MessageType::DeprecationWarning, &message, &[]);
     }
     let start = Instant::now();
+    if xcode && !crate::generator::xcode::setup(interp) {
+        return -1;
+    }
     configure_root(interp, &source_list);
     check_reserved_global_targets(interp);
     if let Some(api) = file_api {
@@ -1422,7 +1438,19 @@ pub fn try_compile_project(
     let mut output = format!("Change Dir: '{bindir}'\n");
     let make = inner.get_safe("CMAKE_MAKE_PROGRAM");
     let generator = inner.get_safe("CMAKE_GENERATOR");
-    let command = if generator == "Unix Makefiles" {
+    let command = if generator == "Xcode" {
+        crate::generator::xcode::commands(crate::generator::xcode::BuildRequest {
+            directory: std::path::Path::new(bindir),
+            project: &inner.get_safe("CMAKE_PROJECT_NAME"),
+            make_program: &make,
+            config: &outer.get_safe("CMAKE_TRY_COMPILE_CONFIGURATION"),
+            targets: &[target_name.to_owned()],
+            jobs: None,
+            native: &[],
+            sysroot: &inner.get_safe("CMAKE_OSX_SYSROOT"),
+        })
+        .remove(0)
+    } else if generator == "Unix Makefiles" {
         let mut command = vec![
             inner.cmake_command.clone(),
             "-E".to_owned(),

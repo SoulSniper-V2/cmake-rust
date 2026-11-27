@@ -880,7 +880,8 @@ impl<'a> GenCtx<'a> {
                 self.error(Vec::new(), format!("Unable to write build files: {error}"));
             }
         };
-        if self.interp.get_def("CMAKE_GENERATOR") == Some("Unix Makefiles") {
+        let generator = self.interp.get_def("CMAKE_GENERATOR");
+        if matches!(generator, Some("Unix Makefiles" | "Xcode")) {
             // The Makefile generator writes the install rules, test files and
             // build export sets before its local generators.
             for dir in 0..self.interp.makefiles.len() {
@@ -892,7 +893,11 @@ impl<'a> GenCtx<'a> {
             report(super::export::write_build_exports(self));
             // cmGlobalGenerator::Generate runs every local generator even
             // after an earlier error (for example from an evaluation file).
-            super::makefile::generate(self);
+            if generator == Some("Xcode") {
+                report(super::xcode::generate(self));
+            } else {
+                super::makefile::generate(self);
+            }
         } else {
             // cmGlobalGenerator::Generate runs every local generator and
             // writes TargetDirectories.txt even after an earlier error (for

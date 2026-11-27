@@ -45,6 +45,7 @@ pub mod target;
 pub mod tests;
 pub mod trace;
 mod verify_header_sets;
+pub(crate) mod xcode;
 
 #[cfg(test)]
 mod oracle_tests;
@@ -58,6 +59,7 @@ use crate::interp::Interp;
 /// success.
 pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let multi_config = interp.get_def("CMAKE_GENERATOR") == Some("Ninja Multi-Config");
+    let xcode = interp.get_def("CMAKE_GENERATOR") == Some("Xcode");
     ninja::MULTI_CONFIG.set(multi_config);
     if multi_config {
         // cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables.
@@ -159,6 +161,15 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
         interp.ext.gen_default_file_config = default_file_config;
         interp.ext.gen_cross_configs = cross_configs;
         interp.ext.gen_default_configs = default_configs;
+    } else if xcode {
+        interp.ext.gen_configs =
+            crate::util::expand_list(&interp.get_safe("CMAKE_CONFIGURATION_TYPES"), false);
+        interp.ext.gen_default_file_config = interp
+            .ext
+            .gen_configs
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Debug".to_owned());
     } else {
         for name in [
             "CMAKE_DEFAULT_BUILD_TYPE",
@@ -216,6 +227,13 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     run_build_database_actions(interp, &mut expand_output_genex);
     // cmLocalGenerator::TraceDependencies for every directory.
     trace::trace_dependencies(interp);
+    if xcode && let Err(error) = xcode::prepare_guids(interp) {
+        crate::configure::system_error(
+            Some(interp),
+            &format!("Unable to create Xcode object IDs: {error}"),
+        );
+        return -1;
+    }
     let (computed, mut diagnostics) = {
         let ctx = ctx::GenCtx::new(interp);
         let (computed, generated) = ctx.check_and_generate(&autogen);
@@ -261,6 +279,19 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     }
     // cmake::Generate: "Generating done" precedes the error-flag check.
     if interp.error {
+        return -1;
+    }
+    if xcode
+        && let Err(error) = interp.cache.save(
+            std::path::Path::new(&interp.home_binary),
+            &interp.cmake_command,
+            crate::interp::VERSION,
+        )
+    {
+        crate::configure::system_error(
+            Some(interp),
+            &format!("Unable to save Xcode object IDs: {error}"),
+        );
         return -1;
     }
     if let Err(error) = install::write_install_index(&ctx::GenCtx::new(interp)) {
