@@ -89,6 +89,10 @@ def run(binary, case, *, oracle):
             except subprocess.TimeoutExpired:
                 result[f"step {index}"] = "timeout"
                 continue
+            except OSError as error:
+                # For example an earlier step removed this step's cwd.
+                result[f"step {index}"] = f"spawn error: {error.strerror}"
+                continue
             # Configure/generate wall time is the one nondeterministic field
             # of a project run; RunCMake's expectations accept any value too.
             stdout = re.sub(

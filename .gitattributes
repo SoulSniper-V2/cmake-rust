@@ -1,0 +1,4 @@
+# Keep every file byte-exact on all platforms: embedded help texts
+# (include_str!) and differential test fixtures must not gain CRLF line
+# endings from core.autocrlf on Windows checkouts.
+* -text
