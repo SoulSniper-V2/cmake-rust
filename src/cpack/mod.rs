@@ -333,10 +333,10 @@ fn make_directory(path: &str, mode: Option<u32>) -> bool {
     if fs::create_dir_all(path).is_err() {
         return false;
     }
-    #[cfg(unix)]
+    // kwsys MakeDirectory(path, mode): SetPermissions after creating it
+    // (on Windows `_wchmod`, which only affects the read-only bit).
     if let Some(mode) = mode {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        let _ = crate::platform::set_permissions(path, mode);
     }
     true
 }
@@ -1070,8 +1070,7 @@ impl Generator {
                     let _ = fs::create_dir_all(parent);
                 }
                 let _ = fs::remove_file(&link);
-                #[cfg(unix)]
-                if std::os::unix::fs::symlink(&target, &link).is_err() {
+                if crate::platform::create_symlink(&target, &link).is_err() {
                     log.error(&format!("Cannot create symlink: {rel}--> {target}"));
                     return false;
                 }

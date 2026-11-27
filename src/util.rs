@@ -264,9 +264,15 @@ pub fn filename_path(path: &str) -> String {
     }
 }
 
-/// `cmSystemTools::GetFilenameName`.
+/// `cmSystemTools::GetFilenameName`: kwsys splits on `/`, and also on `\`
+/// on Windows.
 pub fn filename_name(path: &str) -> String {
-    match path.rfind('/') {
+    let found = if cfg!(windows) {
+        path.rfind(['/', '\\'])
+    } else {
+        path.rfind('/')
+    };
+    match found {
         Some(index) => path[index + 1..].to_owned(),
         None => path.to_owned(),
     }

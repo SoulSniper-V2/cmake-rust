@@ -82,7 +82,7 @@ fn strftime_component(tm: &libc::tm, flag: u8) -> String {
     crate::bytes::decode(&crate::timeutil::strftime(&format, tm))
 }
 /// `cmTimestamp::CreateTimestampFromTimeT`.
-fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
+pub(crate) fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
     let format = if format.is_empty() {
         if utc {
             "%Y-%m-%dT%H:%M:%SZ".to_owned()
@@ -106,7 +106,14 @@ fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
             // unknown flags pass through as literal "%X".
             match c2 {
                 b'a' | b'A' | b'b' | b'B' | b'd' | b'H' | b'I' | b'j' | b'm' | b'M' | b'S'
-                | b'U' | b'V' | b'w' | b'y' | b'Y' | b'%' | b'Z' | b'z' => {
+                | b'U' | b'V' | b'w' | b'y' | b'Y' | b'%' => {
+                    result.extend_from_slice(strftime_component(&tm, c2).as_bytes());
+                }
+                // Without glibc, 'struct tm' may not carry the time zone, so
+                // upstream hard-codes the UTC result of %Z and %z.
+                b'Z' if utc && !cfg!(target_env = "gnu") => result.extend_from_slice(b"GMT"),
+                b'z' if utc && !cfg!(target_env = "gnu") => result.extend_from_slice(b"+0000"),
+                b'Z' | b'z' => {
                     result.extend_from_slice(strftime_component(&tm, c2).as_bytes());
                 }
                 b's' => {

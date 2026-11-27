@@ -490,6 +490,8 @@ fn dynamic_system_information() -> (f64, f64) {
             _ => {}
         }
     }
+    // libuv's uv_loadavg reports zeros on Windows.
+    #[cfg_attr(windows, allow(unused_mut))]
     let mut load = 0.0;
     #[cfg(unix)]
     // SAFETY: getloadavg receives space for one f64 and at most one value.

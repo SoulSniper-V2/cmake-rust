@@ -90,9 +90,21 @@ fn timestamp() -> u64 {
     }
     #[cfg(windows)]
     {
-        // Rust's Instant uses QueryPerformanceCounter; profiling only needs
-        // monotonic differences, not an epoch.
-        return std::time::Instant::now().elapsed().as_micros() as u64;
+        // MSVC steady_clock: the performance counter scaled to nanoseconds.
+        use windows_sys::Win32::System::Performance::{
+            QueryPerformanceCounter, QueryPerformanceFrequency,
+        };
+        let (mut counter, mut frequency) = (0i64, 0i64);
+        // SAFETY: valid out-pointers.
+        unsafe {
+            QueryPerformanceFrequency(&mut frequency);
+            QueryPerformanceCounter(&mut counter);
+        }
+        let frequency = frequency.max(1) as i128;
+        let counter = counter as i128;
+        let nanos =
+            counter / frequency * 1_000_000_000 + counter % frequency * 1_000_000_000 / frequency;
+        (nanos / 1_000) as u64
     }
 }
 

@@ -288,7 +288,7 @@ pub fn collapse_from_cwd(path: &str) -> String {
 pub(super) fn real_path(path: &str) -> String {
     #[cfg(windows)]
     {
-        return crate::platform::full_path_name(path);
+        crate::platform::get_real_path(path, unix_slashes)
     }
     #[cfg(unix)]
     {
@@ -470,7 +470,8 @@ fn get_filename_component(interp: &mut Interp, args: &[String]) -> CmdResult {
         };
         path.replace_range(start..=start + end, "/registry");
     }
-    let name = path.rsplit('/').next().unwrap_or_default();
+    let name = crate::util::filename_name(&path);
+    let name = name.as_str();
     let action = args[2].as_str();
     let mut store_args = "";
     let mut program_args = "";

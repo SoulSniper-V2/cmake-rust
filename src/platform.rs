@@ -69,14 +69,12 @@ pub(crate) fn wide_extended_path(value: &str) -> Vec<u16> {
         out.extend_from_slice(&full);
     } else if len >= 2 && full[0] == b'\\' as u16 && full[1] == b'\\' as u16 {
         if len >= 4 && full[2] == b'?' as u16 && full[3] == b'\\' as u16 {
-            if len >= 8
+            let unc = len >= 8
                 && full[4] == b'U' as u16
                 && full[5] == b'N' as u16
                 && full[6] == b'C' as u16
-                && full[7] == b'\\' as u16
-            {
-                out.extend_from_slice(&full);
-            } else if len >= 6 && alpha(full[4]) && full[5] == b':' as u16 {
+                && full[7] == b'\\' as u16;
+            if unc || (len >= 6 && alpha(full[4]) && full[5] == b':' as u16) {
                 out.extend_from_slice(&full);
             } else if len >= 5 {
                 push_str(&mut out, "\\\\?\\UNC\\");
@@ -99,33 +97,6 @@ pub(crate) fn wide_extended_path(value: &str) -> Vec<u16> {
     }
     out.push(0);
     out
-}
-
-/// kwsys Windows `Realpath`: `GetFullPathNameW` with the fixed MAX_PATH
-/// buffer used upstream. On failure or overflow the input is returned when no
-/// error string is requested, exactly as upstream callers observe it.
-#[cfg(windows)]
-pub(crate) fn full_path_name(path: &str) -> String {
-    use std::os::windows::ffi::OsStringExt;
-    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
-
-    const MAX_PATH: usize = 260;
-    let input = wide_os(path, true);
-    let mut buffer = vec![0u16; MAX_PATH];
-    // SAFETY: input is NUL-terminated and buffer is valid for MAX_PATH units.
-    let written = unsafe {
-        GetFullPathNameW(
-            input.as_ptr(),
-            MAX_PATH as u32,
-            buffer.as_mut_ptr(),
-            std::ptr::null_mut(),
-        )
-    } as usize;
-    if written == 0 || written >= MAX_PATH {
-        return path.to_owned();
-    }
-    let os = std::ffi::OsString::from_wide(&buffer[..written]);
-    crate::bytes::decode_os(&os).replace('\\', "/")
 }
 
 /// `cmsys::SystemTools::TestFileAccess`.
@@ -161,6 +132,27 @@ fn access_impl(path: &str, mut mode: i32) -> bool {
     let wide = wide_extended_path(path);
     // SAFETY: wide is NUL-terminated and lives for the call.
     unsafe { waccess(wide.as_ptr(), mode) == 0 }
+}
+
+/// `cmsys::SystemTools::FileExists`: `access(R_OK)` on POSIX; on Windows the
+/// path's attributes can be read.
+pub fn file_exists(path: &str) -> bool {
+    if path.is_empty() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        access(path, ACCESS_READ)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileAttributesW, INVALID_FILE_ATTRIBUTES,
+        };
+        let wide = wide_extended_path(path);
+        // SAFETY: wide is NUL-terminated and lives for the call.
+        unsafe { GetFileAttributesW(wide.as_ptr()) != INVALID_FILE_ATTRIBUTES }
+    }
 }
 
 /// `cmsys::SystemTools::FileIsExecutable`.
@@ -459,10 +451,7 @@ pub fn set_file_times(path: &str, actime: i64, modtime: i64) -> io::Result<()> {
         if unsafe { libc::wutime(wide.as_ptr(), &mut time) } == 0 {
             Ok(())
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::Other,
-                "cannot set file times",
-            ))
+            Err(io::Error::other("cannot set file times"))
         }
     }
 }
@@ -954,4 +943,122 @@ fn windows_rename_file(old: &str, new: &str, replace: bool) -> Result<(), Rename
     Err(RenameFailure::Failure(status_text(
         &io::Error::from_raw_os_error(last as i32),
     )))
+}
+
+/// libuv `uv_fs_realpath` on Windows (`fs__realpath`): the final path of the
+/// opened file or directory, without the `\\?\` (or `\\?\UNC\`) prefix.
+#[cfg(windows)]
+fn uv_fs_realpath(path: &str) -> io::Result<String> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS, GetFinalPathNameByHandleW,
+        OPEN_EXISTING, VOLUME_NAME_DOS,
+    };
+    let wide = wide_os(path, true);
+    // SAFETY: NUL-terminated path; the handle is closed below.
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            0,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let result = (|| {
+        // SAFETY: valid handle; a null buffer queries the length.
+        let length =
+            unsafe { GetFinalPathNameByHandleW(handle, std::ptr::null_mut(), 0, VOLUME_NAME_DOS) };
+        if length == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut buffer = vec![0u16; length as usize + 1];
+        // SAFETY: the buffer holds `length` characters plus a NUL.
+        let written = unsafe {
+            GetFinalPathNameByHandleW(handle, buffer.as_mut_ptr(), length, VOLUME_NAME_DOS)
+        };
+        if written == 0 {
+            return Err(io::Error::from_raw_os_error(6)); // ERROR_INVALID_HANDLE
+        }
+        let mut text: Vec<u16> = buffer[..written as usize].to_vec();
+        let unc: Vec<u16> = "\\\\?\\UNC\\".encode_utf16().collect();
+        let long: Vec<u16> = "\\\\?\\".encode_utf16().collect();
+        if text.starts_with(&unc) {
+            text.drain(..6);
+            text[0] = u16::from(b'\\');
+        } else if text.starts_with(&long) {
+            text.drain(..4);
+        } else {
+            return Err(io::Error::from_raw_os_error(6));
+        }
+        Ok(crate::bytes::decode_os(&std::ffi::OsString::from_wide(
+            &text,
+        )))
+    })();
+    // SAFETY: the handle was opened above.
+    unsafe { CloseHandle(handle) };
+    result
+}
+
+/// `cmSystemTools::GetRealPathResolvingWindowsSubst` (no error message):
+/// the libuv real path in forward slashes, or the input unchanged when it
+/// cannot be resolved, with an upper-case drive letter.
+#[cfg(windows)]
+fn get_real_path_resolving_windows_subst(path: &str, unix_slashes: fn(&str) -> String) -> String {
+    let mut resolved = match uv_fs_realpath(path) {
+        Ok(real) => unix_slashes(&real),
+        Err(_) => path.to_owned(),
+    };
+    if resolved.len() > 1 && resolved.as_bytes()[1] == b':' {
+        resolved.replace_range(..1, &resolved[..1].to_ascii_uppercase());
+    }
+    resolved
+}
+
+/// `cmSystemTools::GetRealPath` on Windows: the libuv real path, restoring a
+/// `subst` drive prefix the input used.
+#[cfg(windows)]
+pub fn get_real_path(path: &str, unix_slashes: fn(&str) -> String) -> String {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static SUBST: Mutex<Option<HashMap<u8, String>>> = Mutex::new(None);
+    let mut resolved = get_real_path_resolving_windows_subst(path, unix_slashes);
+    let (rb, pb) = (resolved.as_bytes(), path.as_bytes());
+    if rb.len() >= 2
+        && rb[1] == b':'
+        && pb.len() >= 2
+        && pb[1] == b':'
+        && !rb[0].eq_ignore_ascii_case(&pb[0])
+    {
+        let drive = pb[0].to_ascii_uppercase();
+        let maybe_subst = format!("{}:/", drive as char);
+        let resolved_subst = {
+            let mut map = SUBST.lock().unwrap_or_else(|poison| poison.into_inner());
+            map.get_or_insert_with(HashMap::new)
+                .entry(drive)
+                .or_insert_with(|| {
+                    get_real_path_resolving_windows_subst(&maybe_subst, unix_slashes)
+                })
+                .clone()
+        };
+        let ns = resolved_subst.len();
+        let np = resolved.len();
+        if ns > 0 {
+            if ns == np && resolved == resolved_subst {
+                resolved = maybe_subst;
+            } else if ns < np
+                && resolved.as_bytes()[ns] == b'/'
+                && resolved.starts_with(&resolved_subst)
+            {
+                resolved.replace_range(..=ns, &maybe_subst);
+            }
+        }
+    }
+    resolved
 }

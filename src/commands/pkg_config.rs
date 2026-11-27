@@ -2,7 +2,6 @@
 //! command with EXTRACT, POPULATE and IMPORT subcommands.
 
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::io::Read;
 use std::path::Path;
 
@@ -31,19 +30,12 @@ fn has_env(name: &str) -> bool {
     std::env::var_os(name).is_some()
 }
 
-fn cstring(text: &str) -> Option<CString> {
-    CString::new(text).ok()
-}
-
 /// `cmSystemTools::FileExists` (POSIX `access(path, R_OK)`).
 fn file_exists(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
-    match cstring(path) {
-        Some(c) => unsafe { libc::access(c.as_ptr(), crate::platform::ACCESS_READ) == 0 },
-        None => false,
-    }
+    crate::platform::file_exists(path)
 }
 
 /// `cmSystemTools::FileIsDirectory` (stat + S_ISDIR).
@@ -59,10 +51,7 @@ fn file_is_executable(path: &str) -> bool {
     if file_is_directory(path) {
         return false;
     }
-    match cstring(path) {
-        Some(c) => unsafe { libc::access(c.as_ptr(), crate::platform::ACCESS_EXECUTE) == 0 },
-        None => false,
-    }
+    crate::platform::file_is_executable(path)
 }
 
 /// `SystemToolsStatic::FindName`: first `dir/name` that `FileExists`.

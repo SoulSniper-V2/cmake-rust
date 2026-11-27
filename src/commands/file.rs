@@ -832,51 +832,9 @@ fn timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
     Ok(())
 }
 
+/// `cmTimestamp::CreateTimestampFromTimeT`, shared with string(TIMESTAMP).
 fn format_timestamp(seconds: i64, micros: i64, format: &str, utc: bool) -> String {
-    let converted = if utc {
-        crate::timeutil::gmtime(seconds)
-    } else {
-        crate::timeutil::localtime(seconds)
-    };
-    let Some(tm) = converted else {
-        return String::new();
-    };
-    let format = if format.is_empty() {
-        if utc {
-            "%Y-%m-%dT%H:%M:%SZ"
-        } else {
-            "%Y-%m-%dT%H:%M:%S"
-        }
-    } else {
-        format
-    };
-    let mut result = String::new();
-    let mut chars = format.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            result.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('s') => result.push_str(&seconds.to_string()),
-            Some('f') => result.push_str(&format!("{micros:06}")),
-            Some(ch) if "aAbBdHIjmMSUVwyY%Zz".contains(ch) => {
-                let specifier = [b'%', ch as u8, 0];
-                // The format is NUL terminated and tm is initialized for this timestamp.
-                let specifier =
-                    unsafe { std::ffi::CStr::from_bytes_with_nul_unchecked(&specifier) };
-                result.push_str(&crate::bytes::decode(&crate::timeutil::strftime(
-                    specifier, &tm,
-                )));
-            }
-            Some(ch) => {
-                result.push('%');
-                result.push(ch);
-            }
-            None => result.push('%'),
-        }
-    }
-    result
+    super::string::misc::create_timestamp(seconds, micros as u32, format, utc)
 }
 
 fn configure(interp: &mut Interp, args: &[String]) -> CmdResult {

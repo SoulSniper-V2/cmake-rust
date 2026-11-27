@@ -622,16 +622,13 @@ impl HostInformation {
             crate::bytes::decode(&buffer)
         };
         let host = computer_name(ComputerNamePhysicalDnsHostname);
-        info.os.insert("OS_NAME".into(), "Windows".into());
-        info.os.insert("OS_RELEASE".into(), String::new());
-        info.os.insert("OS_VERSION".into(), String::new());
+        info.os.insert("OS_NAME", "Windows".into());
+        info.os.insert("OS_RELEASE", String::new());
+        info.os.insert("OS_VERSION", String::new());
+        info.os.insert("OS_PLATFORM", std::env::consts::ARCH.into());
+        info.os.insert("HOSTNAME", host);
         info.os
-            .insert("OS_PLATFORM".into(), std::env::consts::ARCH.into());
-        info.os.insert("HOSTNAME".into(), host);
-        info.os.insert(
-            "FQDN_WINDOWS".into(),
-            computer_name(ComputerNameDnsFullyQualified),
-        );
+            .insert("FQDN_WINDOWS", computer_name(ComputerNameDnsFullyQualified));
 
         // SAFETY: sys_info is a valid output object.
         let mut system_info: SYSTEM_INFO = unsafe { std::mem::zeroed() };

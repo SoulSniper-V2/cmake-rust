@@ -96,6 +96,7 @@ const ALL_ATTRS: [TermAttr; 19] = [
 
 // List of known `TERM` names that support VT100 escape sequences, sorted as
 // in cmStdIoStream.cxx.
+#[cfg(unix)]
 const VT100_NAMES: [&str; 56] = [
     "Eterm",
     "alacritty",
@@ -192,6 +193,7 @@ fn term_env() -> Option<TermKind> {
     None
 }
 
+#[cfg(unix)]
 fn term_is_vt100() -> bool {
     let Some(term) = std::env::var_os("TERM") else {
         return false;
@@ -312,6 +314,7 @@ pub fn print_err_then_plain(attrs: TermAttrSet, text: &str, plain: &str) {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn vt100_names_are_sorted() {
         assert!(VT100_NAMES.is_sorted());

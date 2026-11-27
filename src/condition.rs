@@ -188,12 +188,9 @@ fn level1(interp: &mut Interp, list: &mut Vec<CArg>, _error: &mut CondError) -> 
     true
 }
 
+/// `cmSystemTools::TestFileAccess`.
 fn access(path: &str, mode: i32) -> bool {
-    let Ok(c) = std::ffi::CString::new(path) else {
-        return false;
-    };
-    // SAFETY: valid NUL-terminated path.
-    unsafe { libc::access(c.as_ptr(), mode) == 0 }
+    crate::platform::access(path, mode)
 }
 
 fn match_key(arg: &CArg, keys: &[&str]) -> usize {

@@ -251,7 +251,7 @@ pub fn command_line_length_limit() -> i64 {
     {
         // cmSystemTools::CalculateCommandLineLengthLimit: cmd.exe's 8191
         // WCHAR limit is the constraining command line length on Windows.
-        return 8191;
+        8191
     }
     #[cfg(unix)]
     {
