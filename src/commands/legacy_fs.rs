@@ -1,6 +1,5 @@
 //! Filename components and the legacy filesystem commands.
 
-use std::ffi::{CStr, CString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;

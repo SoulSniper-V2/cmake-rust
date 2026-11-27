@@ -5,6 +5,8 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -480,7 +482,7 @@ fn run_pipeline(
                     .as_ref()
                     .map(Sink::as_stdio)
                     .transpose()?
-                    .unwrap_or_else(|| Stdio::null()),
+                    .unwrap_or_else(Stdio::null),
             );
             None
         } else {
@@ -493,7 +495,7 @@ fn run_pipeline(
                 .as_ref()
                 .map(Sink::as_stdio)
                 .transpose()?
-                .unwrap_or_else(|| Stdio::null()),
+                .unwrap_or_else(Stdio::null),
         );
         stages.0.push(match cmd.spawn() {
             Ok(child) => Stage::Running(child),

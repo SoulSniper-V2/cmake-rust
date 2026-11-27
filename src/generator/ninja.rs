@@ -264,7 +264,7 @@ pub fn command_line_length_limit() -> i64 {
             let arg_max = if arg_max < 1000 { 0 } else { arg_max - 1000 };
             limit = limit.min(arg_max);
         }
-        return limit;
+        limit
     }
 }
 

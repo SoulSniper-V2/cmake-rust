@@ -86,7 +86,7 @@ fn timestamp() -> u64 {
         };
         // SAFETY: valid out-pointer.
         unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) };
-        return (now.tv_sec as u64) * 1_000_000 + (now.tv_nsec as u64) / 1_000;
+        (now.tv_sec as u64) * 1_000_000 + (now.tv_nsec as u64) / 1_000
     }
     #[cfg(windows)]
     {

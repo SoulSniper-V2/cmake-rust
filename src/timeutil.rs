@@ -66,6 +66,7 @@ pub fn localtime(time: i64) -> Option<Tm> {
 
 #[cfg(windows)]
 unsafe extern "C" {
+    #[link_name = "strftime"]
     fn win_strftime(
         output: *mut libc::c_char,
         size: libc::size_t,

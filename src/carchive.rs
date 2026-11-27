@@ -990,10 +990,10 @@ fn list_item_verbose(la: &La, entry: LaEntry) {
 
 fn format_date(timestamp: libc::time_t) -> String {
     let now = crate::timeutil::time();
-    let Some(tm) = crate::timeutil::localtime(timestamp as i64) else {
+    let Some(tm) = crate::timeutil::localtime(timestamp) else {
         return String::new();
     };
-    let format = if (timestamp as i64).abs_diff(now) > 365 * 86400 / 2 {
+    let format = if timestamp.abs_diff(now) > 365 * 86400 / 2 {
         c"%e %b  %Y"
     } else {
         c"%e %b %H:%M"

@@ -845,9 +845,7 @@ fn format_timestamp(seconds: i64, micros: i64, format: &str, utc: bool) -> Strin
             Some('f') => result.push_str(&format!("{micros:06}")),
             Some(ch) if "aAbBdHIjmMSUVwyY%Zz".contains(ch) => {
                 let specifier = [b'%', ch as u8, 0];
-                let mut buffer = [0; 16];
-                // The format is NUL terminated, the output buffer has 16 bytes,
-                // and ptr points to the initialized tm for this timestamp.
+                // The format is NUL terminated and tm is initialized for this timestamp.
                 let specifier =
                     unsafe { std::ffi::CStr::from_bytes_with_nul_unchecked(&specifier) };
                 result.push_str(&crate::bytes::decode(&crate::timeutil::strftime(
