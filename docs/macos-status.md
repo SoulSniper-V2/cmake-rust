@@ -11,6 +11,7 @@ The validation host is the arm64 Namespace devbox `exhibit-mac`, running macOS
 | `cdee797` | Passed | 1269/1283 | 526/538 | 109/178 | 5774/5845 |
 | `ef2d2a7` | Passed | — | — | — | 5788/5845 |
 | `c969124` | Passed | 1269/1283 | 525/538 | 109/178 | — |
+| `98e80b9` | Passed | — | 534/538 | — | 5797/5845 |
 
 The initial candidate had five compile errors across four files. Darwin
 does not expose Linux's `pipe2` or `__errno_location`, and its `mode_t`
@@ -68,7 +69,8 @@ project in Xcode using a generated C source, a per-source definition, and
 a post-build command, then passed CTest (1/1 each). All five Xcode tree
 comparisons configured successfully, with 0/5 exact trees. Shared
 custom command ownership, DEPFILE, other settings, and exact tree parity
-remain open. The full Xcode RunCMake run on `ef2d2a7` is in progress.
+remain open. The full Xcode RunCMake run on `ef2d2a7` passed 4464/5415
+scored cases, with 113 additional oracle failures excluded.
 The focused run on `c969124` passed 25/48 scored cases. The oracle's
 XcodeProject suite timed out before producing 22 other verdicts.
 
@@ -82,10 +84,19 @@ Xcode now reads the toolset after the toolchain file and issues invalid
 toolset diagnostics from the project call. Its install index follows the
 single-list format used by the oracle. Darwin CLI help reflects the
 generators registered by the native oracle, and the capabilities
-comparison includes Xcode on Darwin. Native checks are pending.
+comparison includes Xcode on Darwin. GeneratorToolset passed 9/9 in Xcode.
+The toolchain and invalid build-system smoke checks matched the oracle.
+The full Ninja rerun passed 5797/5845. Remaining Ninja failures are led by
+Swift (27 cases).
 Linux project comparison initially passed 177/178 with a
 `try_compile/try_run_output_variable` stderr difference. The isolated
 case and the full rerun passed (1/1 and 178/178).
+
+Xcode object consumers use the native per-configuration object paths
+and set linker or libtool flags for object-library contents. Ordinary
+external object files are included in the frameworks build phase.
+Linux gates passed with 942/942 Rust tests, 1283/1283 difftest, 538/538
+clitest, and 178/178 projdiff. Native validation is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

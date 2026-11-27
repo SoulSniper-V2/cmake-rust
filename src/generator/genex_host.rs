@@ -82,6 +82,42 @@ impl<'c, 'a> CtxHost<'c, 'a> {
             _ => Some(ArtifactType::Runtime),
         }
     }
+
+    fn object_paths(
+        &self,
+        name: &str,
+        config: &str,
+        directory: fn(&GenCtx, &Target, &str) -> String,
+    ) -> Result<Vec<String>, String> {
+        let target = self
+            .find(name)
+            .ok_or_else(|| format!("No target \"{name}\""))?;
+        let objects: Vec<String> = if target.imported {
+            gt::mapped_import_config(target, config)
+                .and_then(|info| info.location)
+                .map(|list| crate::util::expand_list(list, false))
+                .unwrap_or_default()
+        } else {
+            let dir = directory(self.ctx, target, config);
+            gt::sources(self.ctx, target, config)
+                .iter()
+                .filter(|source| source.kind == SourceKind::ObjectSource)
+                .map(|source| format!("{dir}{}", source.object_name))
+                .chain(
+                    super::ispc::target_object_names(self.ctx, target, config)
+                        .into_iter()
+                        .map(|name| format!("{dir}{name}")),
+                )
+                .collect()
+        };
+        // cmMakefile::AddTargetObject in the referencing directory.
+        let mut registry = self.ctx.target_objects.borrow_mut();
+        for object in &objects {
+            let path = crate::util::collapse_full_path(object, "");
+            registry.insert((self.dir, path), target.name.clone());
+        }
+        Ok(objects)
+    }
 }
 
 impl GenexHost for CtxHost<'_, '_> {
@@ -294,35 +330,26 @@ impl GenexHost for CtxHost<'_, '_> {
             .collect())
     }
 
-    fn target_objects(&self, name: &str, config: &str) -> Result<Vec<String>, String> {
-        let target = self
-            .find(name)
-            .ok_or_else(|| format!("No target \"{name}\""))?;
-        let objects: Vec<String> = if target.imported {
-            gt::mapped_import_config(target, config)
-                .and_then(|info| info.location)
-                .map(|list| crate::util::expand_list(list, false))
-                .unwrap_or_default()
-        } else {
-            let dir = gt::object_directory(self.ctx, target, config);
-            gt::sources(self.ctx, target, config)
-                .iter()
-                .filter(|source| source.kind == SourceKind::ObjectSource)
-                .map(|source| format!("{dir}{}", source.object_name))
-                .chain(
-                    super::ispc::target_object_names(self.ctx, target, config)
-                        .into_iter()
-                        .map(|name| format!("{dir}{name}")),
-                )
-                .collect()
-        };
-        // cmMakefile::AddTargetObject in the referencing directory.
-        let mut registry = self.ctx.target_objects.borrow_mut();
-        for object in &objects {
-            let path = crate::util::collapse_full_path(object, "");
-            registry.insert((self.dir, path), target.name.clone());
+    fn known_object_location(&self, name: &str) -> Result<(), String> {
+        if self.ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+            && let Some(target) = self.find(name)
+            && super::xcode::object_arch(self.ctx, target).contains('$')
+        {
+            return Err(" under Xcode with multiple architectures".to_owned());
         }
-        Ok(objects)
+        Ok(())
+    }
+
+    fn target_objects(&self, name: &str, config: &str) -> Result<Vec<String>, String> {
+        self.object_paths(name, config, gt::object_directory)
+    }
+
+    fn target_objects_for_buildsystem(
+        &self,
+        name: &str,
+        config: &str,
+    ) -> Result<Vec<String>, String> {
+        self.object_paths(name, config, gt::buildsystem_object_directory)
     }
 
     fn variable(&self, name: &str) -> Option<String> {

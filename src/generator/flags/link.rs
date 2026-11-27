@@ -35,10 +35,13 @@ pub fn link_flag_vars(ctx: &GenCtx, target: &Target, config: &str, language: &st
         TargetKind::SharedLibrary => "SHARED",
         TargetKind::ModuleLibrary => "MODULE",
         TargetKind::StaticLibrary => "STATIC",
+        TargetKind::ObjectLibrary if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") => {
+            "STATIC"
+        }
         _ => return result,
     };
     let config_var = format!("CMAKE_{kind}_LINKER_FLAGS");
-    if target.kind == TargetKind::StaticLibrary {
+    if kind == "STATIC" {
         append(&mut flags, &inputs.config_flags(&config_var));
         for name in [
             "STATIC_LIBRARY_FLAGS".to_owned(),

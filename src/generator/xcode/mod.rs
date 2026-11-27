@@ -11,10 +11,81 @@ use std::process::Command;
 
 use crate::interp::Interp;
 use crate::messages::MessageType;
+use crate::state::Target;
+use crate::util::{expand_list, is_on};
+
+use super::ctx::GenCtx;
 
 pub(crate) use project::{generate, prepare_guids};
 
 pub(crate) const CONFIGURATION: &str = "$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)";
+
+pub(super) fn target_temp_dir(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    format!(
+        "{}/build/{}.build/{config}",
+        ctx.interp.home_binary, target.name
+    )
+}
+
+pub(super) fn architectures(ctx: &GenCtx, directory: usize) -> Vec<String> {
+    let archs = expand_list(&ctx.var_safe(directory, "CMAKE_OSX_ARCHITECTURES"), false);
+    if archs.is_empty() {
+        expand_list(
+            &ctx.var_safe(directory, "_CMAKE_APPLE_ARCHS_DEFAULT"),
+            false,
+        )
+    } else {
+        archs
+    }
+}
+
+/// The target architecture used in cmGlobalXCodeGenerator's object paths.
+pub(super) fn object_arch(ctx: &GenCtx, target: &Target) -> String {
+    let current_arch = "$(CURRENT_ARCH)";
+    match expand_list(
+        target.props.get("OSX_ARCHITECTURES").unwrap_or_default(),
+        false,
+    )
+    .as_slice()
+    {
+        [arch] => return arch.clone(),
+        [] => {}
+        _ => return current_arch.to_owned(),
+    }
+    let archs = architectures(ctx, target.makefile);
+    let effective_platform = ctx
+        .interp
+        .global_props
+        .get("XCODE_EMIT_EFFECTIVE_PLATFORM_NAME")
+        .map_or_else(
+            || {
+                crate::apple::Sdk::of(&ctx.var_safe(target.makefile, "CMAKE_OSX_SYSROOT"))
+                    != crate::apple::Sdk::MacOs
+            },
+            is_on,
+        );
+    match archs.as_slice() {
+        _ if effective_platform => current_arch.to_owned(),
+        [arch] => arch.clone(),
+        [] => ctx.var(target.makefile, "CMAKE_XCODE_ARCHS").map_or_else(
+            || current_arch.to_owned(),
+            |archs| archs.split(';').next().unwrap_or_default().to_owned(),
+        ),
+        _ => current_arch.to_owned(),
+    }
+}
+
+/// Build settings use the Xcode placeholder. Install and export scripts
+/// substitute the default object directory and the selected configuration.
+pub(super) fn object_directory(ctx: &GenCtx, target: &Target, config: Option<&str>) -> String {
+    let (config, subdir) = config.map_or(
+        (CONFIGURATION, "$(OBJECT_FILE_DIR_normal:base)"),
+        |config| (config, "Objects-normal"),
+    );
+    let temp_dir = target_temp_dir(ctx, target, config);
+    let arch = object_arch(ctx, target);
+    format!("{temp_dir}/{subdir}/{arch}/")
+}
 
 pub(crate) fn build_tool() -> String {
     std::env::var_os("PATH")

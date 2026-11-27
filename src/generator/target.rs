@@ -839,6 +839,9 @@ pub fn target_compile_pdb(ctx: &GenCtx, target: &Target, config: &str) -> String
 /// configuration's intermediate directory: "." for a single configuration,
 /// and `${CONFIGURATION}`, which `ExpandCFGIntDir` replaces, otherwise.
 pub fn object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        return super::xcode::object_directory(ctx, target, Some(config));
+    }
     if ctx.multi_config && !config.is_empty() {
         return format!("{}/{config}/", support_directory(ctx, target));
     }
@@ -849,6 +852,15 @@ pub fn object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
         format!("{}/", support_directory(ctx, target))
     } else {
         format!("{}/./", support_directory(ctx, target))
+    }
+}
+
+/// Object paths to use in generated rules, which Xcode expands during builds.
+pub(super) fn buildsystem_object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        super::xcode::object_directory(ctx, target, None)
+    } else {
+        object_directory(ctx, target, config)
     }
 }
 
@@ -1819,6 +1831,9 @@ fn object_file_name(
     language: &str,
     property: &impl Fn(&str, &str) -> Option<String>,
 ) -> String {
+    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        return format!("{}.o", crate::util::filename_without_last_extension(path));
+    }
     let mut name = object_stem(ctx, target, path);
     let pch = property(path, "PCH_EXTENSION");
     if property(path, "UNITY_SOURCE_FILE").is_some() || pch.is_some() || name.contains("cmake_pch")
@@ -2228,7 +2243,7 @@ fn collect_sources(
                     expand_list(list.unwrap_or_default(), false)
                 } else {
                     let object_dir =
-                        collapse_full_path(&object_directory(ctx, library, config), "");
+                        collapse_full_path(&buildsystem_object_directory(ctx, library, config), "");
                     sources(ctx, library, config)
                         .iter()
                         .filter(|source| source.kind == SourceKind::ObjectSource)
