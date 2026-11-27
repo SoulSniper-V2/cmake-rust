@@ -98,6 +98,24 @@ pub(crate) fn makefile_link_line(
         .unwrap_or_default()
 }
 
+/// Xcode executes link rules in the source directory. Keep the full build
+/// artifact paths in OTHER_LDFLAGS.
+pub(crate) fn xcode_link_line(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+) -> LinkLine {
+    let query = Query {
+        base_computer: true,
+        link_script_shell: true,
+        ..Query::new(ctx, config, language)
+    };
+    link_information(ctx, target, config, language)
+        .map(|info| information::line(&query, target, &info))
+        .unwrap_or_default()
+}
+
 pub fn link_line(ctx: &GenCtx, target: &Target, config: &str, language: &str) -> LinkLine {
     let query = Query::new(ctx, config, language);
     link_information(ctx, target, config, language)

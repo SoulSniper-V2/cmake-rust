@@ -36,13 +36,25 @@ The restored Ninja RunCMake report counted 71 candidate failures and excluded
 include Apple text stubs, Mach-O runtime dependency collection, Swift
 compilation and host libarchive's Zstandard support.
 
-The initial Rust Xcode port writes the OpenStep project graph, caches target
-and project IDs, sets per-configuration settings, and writes shared schemes,
-workspace preferences and the regeneration makefile. It uses the installed
-`xcodebuild` for compiler probes and builds. The Linux tests verify a keyed
-target ID against the Xcode oracle. Mac testing of the new generator is
-pending. Source-level custom commands, several target build phases and
-options, and full Apple build-setting and scheme parity remain open.
+The initial Rust Xcode port (`bb2977e`) writes the OpenStep project graph,
+caches target and project IDs, sets per-configuration settings, and writes
+shared schemes, workspace preferences and the regeneration makefile. It uses
+the installed `xcodebuild` for compiler probes and builds. A single-target
+C executable configured and built with Xcode 27, passed CTest (1/1), and
+emitted the pinned oracle's keyed target GUID. Raw Xcode tree comparisons
+were 0/5 exact, with successful configure on four of the five projects.
+They still include upstream-generated random object IDs.
+The Xcode RunCMake baseline before generator support was 725/5415.
+With the initial port, the XcodeProject and GeneratorToolset suites passed
+32/66 scored cases. The baseline preceded restoration of the workspace
+Ninja path, so suites that switch generators used a different environment.
+
+A separate executable linked to a static library exposed a relative link
+path that Xcode resolved against the source directory. The follow-up uses
+absolute artifact paths, expands the Ninja TAPI rule's SDK and tool
+placeholders, and includes the Xcode install and regeneration inputs.
+Source-level custom commands, several target build phases and options,
+and full Apple build-setting and scheme parity remain open.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set
