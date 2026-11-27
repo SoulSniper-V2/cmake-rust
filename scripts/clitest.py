@@ -23,6 +23,10 @@ sys.dont_write_bytecode = True
 from difftest import DATA_ROOT, ORACLE, ROOT, TEST_PATH
 
 
+class Unrepresentable(Exception):
+    """A case argument that the platform cannot pass on a command line."""
+
+
 def run(binary, case, *, oracle):
     with tempfile.TemporaryDirectory(prefix="clitest.") as temp:
         work = Path(temp).resolve()
@@ -31,7 +35,12 @@ def run(binary, case, *, oracle):
             if isinstance(value, dict) and "hex" in value:
                 # os.fsdecode uses surrogateescape on POSIX, so subprocess
                 # encodes the argument back to the exact original bytes.
-                return os.fsdecode(bytes.fromhex(value["hex"]))
+                try:
+                    return os.fsdecode(bytes.fromhex(value["hex"]))
+                except UnicodeDecodeError as error:
+                    # Windows command lines are UTF-16: a non-UTF-8 byte
+                    # argument cannot reach either executable.
+                    raise Unrepresentable(str(error)) from None
             return value.replace("{work}", str(work)).replace("{cmake}", str(binary))
 
         def normalize(data):
@@ -134,13 +143,21 @@ def main():
 
     def compare(item):
         name, case = item
-        return name, run(args.oracle.resolve(), case, oracle=True), run(
-            args.candidate.resolve(), case, oracle=False
-        )
+        try:
+            return name, run(args.oracle.resolve(), case, oracle=True), run(
+                args.candidate.resolve(), case, oracle=False
+            )
+        except Unrepresentable:
+            return name, None, None
 
     failures = 0
+    skipped = 0
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         for name, expected, actual in pool.map(compare, cases):
+            if expected is None:
+                skipped += 1
+                print(f"SKIP {name} (argument not representable on this platform)")
+                continue
             failed = expected != actual or any(value == "timeout" for value in actual.values())
             failures += failed
             print(f"{'FAIL' if failed else 'PASS'} {name}")
@@ -160,7 +177,8 @@ def main():
                             print(f"    {line}")
                     else:
                         print(f"    oracle={before!r}\n    candidate={after!r}")
-    print(f"{len(cases) - failures}/{len(cases)} passed")
+    note = f" ({skipped} skipped)" if skipped else ""
+    print(f"{len(cases) - skipped - failures}/{len(cases) - skipped} passed{note}")
     return bool(failures)
 
 
