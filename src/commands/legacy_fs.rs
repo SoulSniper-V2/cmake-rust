@@ -93,6 +93,26 @@ pub(super) fn mkdir(path: &str) -> io::Result<()> {
     fs::create_dir_all(path)
 }
 
+/// Bytes as written through a C/C++ text stream. Windows text mode expands
+/// every LF byte to CRLF; POSIX writes the bytes unchanged.
+pub(super) fn text_stream_bytes(data: &[u8]) -> Vec<u8> {
+    #[cfg(windows)]
+    {
+        let mut output = Vec::with_capacity(data.len());
+        for byte in data {
+            if *byte == b'\n' {
+                output.push(b'\r');
+            }
+            output.push(*byte);
+        }
+        output
+    }
+    #[cfg(unix)]
+    {
+        data.to_vec()
+    }
+}
+
 pub(super) fn write(
     path: &str,
     data: &[u8],
@@ -110,7 +130,10 @@ pub(super) fn write(
         .truncate(!append)
         .open(path)
         .map_err(|e| ("open", e))
-        .and_then(|mut out| out.write_all(data).map_err(|e| ("write", e)));
+        .and_then(|mut out| {
+            out.write_all(&text_stream_bytes(data))
+                .map_err(|e| ("write", e))
+        });
     if let Some(mode) = mode.filter(|mode| mode & 0o200 == 0) {
         let _ = crate::platform::set_permissions(path, mode);
     }

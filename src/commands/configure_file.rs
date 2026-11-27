@@ -121,7 +121,13 @@ pub(super) fn bom(data: &[u8]) -> (usize, &'static str) {
     (0, "")
 }
 
-fn write_configured(path: &str, data: &[u8]) -> io::Result<()> {
+fn write_configured(path: &str, data: &[u8], text_mode: bool) -> io::Result<()> {
+    let data = if text_mode {
+        super::legacy_fs::text_stream_bytes(data)
+    } else {
+        data.to_vec()
+    };
+    let data = data.as_slice();
     let temp = format!("{path}.tmp");
     if let Some(parent) = Path::new(path).parent() {
         fs::create_dir_all(parent)?;
@@ -320,7 +326,7 @@ pub(super) fn configure_file_core(
     let written = if copy_only {
         crate::fsutil::copy_if_different_bytes(Path::new(&output), &data)
     } else {
-        write_configured(&output, &data)
+        write_configured(&output, &data, newline.is_none())
     };
     if let Err(error) = written {
         if copy_only {

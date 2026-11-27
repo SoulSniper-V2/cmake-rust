@@ -219,6 +219,11 @@ pub(crate) fn spawn_error_text(error: &io::Error) -> String {
 }
 
 fn spawn_error_status(error: &io::Error) -> Status {
+    // libuv translates Windows ERROR_FILE_NOT_FOUND/ERROR_PATH_NOT_FOUND to
+    // UV_ENOENT, whose portable text is the POSIX spelling.
+    if cfg!(windows) && matches!(error.raw_os_error(), Some(2 | 3)) {
+        return Status::Abnormal("no such file or directory".into());
+    }
     let text = error.to_string();
     let message = text
         .split_once(" (os error ")
