@@ -7,16 +7,140 @@ pub fn register(interp: &mut Interp) {
     interp.register("cmake_path", command);
 }
 
+fn is_separator_byte(byte: u8) -> bool {
+    byte == b'/' || (cfg!(windows) && byte == b'\\')
+}
+
+fn slash_at(path: &str, index: usize) -> bool {
+    path.as_bytes()
+        .get(index)
+        .is_some_and(|byte| is_separator_byte(*byte))
+}
+
+fn skip_separators(path: &str, mut index: usize) -> usize {
+    while slash_at(path, index) {
+        index += 1;
+    }
+    index
+}
+
+/// MSVC STL `_Find_root_name_end` as a byte index. The Windows oracle uses
+/// the native `std::filesystem` implementation; the Linux oracle uses the
+/// implementation already modeled by the POSIX branches below.
+fn windows_root_name_end(path: &str) -> usize {
+    let bytes = path.as_bytes();
+    if bytes.len() < 2 {
+        return 0;
+    }
+    if bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return 2;
+    }
+    if !is_separator_byte(bytes[0]) {
+        return 0;
+    }
+    if bytes.len() >= 4
+        && is_separator_byte(bytes[3])
+        && (bytes.len() == 4 || !is_separator_byte(bytes[4]))
+        && ((is_separator_byte(bytes[1]) && matches!(bytes[2], b'?' | b'.'))
+            || (bytes[1] == b'?' && bytes[2] == b'?'))
+    {
+        return 3;
+    }
+    if bytes.len() >= 3 && is_separator_byte(bytes[1]) && !is_separator_byte(bytes[2]) {
+        return path[3..]
+            .find(['/', '\\'])
+            .map_or(path.len(), |index| index + 3);
+    }
+    0
+}
+
+fn root_name_len(path: &str) -> usize {
+    if cfg!(windows) {
+        windows_root_name_end(path)
+    } else {
+        0
+    }
+}
+
+/// Root name of `cm::filesystem::path` (drive/server/device names on Windows).
+pub(crate) fn root_name(path: &str) -> &str {
+    &path[..root_name_len(path)]
+}
+
+/// Root directory of `cm::filesystem::path`. MSVC treats the whole run of
+/// separators as the root-directory element.
+pub(crate) fn root_directory(path: &str) -> &str {
+    if cfg!(windows) {
+        let start = root_name_len(path);
+        let end = skip_separators(path, start);
+        &path[start..end]
+    } else if path.starts_with('/') {
+        "/"
+    } else {
+        ""
+    }
+}
+
+fn root_path_len(path: &str) -> usize {
+    if cfg!(windows) {
+        skip_separators(path, root_name_len(path))
+    } else {
+        usize::from(path.starts_with('/'))
+    }
+}
+
+fn relative_part(path: &str) -> &str {
+    if cfg!(windows) {
+        &path[root_path_len(path)..]
+    } else {
+        path.trim_start_matches('/')
+    }
+}
+
+/// The elements produced by the platform `std::filesystem::path` iterator.
 fn components(path: &str) -> Vec<&str> {
-    let mut parts = Vec::new();
-    if path.starts_with('/') {
-        parts.push("/");
+    if cfg!(windows) {
+        let mut parts = Vec::new();
+        if path.is_empty() {
+            return parts;
+        }
+        let root_end = root_name_len(path);
+        let mut pos = 0;
+        if root_end != 0 {
+            parts.push(&path[..root_end]);
+            pos = root_end;
+        }
+        if slash_at(path, pos) {
+            let end = skip_separators(path, pos);
+            parts.push(&path[pos..end]);
+            pos = end;
+        }
+        while pos < path.len() {
+            let end = path[pos..]
+                .find(['/', '\\'])
+                .map_or(path.len(), |index| pos + index);
+            parts.push(&path[pos..end]);
+            if end == path.len() {
+                break;
+            }
+            pos = skip_separators(path, end);
+            if pos == path.len() {
+                parts.push("");
+                break;
+            }
+        }
+        parts
+    } else {
+        let mut parts = Vec::new();
+        if path.starts_with('/') {
+            parts.push("/");
+        }
+        parts.extend(path.split('/').filter(|part| !part.is_empty()));
+        if path.ends_with('/') && !path.trim_matches('/').is_empty() {
+            parts.push("");
+        }
+        parts
     }
-    parts.extend(path.split('/').filter(|part| !part.is_empty()));
-    if path.ends_with('/') && !path.trim_matches('/').is_empty() {
-        parts.push("");
-    }
-    parts
 }
 
 pub fn equal(lhs: &str, rhs: &str) -> bool {
@@ -24,6 +148,11 @@ pub fn equal(lhs: &str, rhs: &str) -> bool {
 }
 
 pub(super) fn generic(path: &str) -> String {
+    if cfg!(windows) {
+        // MSVC std::filesystem::path::generic_string only translates the
+        // preferred separator; it does not collapse duplicate separators.
+        return path.replace('\\', "/");
+    }
     let parts = components(path);
     if path.starts_with('/') {
         format!("/{}", parts[1..].join("/"))
@@ -32,7 +161,54 @@ pub(super) fn generic(path: &str) -> String {
     }
 }
 
+pub(super) fn native(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_owned()
+    }
+}
+
+/// Whether `cm::filesystem::path::is_absolute` is true for this path.
+pub(crate) fn cmake_absolute(path: &str) -> bool {
+    if cfg!(windows) {
+        !root_directory(path).is_empty() && !root_name(path).is_empty()
+    } else {
+        path.starts_with('/')
+    }
+}
+
+fn windows_append_raw(path: &str, part: &str) -> String {
+    if cmake_absolute(part) {
+        return part.to_owned();
+    }
+    let path_root_end = root_name_len(path);
+    let part_root_end = root_name_len(part);
+    if part_root_end != 0 && root_name(part) != root_name(path) {
+        return part.to_owned();
+    }
+    let mut result = path.to_owned();
+    if slash_at(part, part_root_end) {
+        result.truncate(path_root_end);
+    } else {
+        if path_root_end == path.len() {
+            // A bare network root-name needs an explicit separator before a
+            // relative component ("//host" / "b" => "//host\b").
+            if path_root_end >= 3 {
+                result.push('\\');
+            }
+        } else if !slash_at(path, path.len() - 1) {
+            result.push('\\');
+        }
+    }
+    result.push_str(&part[part_root_end..]);
+    result
+}
+
 pub(super) fn append(path: &str, part: &str) -> String {
+    if cfg!(windows) {
+        return generic(&windows_append_raw(path, part));
+    }
     if part.starts_with('/') || path.is_empty() {
         part.to_owned()
     } else if path.ends_with('/') {
@@ -42,97 +218,101 @@ pub(super) fn append(path: &str, part: &str) -> String {
     }
 }
 
-/// Whether `cm::filesystem::path::is_absolute` is true for this path.
-pub(crate) fn cmake_absolute(path: &str) -> bool {
-    #[cfg(windows)]
-    {
-        !root_directory(path).is_empty() && !root_name(path).is_empty()
-    }
-    #[cfg(unix)]
-    {
-        path.starts_with('/')
-    }
-}
-
-fn is_separator(ch: char) -> bool {
-    ch == '/' || (cfg!(windows) && ch == '\\')
-}
-
-/// Root name of `cm::filesystem::path` (only drive/server names on Windows).
-pub(crate) fn root_name(path: &str) -> &str {
-    if !cfg!(windows) {
-        return "";
-    }
-    let bytes = path.as_bytes();
-    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
-        return &path[..2];
-    }
-    if bytes.len() > 2
-        && matches!(bytes[0], b'/' | b'\\')
-        && matches!(bytes[1], b'/' | b'\\')
-        && !matches!(bytes[2], b'/' | b'\\')
-    {
-        let end = path[2..]
-            .find(is_separator)
-            .map_or(path.len(), |index| index + 2);
-        return &path[..end];
-    }
-    ""
-}
-
-/// Root directory of `cm::filesystem::path`.
-pub(crate) fn root_directory(path: &str) -> &str {
-    let mut start = root_name(path).len();
-    if !cfg!(windows) {
-        start = 0;
-    }
-    if path
-        .as_bytes()
-        .get(start)
-        .is_some_and(|byte| *byte == b'/' || (cfg!(windows) && *byte == b'\\'))
-    {
-        &path[start..start + 1]
-    } else {
-        ""
-    }
-}
-
-fn relative_part(path: &str) -> &str {
-    let mut start = root_name(path).len() + root_directory(path).len();
-    if !cfg!(windows) {
-        start = root_directory(path).len();
-    }
-    &path[start..]
-}
-
-fn has_filename(path: &str) -> bool {
-    !path.ends_with(is_separator) && !relative_part(path).is_empty()
-}
-
 /// `cm::filesystem::path::operator/=`, returned in generic separators.
 pub(crate) fn cmake_append(path: &str, part: &str) -> String {
-    if cmake_absolute(part) || (!root_name(part).is_empty() && root_name(part) != root_name(path)) {
-        return part.to_owned();
+    append(path, part)
+}
+
+fn windows_normal_native(path: &str) -> String {
+    if path.is_empty() {
+        return String::new();
     }
-    let mut result = if !root_directory(part).is_empty() {
-        format!("{}{}", root_name(path), root_directory(part))
-    } else {
-        let mut result = path.to_owned();
-        if has_filename(path)
-            || (cfg!(windows)
-                && !root_name(path).is_empty()
-                && root_directory(path).is_empty()
-                && root_name(path).starts_with(is_separator))
-        {
-            result.push('/');
+    let bytes = path.as_bytes();
+    let root_end = root_name_len(path);
+    let mut normalized = path[..root_end].replace('/', "\\");
+    let mut items: Vec<Option<&str>> = Vec::new();
+    let mut has_root_directory = false;
+    let mut pos = root_end;
+    if slash_at(path, pos) {
+        has_root_directory = true;
+        normalized.push('\\');
+        pos = skip_separators(path, pos);
+    }
+    while pos < path.len() {
+        if slash_at(path, pos) {
+            if items.last().is_none_or(|item| item.is_some()) {
+                items.push(None);
+            }
+            pos += 1;
+        } else {
+            let mut end = pos + 1;
+            while end < bytes.len() && !is_separator_byte(bytes[end]) {
+                end += 1;
+            }
+            items.push(Some(&path[pos..end]));
+            pos = end;
         }
-        result
-    };
-    result.push_str(relative_part(part));
-    generic(&result)
+    }
+
+    // The reference implementation compacts the alternating filename /
+    // separator vector in place. Index arithmetic is part of the observable
+    // trailing-slash behavior, so retain the same structure here.
+    let mut new_end = 0usize;
+    let mut pos = 0usize;
+    while pos < items.len() {
+        let elem = items[pos];
+        pos += 1;
+        if elem == Some(".") {
+            if pos == items.len() {
+                break;
+            }
+        } else if elem != Some("..") {
+            items[new_end] = elem;
+            new_end += 1;
+            if pos == items.len() {
+                break;
+            }
+            new_end += 1;
+        } else if new_end != 0 && items[new_end - 2] != Some("..") {
+            new_end -= 2;
+            if pos == items.len() {
+                break;
+            }
+        } else if !has_root_directory {
+            items[new_end] = Some("..");
+            new_end += 1;
+            if pos == items.len() {
+                break;
+            }
+            new_end += 1;
+        } else if pos == items.len() {
+            break;
+        }
+        pos += 1;
+    }
+    items.truncate(new_end);
+    if items.len() >= 2
+        && items.last().is_some_and(Option::is_none)
+        && items[items.len() - 2] == Some("..")
+    {
+        items.pop();
+    }
+    for item in items {
+        match item {
+            Some(part) => normalized.push_str(part),
+            None => normalized.push('\\'),
+        }
+    }
+    if normalized.is_empty() {
+        normalized.push('.');
+    }
+    normalized
 }
 
 pub(super) fn normal(path: &str) -> String {
+    if cfg!(windows) {
+        return windows_normal_native(path).replace('\\', "/");
+    }
     if path.is_empty() || path.trim_matches('/').is_empty() {
         return generic(path);
     }
@@ -166,7 +346,28 @@ pub(super) fn normal(path: &str) -> String {
 }
 
 pub(crate) fn relative(path: &str, base: &str) -> String {
-    if path.starts_with('/') != base.starts_with('/') {
+    if cfg!(windows) {
+        if root_name(path) != root_name(base)
+            || cmake_absolute(path) != cmake_absolute(base)
+            || (root_directory(path).is_empty() && !root_directory(base).is_empty())
+        {
+            return String::new();
+        }
+        // LWG3070/MSVC: a drive-name in either relative portion prevents a
+        // relative result because it can denote a new root-name.
+        for item in components(path)[usize::from(!root_name(path).is_empty())
+            + usize::from(!root_directory(path).is_empty())..]
+            .iter()
+            .chain(
+                &components(base)[usize::from(!root_name(base).is_empty())
+                    + usize::from(!root_directory(base).is_empty())..],
+            )
+        {
+            if item.len() == 2 && item.as_bytes()[1] == b':' {
+                return String::new();
+            }
+        }
+    } else if path.starts_with('/') != base.starts_with('/') {
         return String::new();
     }
     let path = components(path);
@@ -193,27 +394,54 @@ pub(crate) fn relative(path: &str, base: &str) -> String {
 }
 
 fn filename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or_default()
+    if cfg!(windows) {
+        let relative = root_path_len(path);
+        let mut end = path.len();
+        while relative != end && !slash_at(path, end - 1) {
+            end -= 1;
+        }
+        &path[end..]
+    } else {
+        path.rsplit('/').next().unwrap_or_default()
+    }
 }
 
 fn parent(path: &str) -> &str {
-    let trimmed = path.trim_end_matches('/');
-    if trimmed.is_empty() {
-        return path;
-    }
-    if trimmed != path {
-        return trimmed;
-    }
-    match path.rfind('/') {
-        Some(i) => {
-            let dir = path[..i].trim_end_matches('/');
-            if dir.is_empty() { "/" } else { dir }
+    if cfg!(windows) {
+        let relative = root_path_len(path);
+        let mut end = path.len();
+        while relative != end && !slash_at(path, end - 1) {
+            end -= 1;
         }
-        None => "",
+        while relative != end && slash_at(path, end - 1) {
+            end -= 1;
+        }
+        &path[..end]
+    } else {
+        let trimmed = path.trim_end_matches('/');
+        if trimmed.is_empty() {
+            return path;
+        }
+        if trimmed != path {
+            return trimmed;
+        }
+        match path.rfind('/') {
+            Some(i) => {
+                let dir = path[..i].trim_end_matches('/');
+                if dir.is_empty() { "/" } else { dir }
+            }
+            None => "",
+        }
     }
 }
 
 fn extension_index(name: &str, last: bool) -> usize {
+    let end = if cfg!(windows) {
+        name.find(':').unwrap_or(name.len())
+    } else {
+        name.len()
+    };
+    let name = &name[..end];
     if matches!(name, "" | "." | "..") {
         return name.len();
     }
@@ -228,16 +456,16 @@ fn extension_index(name: &str, last: bool) -> usize {
 }
 
 fn component<'a>(path: &'a str, item: &str, last: bool) -> Option<&'a str> {
-    let root = if path.starts_with('/') { "/" } else { "" };
     let name = filename(path);
     let index = extension_index(name, last);
     Some(match item {
-        "ROOT_NAME" => "",
-        "ROOT_DIRECTORY" | "ROOT_PATH" => root,
+        "ROOT_NAME" => root_name(path),
+        "ROOT_DIRECTORY" => root_directory(path),
+        "ROOT_PATH" => &path[..root_path_len(path)],
         "FILENAME" => name,
         "EXTENSION" => &name[index..],
         "STEM" => &name[..index],
-        "RELATIVE_PART" => path.trim_start_matches('/'),
+        "RELATIVE_PART" => relative_part(path),
         "PARENT_PATH" => parent(path),
         _ => return None,
     })
@@ -271,8 +499,44 @@ fn hash_component(component: &str) -> u64 {
     hash ^ (hash >> 47)
 }
 
+fn fnv1a_wide(mut hash: u64, ch: char, buffer: &mut [u16; 2]) -> u64 {
+    for unit in ch.encode_utf16(buffer) {
+        for byte in unit.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(1_099_511_628_211);
+        }
+    }
+    hash
+}
+
+/// MSVC STL `std::filesystem::hash_value` for a UTF-16 native path.
+fn windows_hash_path(path: &str) -> u64 {
+    let mut hash = 14_695_981_039_346_656_037u64;
+    let root_end = windows_root_name_end(path);
+    let mut buffer = [0u16; 2];
+    for ch in path[..root_end].chars() {
+        hash = fnv1a_wide(hash, ch, &mut buffer);
+    }
+    let mut slash_inserted = false;
+    for ch in path[root_end..].chars() {
+        if ch == '/' || ch == '\\' {
+            if !slash_inserted {
+                hash = fnv1a_wide(hash, '\\', &mut buffer);
+                slash_inserted = true;
+            }
+        } else {
+            hash = fnv1a_wide(hash, ch, &mut buffer);
+            slash_inserted = false;
+        }
+    }
+    hash
+}
+
 fn hash_path(path: &str) -> String {
     let path = normal(path);
+    if cfg!(windows) {
+        return format!("{:x}", windows_hash_path(&path));
+    }
     let hash = components(&path).into_iter().fold(0u64, |seed, part| {
         seed ^ hash_component(part)
             .wrapping_add(0x9e37_79b9)
@@ -388,7 +652,17 @@ fn command(interp: &mut Interp, args: &[String]) -> CmdResult {
                     return unexpected(action);
                 }
                 let to_cmake = conversion == "TO_CMAKE_PATH_LIST";
-                let paths = if to_cmake {
+                let paths: Vec<String> = if cfg!(windows) {
+                    if to_cmake {
+                        variable
+                            .split(';')
+                            .filter(|item| !item.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    } else {
+                        expand_list(variable, false)
+                    }
+                } else if to_cmake {
                     super::legacy_fs::split_search_path(variable)
                         .into_iter()
                         .flat_map(|item| expand_list(item, false))
@@ -404,11 +678,17 @@ fn command(interp: &mut Interp, args: &[String]) -> CmdResult {
                         } else {
                             path.clone()
                         };
-                        if to_cmake { generic(&path) } else { path }
+                        if to_cmake {
+                            generic(&path)
+                        } else {
+                            native(&path)
+                        }
                     })
                     .collect::<Vec<_>>();
                 let value = if to_cmake {
                     join_list(&value)
+                } else if cfg!(windows) {
+                    value.join(";")
                 } else {
                     value.join(":")
                 };
@@ -436,7 +716,7 @@ fn command(interp: &mut Interp, args: &[String]) -> CmdResult {
                 "SET" => interp.set_def(variable, generic(&norm(plain[0]))),
                 "NATIVE_PATH" => {
                     output(plain[0])?;
-                    let value = norm(input(interp, variable)?);
+                    let value = native(&norm(input(interp, variable)?));
                     interp.set_def(plain[0], value);
                 }
                 _ => {
@@ -456,8 +736,8 @@ fn command(interp: &mut Interp, args: &[String]) -> CmdResult {
             output(&tail[0])?;
             let value = match action {
                 "HASH" => hash_path(path),
-                "IS_ABSOLUTE" => bool_string(path.starts_with('/')).to_owned(),
-                "IS_RELATIVE" => bool_string(!path.starts_with('/')).to_owned(),
+                "IS_ABSOLUTE" => bool_string(cmake_absolute(path)).to_owned(),
+                "IS_RELATIVE" => bool_string(!cmake_absolute(path)).to_owned(),
                 _ => bool_string(!component(path, &action[4..], false).unwrap().is_empty())
                     .to_owned(),
             };

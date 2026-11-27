@@ -221,7 +221,10 @@ pub(crate) fn spawn_error_text(error: &io::Error) -> String {
 fn spawn_error_status(error: &io::Error) -> Status {
     // libuv translates Windows ERROR_FILE_NOT_FOUND/ERROR_PATH_NOT_FOUND to
     // UV_ENOENT, whose portable text is the POSIX spelling.
-    if cfg!(windows) && matches!(error.raw_os_error(), Some(2 | 3)) {
+    if cfg!(windows)
+        && (matches!(error.raw_os_error(), Some(2 | 3 | 267))
+            || error.kind() == io::ErrorKind::NotFound)
+    {
         return Status::Abnormal("no such file or directory".into());
     }
     let text = error.to_string();
@@ -232,11 +235,7 @@ fn spawn_error_status(error: &io::Error) -> Status {
 }
 
 fn spawn_error(error: io::Error) -> Status {
-    let text = error.to_string();
-    let message = text
-        .split_once(" (os error ")
-        .map_or(text.as_str(), |(message, _)| message);
-    Status::Abnormal(message.to_ascii_lowercase())
+    spawn_error_status(&error)
 }
 
 enum Stage {

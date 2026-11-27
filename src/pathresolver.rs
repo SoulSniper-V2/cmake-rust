@@ -358,13 +358,15 @@ pub fn logical_working_directory() -> String {
     let Ok(current) = std::env::current_dir() else {
         return String::new();
     };
+    let current_text = current.to_string_lossy().replace('\\', "/");
     std::env::var("PWD")
         .ok()
         .filter(|pwd| {
             std::path::Path::new(pwd).is_absolute()
                 && std::fs::canonicalize(pwd).ok().as_ref() == Some(&current)
         })
-        .unwrap_or_else(|| current.to_string_lossy().into_owned())
+        .map(|pwd| pwd.replace('\\', "/"))
+        .unwrap_or(current_text)
 }
 
 /// `Resolver<Policy>::Resolve`: the resolved path, or the partial path and

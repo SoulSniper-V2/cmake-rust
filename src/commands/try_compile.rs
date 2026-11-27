@@ -3183,6 +3183,7 @@ fn run_single_command(
         let mut child = cmd.spawn().map_err(|_| ())?;
         // The parent's copies of the write ends are dropped with `cmd` so the
         // read sees EOF.
+        drop(cmd);
         let mut data = Vec::new();
         let _ = reader.read_to_end(&mut data);
         let status = child.wait().map_err(|_| ())?;

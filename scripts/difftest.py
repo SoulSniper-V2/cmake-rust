@@ -61,6 +61,7 @@ def run(binary, script, args, env_extra):
             code, out, err = "timeout", b"", b""
         def norm(data):
             data = (data.replace(os.fsencode(work), b"<WORK>")
+                        .replace(os.fsencode(work).replace(b"\\", b"/"), b"<WORK>")
                         .replace(os.fsencode(binary.parent.parent), b"<PREFIX>")
                         .replace(os.fsencode(DATA_ROOT), b"<ROOT>"))
             # cmGeneratedFileStream temporaries end in a random hex suffix.
