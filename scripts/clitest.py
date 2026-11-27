@@ -94,10 +94,14 @@ def run(binary, case, *, oracle):
                 )
             if step.get("ninja_capabilities") and oracle:
                 # Project the pinned build onto this implementation's supported
-                # generators (Ninja Multi-Config, Ninja). Leave the remaining bytes exact.
+                # capabilities entries. Preserve their ordering on each host.
+                xcode = (b'{"extraGenerators":[],"name":"Xcode",'
+                         b'"platformSupport":false,"toolsetSupport":true},'
+                         if sys.platform == "darwin" else b"")
                 stdout = re.sub(
                     rb'"generators":\[.*?\],"serverMode"',
-                    b'"generators":[{"extraGenerators":["Kate"],"name":"Ninja Multi-Config",'
+                    b'"generators":[' + xcode
+                    + b'{"extraGenerators":["Kate"],"name":"Ninja Multi-Config",'
                     b'"platformSupport":false,"toolsetSupport":false},'
                     b'{"extraGenerators":["CodeBlocks","CodeLite",'
                     b'"Eclipse CDT4","Kate","Sublime Text 2"],"name":"Ninja",'

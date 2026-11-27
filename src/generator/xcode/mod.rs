@@ -60,14 +60,17 @@ fn toolset(
     version: &str,
     number: u32,
 ) -> Result<(String, &'static str), String> {
-    let mut fields = specification.split(',').peekable();
+    let mut fields = specification
+        .split(',')
+        .filter(|field| !field.is_empty())
+        .peekable();
     let toolset = fields.next_if(|field| !field.contains('=')).unwrap_or("");
     let mut system = None;
     for field in fields {
         let failure = |text: String| Err(format!("Generator\n  Xcode\n{text}"));
         let Some((key, value)) = field.split_once('=') else {
             return failure(format!(
-                "given toolset specification\n  {specification}\nthat contains invalid field '{field}'."
+                "given toolset specification\n  {specification}\nthat contains a field after the first ',' with no '='."
             ));
         };
         if key != "buildsystem" {
@@ -98,30 +101,46 @@ fn toolset(
 }
 
 pub(crate) fn setup(interp: &mut Interp) -> bool {
-    let result = version()
-        .map_err(|error| error.to_string())
-        .and_then(|(string, number)| {
-            let (toolset, system) =
-                toolset(&interp.get_safe("CMAKE_GENERATOR_TOOLSET"), &string, number)?;
-            if system != "12" {
-                return Err(format!(
-                    "cmake-rust does not support the original Xcode build system (Xcode {string})."
-                ));
-            }
-            interp.set_def("XCODE", "1");
-            interp.set_def("XCODE_VERSION", &string);
-            interp.set_def("CMAKE_XCODE_BUILD_SYSTEM", system);
+    match version() {
+        Ok(version) => {
+            interp.langs.xcode_version = Some(version);
+            true
+        }
+        Err(error) => {
+            interp.issue(MessageType::FatalError, &error.to_string());
+            interp.set_fatal();
+            false
+        }
+    }
+}
+
+pub(crate) fn set_toolset(interp: &mut Interp) -> bool {
+    let Some((version, number)) = &interp.langs.xcode_version else {
+        return false;
+    };
+    let result = match toolset(
+        &interp.get_safe("CMAKE_GENERATOR_TOOLSET"),
+        version,
+        *number,
+    ) {
+        Ok((_, "1")) => Err(format!(
+            "cmake-rust does not support the original Xcode build system (Xcode {version})."
+        )),
+        result => result,
+    };
+    match result {
+        Ok((toolset, system)) => {
             if !toolset.is_empty() {
                 interp.set_def("CMAKE_XCODE_PLATFORM_TOOLSET", toolset);
             }
-            Ok(())
-        });
-    if let Err(message) = result {
-        interp.issue(MessageType::FatalError, &message);
-        interp.set_fatal();
-        false
-    } else {
-        true
+            interp.set_def("CMAKE_XCODE_BUILD_SYSTEM", system);
+            true
+        }
+        Err(message) => {
+            interp.issue(MessageType::FatalError, &message);
+            interp.set_fatal();
+            false
+        }
     }
 }
 

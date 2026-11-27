@@ -69,10 +69,23 @@ a post-build command, then passed CTest (1/1 each). All five Xcode tree
 comparisons configured successfully, with 0/5 exact trees. Shared
 custom command ownership, DEPFILE, other settings, and exact tree parity
 remain open. The full Xcode RunCMake run on `ef2d2a7` is in progress.
+The focused run on `c969124` passed 25/48 scored cases. The oracle's
+XcodeProject suite timed out before producing 22 other verdicts.
 
 The Mach-O runtime dependency change uses `otool -l` to read dylib loads
 and runpaths and resolves the dyld path prefixes while walking the
-dependency graph. The native RunCMake runtime-dependency suite is pending.
+dependency graph. The native Ninja runtime-dependency suite passed 27/27 on
+`681db23`, including the eight cases that failed before the scanner was
+implemented.
+
+Xcode now reads the toolset after the toolchain file and issues invalid
+toolset diagnostics from the project call. Its install index follows the
+single-list format used by the oracle. Darwin CLI help reflects the
+generators registered by the native oracle, and the capabilities
+comparison includes Xcode on Darwin. Native checks are pending.
+Linux project comparison initially passed 177/178 with a
+`try_compile/try_run_output_variable` stderr difference. The isolated
+case and the full rerun passed (1/1 and 178/178).
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

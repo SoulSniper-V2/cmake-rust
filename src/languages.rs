@@ -22,6 +22,8 @@ pub struct LangState {
     pub linker_preference: BTreeMap<String, i32>,
     /// `ninja --version`.
     pub ninja_version: Option<String>,
+    /// Xcode version string and the generator's major * 10 + minor comparison.
+    pub xcode_version: Option<(String, u32)>,
     /// Configured-files path when in a try_compile (outer CMakeFiles/<ver>).
     pub configured_files_path: Option<String>,
 }
@@ -192,6 +194,11 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
     // multi-configuration generators.
     let multi_config = interp.ext.multi_config;
     let xcode = interp.get_def("CMAKE_GENERATOR") == Some("Xcode");
+    if xcode && let Some((version, _)) = interp.langs.xcode_version.clone() {
+        interp.set_def("XCODE", "1");
+        interp.set_def("XCODE_VERSION", version);
+        interp.set_def("CMAKE_GENERATOR_NO_COMPILER_ENV", "1");
+    }
     if multi_config {
         interp.set_def(
             "CMAKE_CFG_INTDIR",
@@ -332,8 +339,14 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             interp.set_fatal();
             return;
         }
-        let toolset = interp.get_safe("CMAKE_GENERATOR_TOOLSET");
-        if !xcode && !toolset.is_empty() {
+        if xcode {
+            if !crate::generator::xcode::set_toolset(interp) {
+                return;
+            }
+        } else if let Some(toolset) = interp
+            .get_def("CMAKE_GENERATOR_TOOLSET")
+            .filter(|toolset| !toolset.is_empty())
+        {
             let text = format!(
                 "Generator\n  {generator}\ndoes not support toolset specification, but toolset\n  {toolset}\nwas specified."
             );

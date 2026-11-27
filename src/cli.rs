@@ -131,11 +131,16 @@ fn mark_generator(text: &str, generator: &str) -> String {
 fn generator_documentation(text: &str) -> String {
     let apple_text;
     let text = if cfg!(target_os = "macos") {
-        apple_text = text.replacen(
-            "  CodeBlocks - Ninja",
-            "  Xcode                        = Generate Xcode project files.\n  CodeBlocks - Ninja",
-            1,
-        );
+        apple_text = text
+            .replace(
+                "  Green Hills MULTI            = Generates Green Hills MULTI files\n                                 (experimental, work-in-progress).\n",
+                "",
+            )
+            .replacen(
+                "  CodeBlocks - Ninja",
+                "  Xcode                        = Generate Xcode project files.\n  CodeBlocks - Ninja",
+                1,
+            );
         apple_text.as_str()
     } else {
         text
@@ -187,8 +192,12 @@ fn load_environment_presets(options: &mut ConfigureOptions) {
 }
 
 pub(crate) fn known_generator(name: &str) -> bool {
-    if cfg!(target_os = "macos") && name == "Xcode" {
-        return true;
+    if cfg!(target_os = "macos") {
+        match name {
+            "Xcode" => return true,
+            "Green Hills MULTI" => return false,
+            _ => {}
+        }
     }
     GENERATORS.lines().any(|line| {
         line.get(2..)
