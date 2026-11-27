@@ -68,7 +68,34 @@ impl BindExpLib {
         }
     }
 
+    /// `bindexplib::AddObjectFile` (`DumpFile`): on Windows, parse COFF and
+    /// /bigobj objects directly, llvm-nm only for LLVM bitcode; elsewhere
+    /// always llvm-nm.
     fn add_object_file(&mut self, filename: &str) -> bool {
+        #[cfg(windows)]
+        {
+            let Ok(data) = std::fs::read(crate::bytes::path(filename)) else {
+                eprintln!("Couldn't open file '{filename}' with CreateFile()");
+                return false;
+            };
+            match coff::dump_file(&data, &mut self.symbols, &mut self.data_symbols) {
+                coff::Dump::Done => return true,
+                coff::Dump::Executable => {
+                    eprintln!("File is an executable.  I don't dump those.");
+                    return false;
+                }
+                coff::Dump::Bitcode => {}
+                coff::Dump::Unrecognized(machine) => {
+                    println!("unrecognized file format in '{filename}, {machine}'");
+                    return false;
+                }
+            }
+        }
+        self.add_object_file_with_llvm_nm(filename)
+    }
+
+    /// `DumpFileWithLlvmNm`.
+    fn add_object_file_with_llvm_nm(&mut self, filename: &str) -> bool {
         let command = vec![
             self.nm_path.clone(),
             "--no-weak".to_owned(),
@@ -705,4 +732,207 @@ pub(crate) fn cl_compile_depends(args: &[String]) -> i32 {
         let _ = fs::remove_file(&dep_file);
     }
     status
+}
+
+/// The Windows COFF symbol dumper of `bindexplib.cxx` (`DumpSymbols` over
+/// `IMAGE_FILE_HEADER`/`IMAGE_SYMBOL` or the /bigobj header and
+/// `cmIMAGE_SYMBOL_EX`), reading the object's bytes.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod coff {
+    use std::collections::BTreeSet;
+
+    pub enum Dump {
+        Done,
+        Executable,
+        Bitcode,
+        Unrecognized(u16),
+    }
+
+    const MACHINE_I386: u16 = 0x014c;
+    const MACHINE_AMD64: u16 = 0x8664;
+    const MACHINE_ARM: u16 = 0x01c0;
+    const MACHINE_ARMNT: u16 = 0x01c4;
+    const MACHINE_ARM64: u16 = 0xaa64;
+    const MACHINE_ARM64EC: u16 = 0xa641;
+    const SYM_CLASS_EXTERNAL: u8 = 2;
+    const SCN_MEM_EXECUTE: u32 = 0x2000_0000;
+    const SCN_MEM_READ: u32 = 0x4000_0000;
+    const SCN_MEM_WRITE: u32 = 0x8000_0000;
+
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum Arch {
+        Generic,
+        I386,
+        Arm64ec,
+    }
+
+    fn u16_at(data: &[u8], at: usize) -> u16 {
+        data.get(at..at + 2)
+            .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+    }
+
+    fn u32_at(data: &[u8], at: usize) -> u32 {
+        data.get(at..at + 4)
+            .map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    fn arch_of(machine: u16) -> Arch {
+        match machine {
+            MACHINE_I386 => Arch::I386,
+            MACHINE_ARM64EC => Arch::Arm64ec,
+            _ => Arch::Generic,
+        }
+    }
+
+    /// `DumpFile` after the file has been mapped.
+    pub fn dump_file(
+        data: &[u8],
+        symbols: &mut BTreeSet<String>,
+        data_symbols: &mut BTreeSet<String>,
+    ) -> Dump {
+        if u16_at(data, 0) == 0x5a4d {
+            // IMAGE_DOS_SIGNATURE "MZ"
+            return Dump::Executable;
+        }
+        let machine = u16_at(data, 0);
+        let characteristics = u16_at(data, 18);
+        if matches!(
+            machine,
+            MACHINE_I386
+                | MACHINE_AMD64
+                | MACHINE_ARM
+                | MACHINE_ARMNT
+                | MACHINE_ARM64
+                | MACHINE_ARM64EC
+        ) && characteristics == 0
+        {
+            // IMAGE_FILE_HEADER: Machine, NumberOfSections, TimeDateStamp,
+            // PointerToSymbolTable, NumberOfSymbols, SizeOfOptionalHeader.
+            let symbol_table = u32_at(data, 8) as usize;
+            let symbol_count = u32_at(data, 12) as usize;
+            let sections = 20 + u16_at(data, 16) as usize;
+            dump_externals(
+                data,
+                symbol_table,
+                symbol_count,
+                sections,
+                18,
+                false,
+                arch_of(machine),
+                symbols,
+                data_symbols,
+            );
+            return Dump::Done;
+        }
+        let (sig1, sig2, version) = (u16_at(data, 0), u16_at(data, 2), u16_at(data, 4));
+        if sig1 == 0 && sig2 == 0xffff && version >= 2 {
+            // cmANON_OBJECT_HEADER_BIGOBJ: 56 bytes; NumberOfSections at 44,
+            // PointerToSymbolTable at 48, NumberOfSymbols at 52.
+            let big_machine = u16_at(data, 6);
+            dump_externals(
+                data,
+                u32_at(data, 48) as usize,
+                u32_at(data, 52) as usize,
+                56,
+                20,
+                true,
+                arch_of(big_machine),
+                symbols,
+                data_symbols,
+            );
+            return Dump::Done;
+        }
+        if (sig1 == 0x4342 && sig2 == 0xdec0) || (sig1 == 0x0b17 && sig2 == 0xc0de) {
+            return Dump::Bitcode;
+        }
+        Dump::Unrecognized(machine)
+    }
+
+    /// `DumpSymbols::DumpExternalsObjects`. `symbol_size` is 18
+    /// (IMAGE_SYMBOL) or 20 (cmIMAGE_SYMBOL_EX, with a 32-bit section
+    /// number).
+    #[allow(clippy::too_many_arguments)]
+    fn dump_externals(
+        data: &[u8],
+        symbol_table: usize,
+        symbol_count: usize,
+        section_headers: usize,
+        symbol_size: usize,
+        big: bool,
+        arch: Arch,
+        symbols: &mut BTreeSet<String>,
+        data_symbols: &mut BTreeSet<String>,
+    ) {
+        let string_table = symbol_table + symbol_count * symbol_size;
+        let mut i = 0usize;
+        while i < symbol_count {
+            let at = symbol_table + i * symbol_size;
+            let value_end = at + 12;
+            let (section, kind_at) = if big {
+                (u32_at(data, value_end) as i32, value_end + 4)
+            } else {
+                (i32::from(u16_at(data, value_end) as i16), value_end + 2)
+            };
+            let kind = u16_at(data, kind_at);
+            let storage = data.get(kind_at + 2).copied().unwrap_or(0);
+            let aux = data.get(kind_at + 3).copied().unwrap_or(0) as usize;
+            if section > 0 && (kind == 0x20 || kind == 0) && storage == SYM_CLASS_EXTERNAL {
+                let raw = if u32_at(data, at) != 0 {
+                    let short = data.get(at..at + 8).unwrap_or(&[]);
+                    let len = short.iter().position(|&b| b == 0).unwrap_or(short.len());
+                    short[..len].to_vec()
+                } else {
+                    let start = string_table + u32_at(data, at + 4) as usize;
+                    let rest = data.get(start..).unwrap_or(&[]);
+                    let len = rest.iter().position(|&b| b == 0).unwrap_or(rest.len());
+                    rest[..len].to_vec()
+                };
+                let mut symbol = crate::bytes::decode(&raw);
+                // isspace: clear out any leading spaces.
+                while symbol
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\x0b' | b'\x0c' | b'\r'))
+                {
+                    symbol.remove(0);
+                }
+                if symbol.starts_with('_')
+                    && let Some(at) = symbol.find('@')
+                {
+                    symbol.truncate(at);
+                }
+                if arch == Arch::I386 && symbol.starts_with('_') {
+                    symbol.remove(0);
+                }
+                if !symbol.starts_with("??_G") && !symbol.starts_with("??_E") {
+                    let header = section_headers + (section as usize - 1) * 40;
+                    let characteristics = u32_at(data, header + 36);
+                    let managed = matches!(symbol.as_str(), "__t2m" | "__m2mep" | "__mep")
+                        || symbol.contains("$$F")
+                        || symbol.contains("$$J");
+                    let operator = symbol.chars().all(|c| "=<>+-*/%,?|~!^&[]()".contains(c));
+                    let thunk = arch == Arch::Arm64ec
+                        && (symbol.contains("$ientry_thunk")
+                            || symbol.contains("$entry_thunk")
+                            || symbol.contains("$iexit_thunk")
+                            || symbol.contains("$exit_thunk"));
+                    let vftable = symbol.starts_with("??_7");
+                    if !symbol.contains('.') && !managed && !operator && !thunk {
+                        if (kind == 0 && characteristics & SCN_MEM_WRITE != 0)
+                            || (arch == Arch::Arm64ec && vftable)
+                        {
+                            data_symbols.insert(symbol);
+                        } else if kind != 0
+                            || characteristics & SCN_MEM_READ == 0
+                            || characteristics & SCN_MEM_EXECUTE != 0
+                            || (arch != Arch::Arm64ec && vftable)
+                        {
+                            symbols.insert(symbol);
+                        }
+                    }
+                }
+            }
+            i += aux + 1;
+        }
+    }
 }
