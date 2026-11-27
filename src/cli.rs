@@ -2112,13 +2112,19 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
         if verbose {
             println!("\nRun Clean Command: {}", quote_command(&clean));
         }
-        if Command::new(&clean[0])
+        // RunSingleCommand (passthrough output): a spawn failure prints the
+        // libuv error to stderr; cmGlobalGenerator::Build then reports it.
+        if let Err(error) = Command::new(&clean[0])
             .args(&clean[1..])
             .current_dir(dir)
             .status()
-            .is_err()
         {
+            eprintln!("{}", cmcmd::process_error(&error));
             cmcmd::error("Generator: execution of make clean failed.");
+            // The build output stream is stdout only when verbose.
+            if verbose {
+                println!("\nGenerator: execution of make clean failed.");
+            }
             return 1;
         }
     }
@@ -2154,23 +2160,17 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
     result
 }
 
+/// `GeneratedMakeCommand::QuotedPrintable`: each argument through
+/// `cmOutputConverter::EscapeForShell` (POSIX shell rules off Windows).
 fn quote_command(command: &[String]) -> String {
+    let flags = if cfg!(windows) {
+        0
+    } else {
+        crate::outconv::FLAG_IS_UNIX
+    };
     command
         .iter()
-        .map(|arg| {
-            if arg.is_empty()
-                || arg.contains(|ch: char| ch.is_whitespace() || "\\\"`$&;|()<>*?#~'".contains(ch))
-            {
-                let value = arg
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('$', "\\$")
-                    .replace('`', "\\`");
-                format!("\"{value}\"")
-            } else {
-                arg.clone()
-            }
-        })
+        .map(|arg| crate::outconv::escape_for_shell(arg, flags))
         .collect::<Vec<_>>()
         .join(" ")
 }

@@ -1330,3 +1330,218 @@ pub fn text_stream_bytes(data: &[u8]) -> Vec<u8> {
         data.to_vec()
     }
 }
+/// libuv `uv_strerror(uv_translate_sys_error(code))` for a Win32 or
+/// WinSock error code (src/win/error.c, include/uv.h).
+#[cfg(windows)]
+pub fn uv_strerror_win32(code: u32) -> &'static str {
+    #[allow(clippy::wildcard_imports)]
+    use windows_sys::Win32::Foundation::*;
+    #[allow(clippy::wildcard_imports)]
+    use windows_sys::Win32::Networking::WinSock::*;
+    match i64::from(code) {
+        x if [
+            i64::from(ERROR_NOACCESS),
+            i64::from(WSAEACCES),
+            i64::from(ERROR_ELEVATION_REQUIRED),
+            i64::from(ERROR_CANT_ACCESS_FILE),
+        ]
+        .contains(&x) =>
+        {
+            "permission denied"
+        }
+        x if [
+            i64::from(ERROR_ADDRESS_ALREADY_ASSOCIATED),
+            i64::from(WSAEADDRINUSE),
+        ]
+        .contains(&x) =>
+        {
+            "address already in use"
+        }
+        x if [i64::from(WSAEADDRNOTAVAIL)].contains(&x) => "address not available",
+        x if [i64::from(WSAEAFNOSUPPORT)].contains(&x) => "address family not supported",
+        x if [i64::from(WSAEWOULDBLOCK)].contains(&x) => "resource temporarily unavailable",
+        x if [i64::from(WSAEALREADY)].contains(&x) => "connection already in progress",
+        x if [
+            i64::from(ERROR_INVALID_FLAGS),
+            i64::from(ERROR_INVALID_HANDLE),
+        ]
+        .contains(&x) =>
+        {
+            "bad file descriptor"
+        }
+        x if [
+            i64::from(ERROR_LOCK_VIOLATION),
+            i64::from(ERROR_PIPE_BUSY),
+            i64::from(ERROR_SHARING_VIOLATION),
+        ]
+        .contains(&x) =>
+        {
+            "resource busy or locked"
+        }
+        x if [i64::from(ERROR_OPERATION_ABORTED), i64::from(WSAEINTR)].contains(&x) => {
+            "operation canceled"
+        }
+        x if [i64::from(ERROR_NO_UNICODE_TRANSLATION)].contains(&x) => "invalid Unicode character",
+        x if [
+            i64::from(ERROR_CONNECTION_ABORTED),
+            i64::from(WSAECONNABORTED),
+        ]
+        .contains(&x) =>
+        {
+            "software caused connection abort"
+        }
+        x if [
+            i64::from(ERROR_CONNECTION_REFUSED),
+            i64::from(WSAECONNREFUSED),
+        ]
+        .contains(&x) =>
+        {
+            "connection refused"
+        }
+        x if [i64::from(ERROR_NETNAME_DELETED), i64::from(WSAECONNRESET)].contains(&x) => {
+            "connection reset by peer"
+        }
+        x if [
+            i64::from(ERROR_ALREADY_EXISTS),
+            i64::from(ERROR_FILE_EXISTS),
+        ]
+        .contains(&x) =>
+        {
+            "file already exists"
+        }
+        x if [i64::from(ERROR_BUFFER_OVERFLOW), i64::from(WSAEFAULT)].contains(&x) => {
+            "bad address in system call argument"
+        }
+        x if [
+            i64::from(ERROR_HOST_UNREACHABLE),
+            i64::from(WSAEHOSTUNREACH),
+        ]
+        .contains(&x) =>
+        {
+            "host is unreachable"
+        }
+        x if [
+            i64::from(ERROR_INSUFFICIENT_BUFFER),
+            i64::from(ERROR_INVALID_DATA),
+            i64::from(ERROR_INVALID_PARAMETER),
+            i64::from(ERROR_SYMLINK_NOT_SUPPORTED),
+            i64::from(WSAEINVAL),
+            i64::from(WSAEPFNOSUPPORT),
+        ]
+        .contains(&x) =>
+        {
+            "invalid argument"
+        }
+        x if [
+            i64::from(ERROR_BEGINNING_OF_MEDIA),
+            i64::from(ERROR_BUS_RESET),
+            i64::from(ERROR_CRC),
+            i64::from(ERROR_DEVICE_DOOR_OPEN),
+            i64::from(ERROR_DEVICE_REQUIRES_CLEANING),
+            i64::from(ERROR_DISK_CORRUPT),
+            i64::from(ERROR_EOM_OVERFLOW),
+            i64::from(ERROR_FILEMARK_DETECTED),
+            i64::from(ERROR_GEN_FAILURE),
+            i64::from(ERROR_INVALID_BLOCK_LENGTH),
+            i64::from(ERROR_IO_DEVICE),
+            i64::from(ERROR_NO_DATA_DETECTED),
+            i64::from(ERROR_NO_SIGNAL_SENT),
+            i64::from(ERROR_OPEN_FAILED),
+            i64::from(ERROR_SETMARK_DETECTED),
+            i64::from(ERROR_SIGNAL_REFUSED),
+        ]
+        .contains(&x) =>
+        {
+            "i/o error"
+        }
+        x if [i64::from(WSAEISCONN)].contains(&x) => "socket is already connected",
+        x if [i64::from(ERROR_CANT_RESOLVE_FILENAME)].contains(&x) => {
+            "too many symbolic links encountered"
+        }
+        x if [i64::from(ERROR_TOO_MANY_OPEN_FILES), i64::from(WSAEMFILE)].contains(&x) => {
+            "too many open files"
+        }
+        x if [i64::from(WSAEMSGSIZE)].contains(&x) => "message too long",
+        x if [i64::from(ERROR_FILENAME_EXCED_RANGE)].contains(&x) => "name too long",
+        x if [
+            i64::from(ERROR_NETWORK_UNREACHABLE),
+            i64::from(WSAENETUNREACH),
+        ]
+        .contains(&x) =>
+        {
+            "network is unreachable"
+        }
+        x if [i64::from(WSAENOBUFS)].contains(&x) => "no buffer space available",
+        x if [
+            i64::from(ERROR_BAD_PATHNAME),
+            i64::from(ERROR_DIRECTORY),
+            i64::from(ERROR_ENVVAR_NOT_FOUND),
+            i64::from(ERROR_FILE_NOT_FOUND),
+            i64::from(ERROR_INVALID_NAME),
+            i64::from(ERROR_INVALID_DRIVE),
+            i64::from(ERROR_INVALID_REPARSE_DATA),
+            i64::from(ERROR_MOD_NOT_FOUND),
+            i64::from(ERROR_PATH_NOT_FOUND),
+            i64::from(WSAHOST_NOT_FOUND),
+            i64::from(WSANO_DATA),
+        ]
+        .contains(&x) =>
+        {
+            "no such file or directory"
+        }
+        x if [
+            i64::from(ERROR_NOT_ENOUGH_MEMORY),
+            i64::from(ERROR_OUTOFMEMORY),
+        ]
+        .contains(&x) =>
+        {
+            "not enough memory"
+        }
+        x if [
+            i64::from(ERROR_CANNOT_MAKE),
+            i64::from(ERROR_DISK_FULL),
+            i64::from(ERROR_EA_TABLE_FULL),
+            i64::from(ERROR_END_OF_MEDIA),
+            i64::from(ERROR_HANDLE_DISK_FULL),
+        ]
+        .contains(&x) =>
+        {
+            "no space left on device"
+        }
+        x if [i64::from(ERROR_NOT_CONNECTED), i64::from(WSAENOTCONN)].contains(&x) => {
+            "socket is not connected"
+        }
+        x if [i64::from(ERROR_DIR_NOT_EMPTY)].contains(&x) => "directory not empty",
+        x if [i64::from(WSAENOTSOCK)].contains(&x) => "socket operation on non-socket",
+        x if [i64::from(ERROR_NOT_SUPPORTED)].contains(&x) => "operation not supported on socket",
+        x if [i64::from(ERROR_BROKEN_PIPE)].contains(&x) => "end of file",
+        x if [
+            i64::from(ERROR_ACCESS_DENIED),
+            i64::from(ERROR_PRIVILEGE_NOT_HELD),
+        ]
+        .contains(&x) =>
+        {
+            "operation not permitted"
+        }
+        x if [
+            i64::from(ERROR_BAD_PIPE),
+            i64::from(ERROR_NO_DATA),
+            i64::from(ERROR_PIPE_NOT_CONNECTED),
+            i64::from(WSAESHUTDOWN),
+        ]
+        .contains(&x) =>
+        {
+            "broken pipe"
+        }
+        x if [i64::from(WSAEPROTONOSUPPORT)].contains(&x) => "protocol not supported",
+        x if [i64::from(ERROR_WRITE_PROTECT)].contains(&x) => "read-only file system",
+        x if [i64::from(ERROR_SEM_TIMEOUT), i64::from(WSAETIMEDOUT)].contains(&x) => {
+            "connection timed out"
+        }
+        x if [i64::from(ERROR_NOT_SAME_DEVICE)].contains(&x) => "cross-device link not permitted",
+        x if [i64::from(ERROR_INVALID_FUNCTION)].contains(&x) => "illegal operation on a directory",
+        x if [i64::from(ERROR_META_EXPANSION_TOO_LONG)].contains(&x) => "argument list too long",
+        x if [i64::from(WSAESOCKTNOSUPPORT)].contains(&x) => "socket type not supported",
+        _ => "unknown error",
+    }
+}

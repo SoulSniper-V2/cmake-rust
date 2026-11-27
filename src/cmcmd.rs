@@ -42,7 +42,12 @@ pub(crate) fn error(message: impl std::fmt::Display) {
     }
 }
 
+/// The libuv `uv_strerror` text upstream's process launcher reports.
 pub(crate) fn process_error(err: &io::Error) -> String {
+    #[cfg(windows)]
+    if let Some(code) = err.raw_os_error() {
+        return crate::platform::uv_strerror_win32(code as u32).to_owned();
+    }
     os_error(err).to_ascii_lowercase()
 }
 
@@ -58,11 +63,13 @@ fn usage(program: &str) {
     let commands = format!(
         "{}{}\n",
         commands.strip_suffix('\n').unwrap_or(commands),
-        "Available on Windows only:\n\
-  delete_regv key           - delete registry value\n\
-  env_vs8_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2005\n\
-  env_vs9_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2008\n\
-  write_regv key value      - write registry value\n"
+        concat!(
+            "Available on Windows only:\n",
+            "  delete_regv key           - delete registry value\n",
+            "  env_vs8_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2005\n",
+            "  env_vs9_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2008\n",
+            "  write_regv key value      - write registry value\n",
+        )
     );
     eprint!(
         "CMake Error: cmake version {}\nUsage: {program} -E <command> [arguments...]\n{commands}",
