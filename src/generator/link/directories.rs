@@ -4,7 +4,6 @@
 use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use super::*;
@@ -179,14 +178,10 @@ impl Constraint {
     /// `FileMayConflict`.
     fn file_conflicts(&self, dir: &str, name: &str, contents: &mut DirectoryContents) -> bool {
         let file = format!("{dir}/{name}");
-        if let Ok(candidate) = fs::metadata(&file)
-            && !candidate.is_dir()
-        {
+        if fs::metadata(&file).is_ok_and(|candidate| !candidate.is_dir()) {
             // The file conflicts only if it is not the same as the original
             // file due to a symlink or hardlink.
-            return !fs::metadata(&self.path).is_ok_and(|original| {
-                (candidate.ino(), candidate.dev()) == (original.ino(), original.dev())
-            });
+            return !crate::platform::same_file(&self.path, &file);
         }
         // Check if the file will be built by cmake.
         contents.content(dir, false).contains(name)

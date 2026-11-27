@@ -1524,11 +1524,7 @@ fn root_presets_helper() -> Helper<RootPresets> {
 
 /// `cmSystemTools::SameFile`.
 fn same_file(a: &str, b: &str) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a), std::fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
+    crate::platform::same_file(a, b)
 }
 
 impl Graph {

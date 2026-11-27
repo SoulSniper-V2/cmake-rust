@@ -622,7 +622,7 @@ impl Find {
         let exists = if self.kind == Kind::Program {
             executable(interp, &path)
         } else {
-            access(&path, libc::R_OK)
+            access(&path, crate::platform::ACCESS_READ)
         };
         if exists && self.kind == Kind::Program {
             // `ToNormalizedPathOnDisk` before validation.
@@ -673,7 +673,8 @@ impl Find {
                     } else {
                         &path
                     };
-                    if access(&path, libc::R_OK) && self.validate(interp, result) {
+                    if access(&path, crate::platform::ACCESS_READ) && self.validate(interp, result)
+                    {
                         return Some(result.clone());
                     }
                     self.failed(path);
@@ -685,11 +686,13 @@ impl Find {
                 frameworks.into_iter().find_map(|framework| {
                     let headers = format!("{dir}{framework}/Headers/");
                     let path = format!("{headers}{name}");
-                    access(&path, libc::R_OK).then_some(if self.kind == Kind::Path {
-                        headers
-                    } else {
-                        path
-                    })
+                    access(&path, crate::platform::ACCESS_READ).then_some(
+                        if self.kind == Kind::Path {
+                            headers
+                        } else {
+                            path
+                        },
+                    )
                 })
             }
         }
@@ -724,7 +727,7 @@ impl Find {
             .is_some_and(|entry| entry.kind == CacheType::Uninitialized);
         if interp.policy_status("CMP0125") == PolicyStatus::New {
             let absolute = normalized(old);
-            let value = if !old.is_empty() && access(&absolute, libc::R_OK) {
+            let value = if !old.is_empty() && access(&absolute, crate::platform::ACCESS_READ) {
                 absolute.as_str()
             } else {
                 old
@@ -844,7 +847,7 @@ fn find(interp: &mut Interp, args: &[String], kind: Kind) -> CmdResult {
 fn executable(interp: &mut Interp, path: &str) -> bool {
     let policy = interp.policy_status("CMP0109");
     let readable = || readable_file(path);
-    let executable = || access(path, libc::X_OK) && !Path::new(path).is_dir();
+    let executable = || access(path, crate::platform::ACCESS_EXECUTE) && !Path::new(path).is_dir();
     match policy {
         PolicyStatus::Old => readable(),
         PolicyStatus::New => executable(),

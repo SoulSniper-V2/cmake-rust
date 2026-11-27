@@ -8,7 +8,6 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::MetadataExt;
 
 use crate::util;
 
@@ -44,10 +43,7 @@ pub fn make_directory(path: &str) -> io::Result<()> {
 
 /// `SystemTools::SameFile`: both exist and share device and inode.
 fn same_file(a: &str, b: &str) -> bool {
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-        _ => false,
-    }
+    crate::platform::same_file(a, b)
 }
 
 /// `SystemTools::FilesDiffer`.

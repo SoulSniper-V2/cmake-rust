@@ -648,7 +648,7 @@ impl Package {
                 format!("{name}Config.cmake"),
             ]
             .iter()
-            .any(|file| access(&format!("{redirects}/{file}"), libc::R_OK))
+            .any(|file| access(&format!("{redirects}/{file}"), crate::platform::ACCESS_READ))
             {
                 redirected = true;
                 self.use_module = false;
@@ -704,14 +704,14 @@ impl Package {
             .into_iter()
             .find_map(|path| {
                 let path = format!("{}/{filename}", convert_to_unix_slashes(&path));
-                if access(&path, libc::R_OK) {
+                if access(&path, crate::platform::ACCESS_READ) {
                     Some(path)
                 } else {
                     let _ = writeln!(debug, "  {path}");
                     None
                 }
             });
-        let has_system = access(&system, libc::R_OK);
+        let has_system = access(&system, crate::platform::ACCESS_READ);
         if !has_system {
             let _ = writeln!(debug, "  {system}");
         }

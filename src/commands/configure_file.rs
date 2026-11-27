@@ -2,7 +2,6 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -302,7 +301,7 @@ pub(super) fn configure_file_core(
     interp.ext.configure_outputs.insert(output.clone());
     interp.mf_mut().output_files.push(output.clone());
     if bits == 0 {
-        bits = fs::metadata(&input).map_or(0o644, |meta| meta.permissions().mode());
+        bits = crate::platform::get_permissions(&input).unwrap_or(0o644);
     }
     let encoding = bom(&data).1;
     if !copy_only && !matches!(encoding, "" | "UTF-8") {
@@ -338,7 +337,7 @@ pub(super) fn configure_file_core(
         }
         return err("Problem configuring file");
     }
-    if let Err(error) = fs::set_permissions(&output, fs::Permissions::from_mode(bits)) {
+    if let Err(error) = crate::platform::set_permissions(&output, bits) {
         interp.issue(MessageType::FatalError, &system_error(&error));
         return err("Problem configuring file");
     }

@@ -139,11 +139,11 @@ fn level1(interp: &mut Interp, list: &mut Vec<CArg>, _error: &mut CondError) -> 
         let result: Option<bool> = if is_keyword(current, "EXISTS") {
             Some(!next.is_empty() && std::fs::metadata(&next).is_ok())
         } else if is_keyword(current, "IS_READABLE") {
-            Some(access(&next, libc::R_OK))
+            Some(access(&next, crate::platform::ACCESS_READ))
         } else if is_keyword(current, "IS_WRITABLE") {
-            Some(access(&next, libc::W_OK))
+            Some(access(&next, crate::platform::ACCESS_WRITE))
         } else if is_keyword(current, "IS_EXECUTABLE") {
-            Some(access(&next, libc::X_OK))
+            Some(access(&next, crate::platform::ACCESS_EXECUTE))
         } else if is_keyword(current, "IS_DIRECTORY") {
             Some(std::fs::metadata(&next).is_ok_and(|meta| meta.is_dir()))
         } else if is_keyword(current, "IS_SYMLINK") {
@@ -350,9 +350,8 @@ fn file_is_newer(lhs: &str, rhs: &str) -> bool {
     let (Ok(l), Ok(r)) = (std::fs::metadata(lhs), std::fs::metadata(rhs)) else {
         return true;
     };
-    use std::os::unix::fs::MetadataExt;
-    let lt = (l.mtime(), l.mtime_nsec());
-    let rt = (r.mtime(), r.mtime_nsec());
+    let lt = crate::platform::mtime(&l);
+    let rt = crate::platform::mtime(&r);
     lt >= rt
 }
 

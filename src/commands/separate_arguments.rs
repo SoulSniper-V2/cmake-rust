@@ -116,23 +116,12 @@ fn split_program_from_args(command: &str) -> (String, String, bool) {
 
 /// `SystemTools::FileIsExecutable` (POSIX).
 fn file_is_executable(path: &str) -> bool {
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(std::ffi::OsStr::new(path).as_bytes());
-    let Ok(c) = c else { return false };
-    // !FileIsDirectory && access(X_OK)
-    let is_dir = std::fs::metadata(path).map(|m| m.is_dir()).unwrap_or(false);
-    !is_dir && unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 }
+    crate::platform::file_is_executable(path)
 }
 
 /// `SystemTools::FileExists` (POSIX): `access(name, R_OK)`.
 fn file_exists(path: &str) -> bool {
-    if path.is_empty() {
-        return false;
-    }
-    use std::os::unix::ffi::OsStrExt;
-    let c = std::ffi::CString::new(std::ffi::OsStr::new(path).as_bytes());
-    let Ok(c) = c else { return false };
-    unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 }
+    crate::platform::access(path, crate::platform::ACCESS_READ)
 }
 
 /// `cmSystemTools::FindProgram` (POSIX subset).

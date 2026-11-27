@@ -14,10 +14,8 @@ mod strings;
 pub use glob::{GlobDependency, save_verification_script};
 pub use lock::LockPool;
 
-use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use crate::interp::{CmdErr, CmdResult, Interp, err};
@@ -261,14 +259,7 @@ fn touch(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn utime_now(path: &str) -> io::Result<()> {
-    let path = CString::new(path)?;
-    // A null times argument asks the kernel to set both timestamps to now.
-    let status = unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), std::ptr::null(), 0) };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    crate::platform::touch_now(path)
 }
 
 fn make_directory(interp: &mut Interp, args: &[String]) -> CmdResult {
@@ -384,10 +375,7 @@ fn operation_options<'a>(
 }
 
 fn same_file(a: &str, b: &str) -> bool {
-    fs::metadata(a)
-        .ok()
-        .zip(fs::metadata(b).ok())
-        .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+    crate::platform::same_file(a, b)
 }
 
 fn files_differ(a: &str, b: &str) -> bool {
@@ -571,7 +559,7 @@ fn create_link(interp: &mut Interp, args: &[String]) -> CmdResult {
             })?;
         }
         let created = if symbolic {
-            symlink(from, to)
+            crate::platform::create_symlink(from, to)
         } else {
             fs::hard_link(from, to)
         };
@@ -658,7 +646,7 @@ fn chmod(interp: &mut Interp, args: &[String]) -> CmdResult {
         };
         let bits = modes[if meta.is_dir() { 2 } else { 1 }].or(modes[0]);
         if let Some(bits) = bits {
-            if fs::set_permissions(&path, fs::Permissions::from_mode(bits)).is_err() {
+            if crate::platform::set_permissions(&path, bits).is_err() {
                 interp.set_fatal();
                 return err(format!("Failed to set permissions for {path}"));
             }
@@ -818,7 +806,10 @@ fn timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
     let path = source_path(interp, &args[1]);
     let value = fs::metadata(path).map_or_else(
         |_| String::new(),
-        |meta| format_timestamp(meta.mtime(), meta.mtime_nsec() / 1_000, format, utc),
+        |meta| {
+            let (seconds, nanos) = crate::platform::mtime(&meta);
+            format_timestamp(seconds, nanos / 1_000, format, utc)
+        },
     );
     interp.set_def(&args[2], value);
     Ok(())
@@ -1016,18 +1007,9 @@ fn different(interp: &mut Interp, args: &[String]) -> CmdResult {
 
 fn copy_times(source: &str, dest: &str) -> io::Result<()> {
     let meta = fs::metadata(source)?;
-    let path = CString::new(dest)?;
-    let time = libc::utimbuf {
-        actime: meta.atime(),
-        modtime: meta.mtime(),
-    };
-    // cmFileTimes stores Unix timestamps with second precision using utime.
-    let status = unsafe { libc::utime(path.as_ptr(), &time) };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    let (actime, _) = crate::platform::atime(&meta);
+    let (modtime, _) = crate::platform::mtime(&meta);
+    crate::platform::set_file_times(dest, actime, modtime)
 }
 
 /// `kwsys::SystemTools::CopyFileAlways`.

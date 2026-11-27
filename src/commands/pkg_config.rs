@@ -41,7 +41,7 @@ fn file_exists(path: &str) -> bool {
         return false;
     }
     match cstring(path) {
-        Some(c) => unsafe { libc::access(c.as_ptr(), libc::R_OK) == 0 },
+        Some(c) => unsafe { libc::access(c.as_ptr(), crate::platform::ACCESS_READ) == 0 },
         None => false,
     }
 }
@@ -60,7 +60,7 @@ fn file_is_executable(path: &str) -> bool {
         return false;
     }
     match cstring(path) {
-        Some(c) => unsafe { libc::access(c.as_ptr(), libc::X_OK) == 0 },
+        Some(c) => unsafe { libc::access(c.as_ptr(), crate::platform::ACCESS_EXECUTE) == 0 },
         None => false,
     }
 }

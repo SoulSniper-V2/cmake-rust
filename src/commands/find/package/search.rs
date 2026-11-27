@@ -573,7 +573,7 @@ fn user_registry(name: &str) -> Vec<String> {
             continue;
         };
         if is_full_path(&line) {
-            if !access(&line, libc::R_OK) {
+            if !access(&line, crate::platform::ACCESS_READ) {
                 let _ = fs::remove_file(file);
             } else if Path::new(&line).is_dir() {
                 paths.push(line);

@@ -19,11 +19,10 @@ pub struct InstallScriptHandler {
 
 /// kwsys `FileTimeCompare`: -1, 0 or 1 by modification time (nanoseconds).
 fn file_time_compare(a: &str, b: &str) -> Option<i32> {
-    use std::os::unix::fs::MetadataExt;
     let a = std::fs::metadata(a).ok()?;
     let b = std::fs::metadata(b).ok()?;
-    let ta = (a.mtime(), a.mtime_nsec());
-    let tb = (b.mtime(), b.mtime_nsec());
+    let ta = crate::platform::mtime(&a);
+    let tb = crate::platform::mtime(&b);
     Some(match ta.cmp(&tb) {
         std::cmp::Ordering::Less => -1,
         std::cmp::Ordering::Equal => 0,

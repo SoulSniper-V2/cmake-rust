@@ -3,7 +3,6 @@
 use std::ffi::{CStr, CString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::cache::CacheType;
@@ -101,9 +100,9 @@ pub(super) fn write(
     append: bool,
 ) -> Result<(), (&'static str, io::Error)> {
     let _ = mkdir(&filename_directory(path));
-    let mode = fs::metadata(path).ok().map(|m| m.permissions().mode());
+    let mode = crate::platform::get_permissions(path).ok();
     if let Some(mode) = mode.filter(|mode| mode & 0o200 == 0) {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o220));
+        let _ = crate::platform::set_permissions(path, mode | 0o220);
     }
     let result = OpenOptions::new()
         .write(true)
@@ -114,7 +113,7 @@ pub(super) fn write(
         .map_err(|e| ("open", e))
         .and_then(|mut out| out.write_all(data).map_err(|e| ("write", e)));
     if let Some(mode) = mode.filter(|mode| mode & 0o200 == 0) {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        let _ = crate::platform::set_permissions(path, mode);
     }
     result
 }
@@ -404,13 +403,7 @@ fn aux_source_directory(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn executable(path: &str) -> bool {
-    if Path::new(path).is_dir() {
-        return false;
-    }
-    CString::new(path).is_ok_and(|path| {
-        // access checks the invoking user's actual access to this path.
-        unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
-    })
+    crate::platform::file_is_executable(path)
 }
 
 fn find_program(name: &str) -> Option<String> {

@@ -34,6 +34,7 @@ mod outconv;
 mod package_info;
 mod pathresolver;
 mod pkgconfig;
+mod platform;
 mod policy;
 mod policy_table;
 mod presets;
