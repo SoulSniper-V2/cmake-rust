@@ -3,7 +3,6 @@
 
 use std::collections::BTreeSet;
 use std::io::Write as _;
-use std::os::unix::io::FromRawFd as _;
 use std::process::{Command, Stdio};
 
 use super::filetime::FileTime;
@@ -206,11 +205,7 @@ pub(crate) fn touch(filename: &str, create: bool) -> bool {
         }
         return true;
     }
-    let Ok(c_path) = std::ffi::CString::new(filename) else {
-        return false;
-    };
-    // SAFETY: c_path is a valid NUL-terminated string; nullptr times means now.
-    unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), std::ptr::null(), 0) == 0 }
+    crate::platform::touch_now(filename).is_ok()
 }
 
 /// `cmWorkerPool::ProcessResultT`.
@@ -233,18 +228,9 @@ pub(crate) fn run_process(command: &[String], dir: &str) -> ProcessResult {
     if command.is_empty() {
         return result;
     }
-    let mut pipe_fds = [0 as libc::c_int; 2];
-    // SAFETY: pipe initializes both fds on success.
-    if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } != 0 {
+    let Ok((read, write)) = std::io::pipe() else {
         result.error_message = "libuv stdout pipe initialization failed".to_owned();
         return result;
-    }
-    // SAFETY: pipe_fds were just created by pipe.
-    let (read, write) = unsafe {
-        (
-            std::fs::File::from_raw_fd(pipe_fds[0]),
-            std::fs::File::from_raw_fd(pipe_fds[1]),
-        )
     };
     let write_err = match write.try_clone() {
         Ok(file) => file,
@@ -257,8 +243,8 @@ pub(crate) fn run_process(command: &[String], dir: &str) -> ProcessResult {
         .args(&command[1..])
         .current_dir(dir)
         .stdin(Stdio::null())
-        .stdout(Stdio::from(write))
-        .stderr(Stdio::from(write_err))
+        .stdout(write)
+        .stderr(write_err)
         .spawn();
     let mut child = match spawn {
         Ok(child) => child,
@@ -275,7 +261,11 @@ pub(crate) fn run_process(command: &[String], dir: &str) -> ProcessResult {
     let _ = std::io::Read::read_to_end(&mut read, &mut result.stdout);
     match child.wait() {
         Ok(status) => {
-            if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+            #[cfg(unix)]
+            let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+            #[cfg(windows)]
+            let signal: Option<i32> = None;
+            if let Some(signal) = signal {
                 result.error_message = format!("Process was terminated by signal {signal}");
             } else if !status.success() {
                 result.error_message = format!(
@@ -339,13 +329,27 @@ impl FileLock {
             .write(true)
             .open(filename)
             .map_err(|err| super::super::os_error(&err))?;
-        let fd = std::os::unix::io::AsRawFd::as_raw_fd(&file);
-        let mut flock: libc::flock = unsafe { std::mem::zeroed() };
-        flock.l_type = libc::F_WRLCK as libc::c_short;
-        flock.l_whence = libc::SEEK_SET as libc::c_short;
-        // SAFETY: flock is a valid pointer; fd is open.
-        if unsafe { libc::fcntl(fd, libc::F_SETLKW, &flock) } == -1 {
-            return Err(super::super::os_error(&std::io::Error::last_os_error()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+            let fd = file.as_raw_fd();
+            let mut flock: libc::flock = unsafe { std::mem::zeroed() };
+            flock.l_type = libc::F_WRLCK as libc::c_short;
+            flock.l_whence = libc::SEEK_SET as libc::c_short;
+            // SAFETY: flock is a valid pointer; fd is open.
+            if unsafe { libc::fcntl(fd, libc::F_SETLKW, &flock) } == -1 {
+                return Err(super::super::os_error(&std::io::Error::last_os_error()));
+            }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::Storage::FileSystem::LockFile;
+            // SAFETY: the file handle is open. Locking the maximum DWORD
+            // range at offset zero matches cmFileLock's whole-file lock.
+            if unsafe { LockFile(file.as_raw_handle(), 0, 0, u32::MAX, u32::MAX) } == 0 {
+                return Err(super::super::os_error(&std::io::Error::last_os_error()));
+            }
         }
         self.fd = Some(file);
         Ok(())
@@ -354,12 +358,23 @@ impl FileLock {
     /// `Release`.
     pub(crate) fn release(&mut self) {
         if let Some(file) = self.fd.take() {
-            let fd = std::os::unix::io::AsRawFd::as_raw_fd(&file);
-            let mut flock: libc::flock = unsafe { std::mem::zeroed() };
-            flock.l_type = libc::F_UNLCK as libc::c_short;
-            flock.l_whence = libc::SEEK_SET as libc::c_short;
-            // SAFETY: flock is a valid pointer.
-            unsafe { libc::fcntl(fd, libc::F_SETLK, &flock) };
+            #[cfg(unix)]
+            {
+                use std::os::unix::io::AsRawFd;
+                let fd = file.as_raw_fd();
+                let mut flock: libc::flock = unsafe { std::mem::zeroed() };
+                flock.l_type = libc::F_UNLCK as libc::c_short;
+                flock.l_whence = libc::SEEK_SET as libc::c_short;
+                // SAFETY: flock is a valid pointer.
+                unsafe { libc::fcntl(fd, libc::F_SETLK, &flock) };
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsRawHandle;
+                use windows_sys::Win32::Storage::FileSystem::UnlockFile;
+                // SAFETY: the file handle is open and the range matches lock.
+                unsafe { UnlockFile(file.as_raw_handle(), 0, 0, u32::MAX, u32::MAX) };
+            }
         }
     }
 }

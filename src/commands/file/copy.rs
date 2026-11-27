@@ -3,8 +3,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-#[cfg(unix)]
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::time::Duration;
 
@@ -633,7 +631,7 @@ impl Copier {
         if copy {
             let _ = fs::remove_file(destination);
             let _ = mkdir(&filename_path(&unix_slashes(destination)));
-            symlink(target, destination)?;
+            crate::platform::create_symlink(target, destination)?;
         }
         Ok(())
     }

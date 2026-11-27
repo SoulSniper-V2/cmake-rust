@@ -44,6 +44,7 @@ mod props;
 mod sarif;
 mod state;
 mod stdio;
+mod timeutil;
 mod util;
 
 fn main() {

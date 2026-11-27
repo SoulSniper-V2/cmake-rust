@@ -496,25 +496,9 @@ pub fn convert_to_unix_slashes(path: &str) -> String {
     out
 }
 
-/// `getpwnam(user)->pw_dir`.
+/// `getpwnam(user)->pw_dir` on POSIX; absent for named users on Windows.
 fn home_of_user(user: &str) -> Option<String> {
-    let user = std::ffi::CString::new(user).ok()?;
-    // SAFETY: getpwnam with a valid C string; fields read immediately.
-    let pw = unsafe { libc::getpwnam(user.as_ptr()) };
-    if pw.is_null() {
-        return None;
-    }
-    // SAFETY: pw is non-null.
-    let dir = unsafe { (*pw).pw_dir };
-    if dir.is_null() {
-        return None;
-    }
-    // SAFETY: non-null C string.
-    Some(
-        unsafe { std::ffi::CStr::from_ptr(dir) }
-            .to_string_lossy()
-            .into_owned(),
-    )
+    crate::platform::home_of_user(user)
 }
 
 #[cfg(test)]

@@ -816,19 +816,14 @@ fn timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn format_timestamp(seconds: i64, micros: i64, format: &str, utc: bool) -> String {
-    let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
-    let seconds = seconds as libc::time_t;
-    // The reentrant conversion initializes time on success.
-    let ptr = unsafe {
-        if utc {
-            libc::gmtime_r(&seconds, time.as_mut_ptr())
-        } else {
-            libc::localtime_r(&seconds, time.as_mut_ptr())
-        }
+    let converted = if utc {
+        crate::timeutil::gmtime(seconds)
+    } else {
+        crate::timeutil::localtime(seconds)
     };
-    if ptr.is_null() {
+    let Some(tm) = converted else {
         return String::new();
-    }
+    };
     let format = if format.is_empty() {
         if utc {
             "%Y-%m-%dT%H:%M:%SZ"
@@ -853,15 +848,11 @@ fn format_timestamp(seconds: i64, micros: i64, format: &str, utc: bool) -> Strin
                 let mut buffer = [0; 16];
                 // The format is NUL terminated, the output buffer has 16 bytes,
                 // and ptr points to the initialized tm for this timestamp.
-                let len = unsafe {
-                    libc::strftime(
-                        buffer.as_mut_ptr().cast(),
-                        buffer.len(),
-                        specifier.as_ptr().cast(),
-                        ptr,
-                    )
-                };
-                result.push_str(&crate::bytes::decode(&buffer[..len]));
+                let specifier =
+                    unsafe { std::ffi::CStr::from_bytes_with_nul_unchecked(&specifier) };
+                result.push_str(&crate::bytes::decode(&crate::timeutil::strftime(
+                    specifier, &tm,
+                )));
             }
             Some(ch) => {
                 result.push('%');

@@ -456,14 +456,9 @@ fn epoch_millis() -> u64 {
 
 fn suffix_time() -> String {
     let millis = epoch_millis();
-    let seconds = (millis / 1000) as libc::time_t;
-    // SAFETY: both pointers are valid and gmtime_r initializes tm on success.
-    let date = unsafe {
-        let mut out = std::mem::MaybeUninit::<libc::tm>::uninit();
-        if libc::gmtime_r(&seconds, out.as_mut_ptr()).is_null() {
-            return millis.to_string();
-        }
-        out.assume_init()
+    let seconds = (millis / 1000) as i64;
+    let Some(date) = crate::timeutil::gmtime(seconds) else {
+        return millis.to_string();
     };
     format!(
         "{:04}-{:02}-{:02}T{:02}-{:02}-{:02}-{:04}",
@@ -496,8 +491,11 @@ fn dynamic_system_information() -> (f64, f64) {
         }
     }
     let mut load = 0.0;
+    #[cfg(unix)]
     // SAFETY: getloadavg receives space for one f64 and at most one value.
-    unsafe { libc::getloadavg(&mut load, 1) };
+    unsafe {
+        libc::getloadavg(&mut load, 1)
+    };
     (
         total.saturating_sub(available.unwrap_or(free_and_cached)) as f64,
         load,

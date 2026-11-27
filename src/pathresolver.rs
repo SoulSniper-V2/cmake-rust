@@ -2,8 +2,6 @@
 //! `cmSystemTools` entry points built on it (`ToNormalizedPathOnDisk`
 //! with `ResolveTildePath`).
 
-use std::ffi::CString;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Symlinks {
     #[allow(dead_code)]
@@ -52,29 +50,15 @@ struct Impl {
 }
 
 fn read_link(path: &str) -> Result<Option<String>, i32> {
-    let Ok(c_path) = CString::new(path) else {
-        return Err(libc::EINVAL);
-    };
-    let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
-    // SAFETY: buffer is writable for its length.
-    let n = unsafe { libc::readlink(c_path.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len()) };
-    if n < 0 {
-        return Err(std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EINVAL));
+    match std::fs::read_link(crate::bytes::path(path)) {
+        Ok(target) => Ok(Some(crate::bytes::decode_os(target.as_os_str()))),
+        Err(error) => Err(error.raw_os_error().unwrap_or(libc::EINVAL)),
     }
-    buffer.truncate(n as usize);
-    Ok(Some(String::from_utf8_lossy(&buffer).into_owned()))
 }
 
 fn path_exists(path: &str) -> bool {
-    let Ok(c_path) = CString::new(path) else {
-        return false;
-    };
-    // SAFETY: valid C string; lstat-like existence check (kwsys PathExists
-    // uses lstat).
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    unsafe { libc::lstat(c_path.as_ptr(), &mut st) == 0 }
+    // lstat-like existence: symlink_metadata does not follow the final link.
+    std::fs::symlink_metadata(crate::bytes::path(path)).is_ok()
 }
 
 impl Impl {
@@ -250,28 +234,9 @@ pub fn resolve_tilde_path(p: &str) -> String {
     }
     let last = p.find(['/', '\\']).unwrap_or(p.len());
     let home = if last == 1 {
-        std::env::var("HOME").ok()
+        crate::platform::current_home()
     } else {
-        let user = &p[1..last];
-        CString::new(user).ok().and_then(|user| {
-            // SAFETY: getpwnam with a valid C string; the result is read
-            // before any other passwd call.
-            let pw = unsafe { libc::getpwnam(user.as_ptr()) };
-            if pw.is_null() {
-                return None;
-            }
-            // SAFETY: pw is non-null; pw_dir is a C string or null.
-            let dir = unsafe { (*pw).pw_dir };
-            if dir.is_null() {
-                return None;
-            }
-            // SAFETY: non-null C string.
-            Some(
-                unsafe { std::ffi::CStr::from_ptr(dir) }
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        })
+        crate::platform::home_of_user(&p[1..last])
     };
     match home {
         Some(home) => format!("{home}{}", &p[last..]),

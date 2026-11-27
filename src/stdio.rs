@@ -2,6 +2,7 @@
 //! `cmStdIoStream.cxx` and `cmStdIoTerminal.cxx` on Unix.
 
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::ffi::OsStrExt;
 use std::sync::OnceLock;
 
@@ -155,7 +156,16 @@ const VT100_NAMES: [&str; 56] = [
 ];
 
 fn env_bytes(name: &str) -> Option<Vec<u8>> {
-    std::env::var_os(name).map(|value| value.as_os_str().as_bytes().to_vec())
+    std::env::var_os(name).map(|value| {
+        #[cfg(unix)]
+        {
+            value.as_os_str().as_bytes().to_vec()
+        }
+        #[cfg(windows)]
+        {
+            crate::bytes::decode_os(value.as_os_str()).into_bytes()
+        }
+    })
 }
 
 fn nonzero_env(name: &str) -> bool {
@@ -192,6 +202,7 @@ fn term_is_vt100() -> bool {
     VT100_NAMES.binary_search(&term).is_ok()
 }
 
+#[cfg(unix)]
 fn stream_kind(fd: libc::c_int) -> TermKind {
     if unsafe { libc::isatty(fd) } == 1 && term_is_vt100() {
         TermKind::VT100
@@ -199,6 +210,42 @@ fn stream_kind(fd: libc::c_int) -> TermKind {
         TermKind::None
     }
 }
+
+#[cfg(windows)]
+fn stream_kind(which: u32) -> TermKind {
+    use windows_sys::Win32::System::Console::GetStdHandle;
+    use windows_sys::Win32::System::Console::{
+        ENABLE_VIRTUAL_TERMINAL_PROCESSING, GetConsoleMode, SetConsoleMode,
+    };
+
+    // SAFETY: GetStdHandle merely queries a standard device handle.
+    let handle = unsafe { GetStdHandle(which) };
+    let mut mode = 0;
+    // SAFETY: mode is a valid output object for the queried handle.
+    if handle.is_null()
+        || handle == windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE
+        || unsafe { GetConsoleMode(handle, &mut mode) } == 0
+    {
+        return TermKind::None;
+    }
+    // cmConsoleBuf: try enabling virtual terminal processing. Successful
+    // modern consoles then understand the same VT100 sequences as POSIX.
+    // SAFETY: handle is a console handle and mode was just queried.
+    if unsafe { SetConsoleMode(handle, mode | ENABLE_VIRTUAL_TERMINAL_PROCESSING) } != 0 {
+        TermKind::VT100
+    } else {
+        TermKind::None
+    }
+}
+
+#[cfg(unix)]
+const STDOUT_STREAM: libc::c_int = libc::STDOUT_FILENO;
+#[cfg(unix)]
+const STDERR_STREAM: libc::c_int = libc::STDERR_FILENO;
+#[cfg(windows)]
+const STDOUT_STREAM: u32 = windows_sys::Win32::System::Console::STD_OUTPUT_HANDLE;
+#[cfg(windows)]
+const STDERR_STREAM: u32 = windows_sys::Win32::System::Console::STD_ERROR_HANDLE;
 
 static TERM_ENV: OnceLock<Option<TermKind>> = OnceLock::new();
 static OUT_KIND: OnceLock<TermKind> = OnceLock::new();
@@ -209,11 +256,11 @@ fn term_env_cached() -> Option<TermKind> {
 }
 
 fn out_kind() -> TermKind {
-    *OUT_KIND.get_or_init(|| stream_kind(libc::STDOUT_FILENO))
+    *OUT_KIND.get_or_init(|| stream_kind(STDOUT_STREAM))
 }
 
 fn err_kind() -> TermKind {
-    *ERR_KIND.get_or_init(|| stream_kind(libc::STDERR_FILENO))
+    *ERR_KIND.get_or_init(|| stream_kind(STDERR_STREAM))
 }
 
 /// Initialize process stream metadata near program entry, as constructing

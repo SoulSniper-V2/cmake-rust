@@ -3,8 +3,8 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::process::ExitStatusExt;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
@@ -107,20 +107,12 @@ fn parse<'a>(
     Ok(Some(options))
 }
 
-fn pipe() -> io::Result<(File, File)> {
-    let mut fds = [0; 2];
-    // Each returned descriptor is owned by exactly one File. CLOEXEC avoids
-    // leaking pipeline endpoints to unrelated stages and their descendants.
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let files = unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
-    for fd in fds {
-        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(files)
+fn pipe() -> io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    // std::io::pipe uses pipe2(O_CLOEXEC) on Unix and non-inheritable
+    // anonymous pipe handles on Windows. Rust moves handles into child
+    // stdio only when requested, matching the ownership discipline needed
+    // for pipeline EOF.
+    std::io::pipe()
 }
 
 #[derive(Debug)]
@@ -148,6 +140,7 @@ impl Status {
     }
 }
 
+#[cfg(unix)]
 impl From<ExitStatus> for Status {
     fn from(status: ExitStatus) -> Self {
         if let Some(code) = status.code() {
@@ -193,6 +186,16 @@ impl From<ExitStatus> for Status {
             }
             .into(),
         )
+    }
+}
+
+#[cfg(windows)]
+impl From<ExitStatus> for Status {
+    fn from(status: ExitStatus) -> Self {
+        match status.code() {
+            Some(code) => Self::Exit(code),
+            None => Self::Abnormal("Unknown exit".into()),
+        }
     }
 }
 
@@ -260,7 +263,7 @@ impl Drop for Pipeline {
 
 #[derive(Default)]
 struct Capture {
-    reader: Option<File>,
+    reader: Option<std::io::PipeReader>,
     bytes: Vec<u8>,
     quiet: bool,
     capture: bool,
@@ -306,13 +309,36 @@ impl Capture {
     }
 }
 
-fn stream(capture: &mut Capture, filename: &str) -> io::Result<Option<File>> {
+enum Sink {
+    File(File),
+    Pipe(std::io::PipeWriter),
+}
+
+impl Sink {
+    fn try_clone(&self) -> io::Result<Sink> {
+        match self {
+            Sink::File(file) => file.try_clone().map(Sink::File),
+            Sink::Pipe(pipe) => pipe.try_clone().map(Sink::Pipe),
+        }
+    }
+
+    fn as_stdio(&self) -> io::Result<Stdio> {
+        match self {
+            Sink::File(file) => file.try_clone().map(Stdio::from),
+            Sink::Pipe(pipe) => pipe.try_clone().map(Stdio::from),
+        }
+    }
+}
+
+fn stream(capture: &mut Capture, filename: &str) -> io::Result<Option<Sink>> {
     if !filename.is_empty() {
-        return Ok(File::create(crate::bytes::path(filename)).ok());
+        return Ok(File::create(crate::bytes::path(filename))
+            .map(Sink::File)
+            .ok());
     }
     let (reader, writer) = pipe()?;
     capture.reader = Some(reader);
-    Ok(Some(writer))
+    Ok(Some(Sink::Pipe(writer)))
 }
 
 fn duplicate(file: Option<&File>) -> io::Result<Stdio> {
@@ -346,6 +372,68 @@ fn can_write_output(interp: &Interp, path: &str) -> bool {
         || path == interp.home_binary
 }
 
+#[cfg(unix)]
+fn wait_capture_ready(captures: &[Capture; 2], delay: i32) -> io::Result<Vec<bool>> {
+    let mut pollfds: Vec<_> = captures
+        .iter()
+        .map(|capture| libc::pollfd {
+            fd: capture.reader.as_ref().map_or(-1, AsRawFd::as_raw_fd),
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    if unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, delay) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    Ok(pollfds.iter().map(|fd| fd.revents != 0).collect())
+}
+
+#[cfg(windows)]
+fn wait_capture_ready(captures: &[Capture; 2], delay: i32) -> io::Result<Vec<bool>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::PeekNamedPipe;
+
+    let mut ready = Vec::new();
+    for capture in captures {
+        let mut is_ready = false;
+        if let Some(reader) = &capture.reader {
+            let mut available = 0u32;
+            // SAFETY: the pipe handle is valid; all output pointers that are
+            // passed are valid for the call.
+            let ok = unsafe {
+                PeekNamedPipe(
+                    reader.as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut available,
+                    std::ptr::null_mut(),
+                )
+            } != 0;
+            if ok {
+                is_ready = available != 0;
+            } else {
+                let error = io::Error::last_os_error();
+                // ERROR_BROKEN_PIPE means every writer is gone; wake the
+                // reader once so it can observe end-of-file.
+                if error.raw_os_error() == Some(109) {
+                    is_ready = true;
+                } else {
+                    return Err(error);
+                }
+            }
+        }
+        ready.push(is_ready);
+    }
+    if !ready.iter().any(|ready| *ready) {
+        std::thread::sleep(Duration::from_millis(delay.max(1) as u64));
+    }
+    Ok(ready)
+}
+
 fn run_pipeline(
     options: &Options<'_>,
     captures: &mut [Capture; 2],
@@ -361,7 +449,7 @@ fn run_pipeline(
     let err_pipe = if (!error.is_empty() && error == output)
         || (error.is_empty() && merged && output.is_empty())
     {
-        out_pipe.as_ref().map(File::try_clone).transpose()?
+        out_pipe.as_ref().map(Sink::try_clone).transpose()?
     } else if error.is_empty() && merged {
         None
     } else {
@@ -383,18 +471,30 @@ fn run_pipeline(
             } else {
                 duplicate(File::open(crate::bytes::path(&input)).ok().as_ref())?
             });
-        } else {
-            cmd.stdin(duplicate(previous.as_ref())?);
+        } else if let Some(reader) = previous.take() {
+            cmd.stdin(reader);
         }
         let next = if last {
-            cmd.stdout(duplicate(out_pipe.as_ref())?);
+            cmd.stdout(
+                out_pipe
+                    .as_ref()
+                    .map(Sink::as_stdio)
+                    .transpose()?
+                    .unwrap_or_else(|| Stdio::null()),
+            );
             None
         } else {
             let (reader, writer) = pipe()?;
             cmd.stdout(writer);
             Some(reader)
         };
-        cmd.stderr(duplicate(err_pipe.as_ref())?);
+        cmd.stderr(
+            err_pipe
+                .as_ref()
+                .map(Sink::as_stdio)
+                .transpose()?
+                .unwrap_or_else(|| Stdio::null()),
+        );
         stages.0.push(match cmd.spawn() {
             Ok(child) => Stage::Running(child),
             Err(error) => Stage::Complete(spawn_error(error)),
@@ -432,26 +532,12 @@ fn run_pipeline(
             ));
         }
 
-        let mut pollfds: Vec<_> = captures
-            .iter()
-            .map(|capture| libc::pollfd {
-                fd: capture.reader.as_ref().map_or(-1, AsRawFd::as_raw_fd),
-                events: libc::POLLIN,
-                revents: 0,
-            })
-            .collect();
         let delay = timeout.map_or(10, |limit| {
             limit.saturating_sub(started.elapsed()).as_millis().min(10) as i32
         });
-        if unsafe { libc::poll(pollfds.as_mut_ptr(), pollfds.len() as libc::nfds_t, delay) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-            continue;
-        }
-        for (index, (fd, capture)) in pollfds.iter().zip(captures.iter_mut()).enumerate() {
-            if fd.revents == 0 {
+        let ready = wait_capture_ready(captures, delay)?;
+        for (index, (ready, capture)) in ready.iter().zip(captures.iter_mut()).enumerate() {
+            if !ready {
                 continue;
             }
             if let Some(reader) = &mut capture.reader {

@@ -14,7 +14,6 @@ use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -753,16 +752,7 @@ fn rm(args: &[String]) -> i32 {
 fn touch(command: &str, args: &[String]) -> i32 {
     for arg in args {
         let result = if Path::new(arg).exists() {
-            let path = CString::new(arg.as_str()).expect("argument cannot contain NUL");
-            // SAFETY: path is a valid C string. A null times array selects
-            // the current time for both timestamps.
-            let status =
-                unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), std::ptr::null(), 0) };
-            if status == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
+            crate::platform::touch_now(arg)
         } else if command == "touch" {
             OpenOptions::new()
                 .append(true)
@@ -889,7 +879,7 @@ fn create_link(hard: bool, source: &str, dest: &str) -> i32 {
     let result = if hard {
         fs::hard_link(source, dest)
     } else {
-        symlink(source, dest)
+        crate::platform::create_symlink(source, dest)
     };
     if let Err(err) = result {
         let kind = if hard { "link" } else { kind };
@@ -907,7 +897,7 @@ fn symlink_internal(command: &str, source: &str, dest: &str) -> i32 {
         return 0;
     }
     let _ = fs::remove_file(dest);
-    if let Err(err) = symlink(util::filename_name(source), dest) {
+    if let Err(err) = crate::platform::create_symlink(&util::filename_name(source), dest) {
         error(format!(
             "failed to create symbolic link '{dest}': {}",
             os_error(&err)

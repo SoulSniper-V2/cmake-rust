@@ -153,28 +153,7 @@ pub(super) fn unix_slashes(path: &str) -> String {
 }
 
 fn home_directory(user: &str) -> Option<String> {
-    let user = CString::new(user).ok()?;
-    let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
-    let mut buffer = vec![0; 16 * 1024];
-    let mut result = std::ptr::null_mut();
-    // All pointers live through the call. The returned strings borrow buffer.
-    let status = unsafe {
-        libc::getpwnam_r(
-            user.as_ptr(),
-            record.as_mut_ptr(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
-            &mut result,
-        )
-    };
-    if status != 0 || result.is_null() {
-        return None;
-    }
-    Some(
-        unsafe { CStr::from_ptr((*result).pw_dir) }
-            .to_string_lossy()
-            .into_owned(),
-    )
+    crate::platform::home_of_user(user)
 }
 
 fn filename_directory(path: &str) -> String {

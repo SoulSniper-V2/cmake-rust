@@ -989,24 +989,58 @@ fn list_item_verbose(la: &La, entry: LaEntry) {
 }
 
 fn format_date(timestamp: libc::time_t) -> String {
-    // SAFETY: libc writes a tm and a NUL-terminated result within the buffer.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        if libc::localtime_r(&timestamp, &mut tm).is_null() {
-            return String::new();
+    let now = crate::timeutil::time();
+    let Some(tm) = crate::timeutil::localtime(timestamp as i64) else {
+        return String::new();
+    };
+    let format = if (timestamp as i64).abs_diff(now) > 365 * 86400 / 2 {
+        c"%e %b  %Y"
+    } else {
+        c"%e %b %H:%M"
+    };
+    crate::bytes::decode(&crate::timeutil::strftime(format, &tm))
+}
+
+/// Small local equivalent of the strptime patterns accepted above. Keeping
+/// the parser explicit is needed on Windows because MSVCRT has no strptime.
+fn parse_date_format(value: &std::ffi::CStr, format: &std::ffi::CStr) -> Option<libc::tm> {
+    let text = value.to_str().ok()?;
+    let format = format.to_str().ok()?;
+    let take = |input: &mut &str, count: usize| -> Option<i32> {
+        let (digits, rest) = input.split_at_checked(count)?;
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
         }
-        let format = if timestamp.abs_diff(now) > 365 * 86400 / 2 {
-            c"%e %b  %Y"
-        } else {
-            c"%e %b %H:%M"
-        };
-        let mut buffer = [0; 64];
-        libc::strftime(buffer.as_mut_ptr(), buffer.len(), format.as_ptr(), &tm);
-        CStr::from_ptr(buffer.as_ptr())
-            .to_string_lossy()
-            .into_owned()
+        *input = rest;
+        digits.parse().ok()
+    };
+    let mut input = text;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = take(&mut input, 4)? - 1900;
+    input = input.strip_prefix('-')?;
+    tm.tm_mon = take(&mut input, 2)? - 1;
+    input = input.strip_prefix('-')?;
+    tm.tm_mday = take(&mut input, 2)?;
+    if format.starts_with("%Y-%m-%d %H") {
+        input = input.strip_prefix(' ')?;
+        tm.tm_hour = take(&mut input, 2)?;
+        input = input.strip_prefix(':')?;
+        tm.tm_min = take(&mut input, 2)?;
+        input = input.strip_prefix(':')?;
+        tm.tm_sec = take(&mut input, 2)?;
+        input = input.strip_prefix(" UTC")?;
+    } else if format.starts_with("%Y-%m-%dT%H") {
+        input = input.strip_prefix('T')?;
+        tm.tm_hour = take(&mut input, 2)?;
+        input = input.strip_prefix(':')?;
+        tm.tm_min = take(&mut input, 2)?;
+        input = input.strip_prefix(':')?;
+        tm.tm_sec = take(&mut input, 2)?;
+        input = input.strip_prefix('Z')?;
+    } else if format == "%Y-%m-%dUTC" {
+        input = input.strip_prefix("UTC")?;
     }
+    input.is_empty().then_some(tm)
 }
 
 /// The subset of `cm_get_date` formats exercised by `--mtime=`. Supports
@@ -1025,11 +1059,8 @@ pub fn get_date(_now: i64, value: &str) -> i64 {
         c"%Y-%m-%dUTC",
         c"%Y-%m-%d",
     ] {
-        // SAFETY: All pointers are valid for strptime; zero is a valid tm.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        let end = unsafe { libc::strptime(value.as_ptr(), format.as_ptr(), &mut tm) };
-        if !end.is_null() && unsafe { *end == 0 } {
-            return unsafe { libc::timegm(&mut tm) };
+        if let Some(mut tm) = parse_date_format(&value, format) {
+            return crate::timeutil::timegm(&mut tm);
         }
     }
     -1

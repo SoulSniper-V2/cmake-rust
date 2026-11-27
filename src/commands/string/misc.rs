@@ -65,46 +65,22 @@ fn parse_epoch(text: &str) -> Option<i64> {
 }
 
 fn current_time() -> (i64, u32) {
-    let mut tv = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    // SAFETY: `tv` is a valid out pointer.
-    unsafe { libc::gettimeofday(&mut tv, std::ptr::null_mut()) };
-    (tv.tv_sec, tv.tv_usec as u32)
+    crate::timeutil::now_unix_micros()
 }
 
 fn break_down(time: i64, utc: bool) -> Option<libc::tm> {
-    let raw = time as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: `tm` is a valid out pointer; the *_r functions write to it.
-    let ptr = unsafe {
-        if utc {
-            libc::gmtime_r(&raw, &mut tm)
-        } else {
-            libc::localtime_r(&raw, &mut tm)
-        }
-    };
-    if ptr.is_null() { None } else { Some(tm) }
+    if utc {
+        crate::timeutil::gmtime(time)
+    } else {
+        crate::timeutil::localtime(time)
+    }
 }
 
 /// `strftime` into a 16-byte buffer for one `%X` component.
 fn strftime_component(tm: &libc::tm, flag: u8) -> String {
     let format = CString::new(format!("%{}", flag as char)).unwrap();
-    let mut buffer = [0u8; 16];
-    // SAFETY: `format` is NUL-terminated, `tm` is a valid struct tm, and the
-    // buffer is 16 bytes.
-    let size = unsafe {
-        libc::strftime(
-            buffer.as_mut_ptr() as *mut libc::c_char,
-            buffer.len(),
-            format.as_ptr(),
-            tm,
-        )
-    };
-    crate::bytes::decode(&buffer[..size.min(buffer.len())])
+    crate::bytes::decode(&crate::timeutil::strftime(&format, tm))
 }
-
 /// `cmTimestamp::CreateTimestampFromTimeT`.
 fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
     let format = if format.is_empty() {

@@ -203,10 +203,7 @@ fn file_exists(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
-    let Ok(path) = CString::new(path) else {
-        return false;
-    };
-    unsafe { libc::access(path.as_ptr(), libc::R_OK) == 0 }
+    crate::platform::access(path, crate::platform::ACCESS_READ)
 }
 
 fn parse_windows_command_line(command: &str, args: &mut Vec<String>) {

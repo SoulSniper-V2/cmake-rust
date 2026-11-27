@@ -744,11 +744,11 @@ fn compute_suffix_time() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
-    let secs = now.as_secs() as libc::time_t;
+    let secs = now.as_secs() as i64;
     let ms = now.subsec_millis();
-    // SAFETY: gmtime_r writes into the provided struct.
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    unsafe { libc::gmtime_r(&secs, &mut tm) };
+    let Some(tm) = crate::timeutil::gmtime(secs) else {
+        return now.as_millis().to_string();
+    };
     format!(
         "{:04}-{:02}-{:02}T{:02}-{:02}-{:02}-{:04}",
         tm.tm_year + 1900,

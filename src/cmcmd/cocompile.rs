@@ -4,6 +4,7 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -370,13 +371,11 @@ fn match_option(arg: &str, alternatives: &[&str]) -> Option<bool> {
 /// `cmcmd::RunPreprocessor`.
 fn run_preprocessor(command: &[String], intermediate: &str) -> i32 {
     // uv_fs_open(O_CREAT | O_RDWR, 0644): no truncation.
-    let output = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o644)
-        .open(intermediate);
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    options.mode(0o644);
+    let output = options.open(intermediate);
     let mut cmd = Command::new(&command[0]);
     cmd.args(&command[1..]).stderr(Stdio::piped());
     match output {

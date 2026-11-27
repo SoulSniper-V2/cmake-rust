@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::os::fd::AsRawFd;
 use std::time::{Duration, Instant};
 
 use crate::interp::{CmdResult, Interp};
@@ -17,6 +16,50 @@ pub struct LockPool {
     process: Locks,
     pub(crate) files: Vec<Locks>,
     pub(crate) functions: Vec<Locks>,
+}
+
+#[cfg(unix)]
+fn try_lock(file: &File, nonblocking: bool) -> io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let flags = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
+    // The descriptor stays open in the scope until RELEASE or scope exit.
+    if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+#[cfg(windows)]
+fn try_lock(file: &File, nonblocking: bool) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        LOCKFILE_EXCLUSIVE_LOCK, LOCKFILE_FAIL_IMMEDIATELY, LockFileEx,
+    };
+    let mut overlapped: windows_sys::Win32::System::IO::OVERLAPPED = unsafe { std::mem::zeroed() };
+    let flags = LOCKFILE_EXCLUSIVE_LOCK
+        | if nonblocking {
+            LOCKFILE_FAIL_IMMEDIATELY
+        } else {
+            0
+        };
+    // SAFETY: the file handle is valid and overlapped is valid for the call.
+    // The whole-file range matches upstream cmFileLock's two DWORD maximums.
+    if unsafe {
+        LockFileEx(
+            file.as_raw_handle(),
+            flags,
+            0,
+            u32::MAX,
+            u32::MAX,
+            &mut overlapped,
+        )
+    } != 0
+    {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 impl LockPool {
@@ -57,10 +100,8 @@ impl LockPool {
         };
         let start = Instant::now();
         let timeout = timeout.map(Duration::from_secs);
-        let flags = libc::LOCK_EX | if timeout.is_some() { libc::LOCK_NB } else { 0 };
         loop {
-            // The descriptor stays open in the scope until RELEASE or scope exit.
-            if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
+            if try_lock(&file, timeout.is_some()).is_ok() {
                 scope.insert(path, file);
                 return "0".into();
             }

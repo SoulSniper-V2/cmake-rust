@@ -480,3 +480,50 @@ pub fn create_symlink(original: &str, link: &str) -> io::Result<()> {
         }
     }
 }
+
+/// Home directory of the current user following upstream Windows order
+/// (`USERPROFILE`, then `HOME`). On POSIX `HOME` is the portable input used
+/// by the tilde expansion call sites.
+pub fn current_home() -> Option<String> {
+    #[cfg(windows)]
+    {
+        std::env::var("USERPROFILE")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .or_else(|| std::env::var("HOME").ok())
+    }
+    #[cfg(unix)]
+    {
+        std::env::var("HOME").ok()
+    }
+}
+
+/// POSIX `getpwnam(user)->pw_dir`. Windows has no per-user account database
+/// lookup in upstream's tilde expansion, so named-user expansion is absent.
+pub fn home_of_user(user: &str) -> Option<String> {
+    #[cfg(windows)]
+    {
+        let _ = user;
+        None
+    }
+    #[cfg(unix)]
+    {
+        let user = std::ffi::CString::new(user).ok()?;
+        // SAFETY: getpwnam with a valid C string; fields read immediately.
+        let pw = unsafe { libc::getpwnam(user.as_ptr()) };
+        if pw.is_null() {
+            return None;
+        }
+        // SAFETY: pw is non-null.
+        let dir = unsafe { (*pw).pw_dir };
+        if dir.is_null() {
+            return None;
+        }
+        // SAFETY: non-null C string.
+        Some(
+            unsafe { std::ffi::CStr::from_ptr(dir) }
+                .to_string_lossy()
+                .into_owned(),
+        )
+    }
+}
