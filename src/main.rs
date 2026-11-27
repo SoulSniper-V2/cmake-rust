@@ -14,6 +14,7 @@ mod condition;
 mod configure;
 mod configure_log;
 mod debugger;
+mod dylib;
 mod fileapi;
 mod flow;
 mod fsutil;

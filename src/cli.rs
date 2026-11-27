@@ -1,5 +1,6 @@
 //! Public command dispatch and project/script argument handling.
 
+#[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::Command;
@@ -1393,10 +1394,13 @@ fn read_script(interp: &mut Interp, script: &str, cwd: &str, script_mode: bool) 
         interp.set_def("CMAKE_SCRIPT_MODE_FILE", &path);
     }
     let metadata = std::fs::metadata(&path);
-    if metadata
+    #[cfg(unix)]
+    let fifo = metadata
         .as_ref()
-        .is_ok_and(|entry| entry.file_type().is_fifo())
-    {
+        .is_ok_and(|entry| entry.file_type().is_fifo());
+    #[cfg(windows)]
+    let fifo = false;
+    if fifo {
         eprintln!(
             "CMake Error in {script}:\n  Error while reading Byte-Order-Mark.  File not seekable?\n\n"
         );

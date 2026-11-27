@@ -114,33 +114,21 @@ fn curl() -> Result<&'static Curl, String> {
 }
 
 fn load_curl() -> Result<Curl, String> {
-    let mut handle = std::ptr::null_mut();
-    let mut reason = String::new();
-    for name in [c"libcurl.so.4", c"libcurl.so"] {
-        // SAFETY: dlopen with a valid NUL-terminated name.
-        handle = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
-        if !handle.is_null() {
-            break;
-        }
-        // SAFETY: dlerror returns a thread-local message or null.
-        let message = unsafe { libc::dlerror() };
-        if !message.is_null() && reason.is_empty() {
-            // SAFETY: non-null dlerror result is a C string.
-            reason = unsafe { CStr::from_ptr(message) }
-                .to_string_lossy()
-                .into_owned();
-        }
-    }
-    if handle.is_null() {
-        return Err(reason);
-    }
+    #[cfg(unix)]
+    let names: [&CStr; 2] = [c"libcurl.so.4", c"libcurl.so"];
+    #[cfg(windows)]
+    let names: [&CStr; 3] = [c"libcurl.dll", c"libcurl-x64.dll", c"curl.dll"];
+    let library = crate::dylib::load(&names)?;
     macro_rules! sym {
         ($name:literal) => {{
-            // SAFETY: handle is a loaded library; the name is NUL-terminated.
-            let symbol = unsafe { libc::dlsym(handle, concat!($name, "\0").as_ptr().cast()) };
-            if symbol.is_null() {
+            let cname =
+                unsafe { CStr::from_bytes_with_nul_unchecked(concat!($name, "\0").as_bytes()) };
+            // SAFETY: the library is loaded; the symbol is transmuted to the
+            // C signature declared for the field below.
+            let symbol = unsafe { library.sym(cname) };
+            let Some(symbol) = symbol else {
                 return Err(format!("libcurl does not export {}", $name));
-            }
+            };
             // SAFETY: the symbol has the C signature declared in Curl; the
             // target fn-pointer type is the field being initialized.
             #[allow(clippy::missing_transmute_annotations)]
