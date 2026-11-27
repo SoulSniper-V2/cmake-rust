@@ -457,7 +457,10 @@ pub fn create_symlink(original: &str, link: &str) -> io::Result<()> {
         if std::fs::metadata(original).is_ok_and(|meta| meta.is_dir()) {
             flags |= SYMBOLIC_LINK_FLAG_DIRECTORY;
         }
-        let original_wide = wide_extended_path(original);
+        // libuv (used by cmSystemTools) passes the target string through
+        // unchanged, preserving relative symlink targets. Only the link
+        // location receives the extended-path conversion needed by Windows.
+        let original_wide = wide_os(original, true);
         let link_wide = wide_extended_path(link);
         // SAFETY: both strings are NUL-terminated and live for the calls.
         let mut ok = unsafe {
