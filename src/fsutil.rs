@@ -3,7 +3,8 @@
 use std::path::Path;
 
 /// Writes `data` to `path` only when the content differs (like
-/// `cmGeneratedFileStream` with copy-if-different).
+/// `cmGeneratedFileStream` with copy-if-different). Like upstream's stream
+/// this is text mode: LF becomes CRLF on Windows.
 pub fn write_if_different(path: &Path, data: &str) -> std::io::Result<()> {
     write_if_different_bytes(path, &crate::bytes::encode(data))
 }
@@ -11,11 +12,17 @@ pub fn write_if_different(path: &Path, data: &str) -> std::io::Result<()> {
 /// [`write_if_different`] for bytes that are already external (a copied or
 /// configured file's raw content).
 pub fn write_if_different_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    generated_file_stream(path, &crate::platform::text_stream_bytes(data), true)
+}
+
+/// [`write_if_different`] for a stream opened in binary mode
+/// (`cmGeneratedFileStream::Open(name, quiet, true)`): bytes unchanged.
+pub fn write_if_different_binary(path: &Path, data: &[u8]) -> std::io::Result<()> {
     generated_file_stream(path, data, true)
 }
 
 /// Writes `data` to `path` unconditionally through a temporary file
-/// (`cmGeneratedFileStream` without copy-if-different).
+/// (`cmGeneratedFileStream` without copy-if-different), in text mode.
 pub fn write_generated(path: &Path, data: &str) -> std::io::Result<()> {
     write_generated_bytes(path, &crate::bytes::encode(data))
 }
@@ -23,7 +30,7 @@ pub fn write_generated(path: &Path, data: &str) -> std::io::Result<()> {
 /// Raw-byte form of [`write_generated`] for data that did not pass through a
 /// CMake value (for example a template with unsubstituted non-UTF-8 bytes).
 pub fn write_generated_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    generated_file_stream(path, data, false)
+    generated_file_stream(path, &crate::platform::text_stream_bytes(data), false)
 }
 
 /// `strerror` text of an I/O error (no " (os error N)" suffix).

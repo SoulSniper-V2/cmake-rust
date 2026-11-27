@@ -2322,7 +2322,9 @@ fn save(path: &str, value: &Value) -> std::io::Result<()> {
     };
     writer.write(value);
     writer.out.push('\n');
-    crate::fsutil::write_if_different(Path::new(path), &writer.out).map(|_| ())
+    // InfoWriter::Save opens its cmGeneratedFileStream in binary mode.
+    crate::fsutil::write_if_different_binary(Path::new(path), &crate::bytes::encode(&writer.out))
+        .map(|_| ())
 }
 
 /// `Json::StyledStreamWriter` with its default tab indentation.

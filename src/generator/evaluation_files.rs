@@ -334,7 +334,13 @@ pub fn generate(ctx: &GenCtx) {
                     }
                 }
                 let path = std::path::Path::new(&output);
-                if crate::fsutil::write_if_different(path, &text).is_err() {
+                // Binary when NEWLINE_STYLE gave the newline characters.
+                let written = if file.newline.is_empty() {
+                    crate::fsutil::write_if_different(path, &text)
+                } else {
+                    crate::fsutil::write_if_different_binary(path, &crate::bytes::encode(&text))
+                };
+                if written.is_err() {
                     ctx.error(
                         dir_backtrace.clone(),
                         format!("Could not open file for write in copy operation {output}"),

@@ -922,12 +922,12 @@ fn configure(interp: &mut Interp, args: &[String]) -> CmdResult {
         at_only,
         escape_quotes,
     );
-    let data = if text_mode {
-        super::legacy_fs::text_stream_bytes(&data)
+    let written = if text_mode {
+        crate::fsutil::write_if_different_bytes(Path::new(&output), &data)
     } else {
-        data
+        crate::fsutil::write_if_different_binary(Path::new(&output), &data)
     };
-    if let Err(error) = crate::fsutil::write_if_different_bytes(Path::new(&output), &data) {
+    if let Err(error) = written {
         // !fout: Error() and ReportLastSystemError(""), then a failure with
         // no status error ("unknown error.").
         raw_error(
