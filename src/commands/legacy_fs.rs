@@ -269,7 +269,10 @@ pub(super) fn split_search_path(path: &str) -> Vec<&str> {
     }
     let mut values = Vec::new();
     let mut start = 0;
-    let mut separators = path.match_indices(':').map(|(i, _)| i);
+    // cmSystemTools::SplitString(path, pathSep) / kwsys GetPath: ';' on
+    // Windows, ':' elsewhere.
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let mut separators = path.match_indices(separator).map(|(i, _)| i);
     if let Some(index) = separators.next() {
         values.push(&path[..index]);
         start = index + 1;

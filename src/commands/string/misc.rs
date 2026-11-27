@@ -191,12 +191,14 @@ pub fn handle_timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
 // RANDOM (`HandleRandomCommand` + glibc rand())
 
 /// glibc `random()` TYPE_3 generator (what `rand()`/`srand()` use).
+#[cfg(not(windows))]
 struct GlibcRand {
     state: [u32; 31],
     fptr: usize,
     rptr: usize,
 }
 
+#[cfg(not(windows))]
 impl GlibcRand {
     fn new(seed: u32) -> GlibcRand {
         let mut state = [0u32; 31];
@@ -242,9 +244,37 @@ impl GlibcRand {
     }
 }
 
+/// The Microsoft C runtime `rand()`/`srand()` (the MSVC build's generator):
+/// a 32-bit LCG returning bits 16..30, with `RAND_MAX` 0x7fff.
+#[cfg(windows)]
+struct MsvcRand {
+    state: u32,
+}
+
+#[cfg(windows)]
+impl MsvcRand {
+    fn new(seed: u32) -> MsvcRand {
+        MsvcRand { state: seed }
+    }
+
+    fn next(&mut self) -> u32 {
+        self.state = self.state.wrapping_mul(214_013).wrapping_add(2_531_011);
+        (self.state >> 16) & 0x7fff
+    }
+}
+
+#[cfg(windows)]
+type CRand = MsvcRand;
+#[cfg(windows)]
+const RAND_MAX: f64 = 32_767.0;
+#[cfg(not(windows))]
+type CRand = GlibcRand;
+#[cfg(not(windows))]
+const RAND_MAX: f64 = 2_147_483_647.0;
+
 thread_local! {
     /// The `static bool seeded` + global `rand()` state.
-    static RAND_STATE: RefCell<Option<GlibcRand>> = const { RefCell::new(None) };
+    static RAND_STATE: RefCell<Option<CRand>> = const { RefCell::new(None) };
 }
 
 fn random_seed() -> u32 {
@@ -310,16 +340,12 @@ pub fn handle_random(interp: &mut Interp, args: &[String]) -> CmdResult {
     RAND_STATE.with(|state| {
         let mut slot = state.borrow_mut();
         if slot.is_none() || force_seed {
-            *slot = Some(GlibcRand::new(if force_seed {
-                seed
-            } else {
-                random_seed()
-            }));
+            *slot = Some(CRand::new(if force_seed { seed } else { random_seed() }));
         }
         let rand = slot.as_mut().unwrap();
         let mut bytes = Vec::with_capacity(length as usize);
         for _ in 0..length {
-            let idx = (sizeof_alphabet * f64::from(rand.next()) / (2_147_483_647.0 + 1.0)) as usize;
+            let idx = (sizeof_alphabet * f64::from(rand.next()) / (RAND_MAX + 1.0)) as usize;
             bytes.push(alphabet[idx]);
         }
         result = crate::bytes::decode(&bytes);

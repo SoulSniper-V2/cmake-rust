@@ -923,7 +923,12 @@ struct LibraryName {
 
 impl LibraryNames {
     fn new(interp: &Interp, names: &[String]) -> Self {
-        let default_suffixes = if cfg!(target_os = "macos") {
+        // cmFindLibraryCommand.cxx get_prefixes/get_suffixes: per-platform
+        // defaults when the platform files have not set the variables.
+        let default_prefixes = if cfg!(windows) { ";lib" } else { "lib" };
+        let default_suffixes = if cfg!(windows) {
+            ".lib;.dll.a;.a"
+        } else if cfg!(target_os = "macos") {
             ".tbd;.dylib;.so;.a"
         } else {
             ".so;.a"
@@ -931,7 +936,7 @@ impl LibraryNames {
         let prefixes = expand_list(
             interp
                 .get_def("CMAKE_FIND_LIBRARY_PREFIXES")
-                .unwrap_or("lib"),
+                .unwrap_or(default_prefixes),
             true,
         );
         let suffixes = expand_list(

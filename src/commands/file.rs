@@ -724,6 +724,30 @@ fn realpath(interp: &mut Interp, args: &[String]) -> CmdResult {
     Ok(())
 }
 
+/// cmFileCommand ToNativePath: cmSystemTools::ConvertToOutputPath, without
+/// the surrounding quotes kwsys adds to a Windows path containing spaces.
+#[cfg(windows)]
+fn native_path(path: &str) -> String {
+    // kwsys SystemTools::ConvertToWindowsOutputPath.
+    let mut out = path.replace('/', "\\");
+    if out.len() >= 3 {
+        let mut pos = if out.starts_with('"') { 2 } else { 1 };
+        while let Some(found) = out[pos..].find("\\\\") {
+            pos += found;
+            out.remove(pos);
+        }
+        if out.contains(' ') && !out.starts_with('"') {
+            out = format!("\"{out}\"");
+        }
+    }
+    if out.len() > 1 && out.starts_with('"') && out.ends_with('"') {
+        out.remove(0);
+        out.pop();
+    }
+    out
+}
+
+#[cfg(not(windows))]
 fn native_path(path: &str) -> String {
     let mut out = String::new();
     let mut last = '\0';
