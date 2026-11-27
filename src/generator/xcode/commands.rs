@@ -1,11 +1,12 @@
 //! Shell build phases for Xcode's modern build system.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io;
+use std::path::Path;
 
 use super::super::{ctx::GenCtx, custom, flags, target as gt};
-use super::pbx::{Graph, Index};
+use super::pbx::{Graph, Index, Kind};
 use super::project::shell_phase;
 use super::use_effective_platform_name;
 use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_IS_UNIX, escape_for_shell};
@@ -65,16 +66,16 @@ fn append_script(
 fn render_script(
     ctx: &GenCtx,
     commands: &[&CustomCommand],
-    mut collect: impl FnMut(custom::EvaluatedCommand),
+    mut collect: impl FnMut(&str, &mut custom::EvaluatedCommand),
 ) -> String {
     let mut script = String::from("set -e\n");
     for config in &ctx.configs {
         writeln!(script, "if test \"$CONFIGURATION\" = \"{config}\"; then :").unwrap();
         for command in commands {
             let spec = custom::spec_from_command(ctx, command);
-            let evaluated = custom::evaluate_spec_cfg(ctx, &spec, config, config);
+            let mut evaluated = custom::evaluate_spec_cfg(ctx, &spec, config, config);
+            collect(config, &mut evaluated);
             append_script(&mut script, ctx, &evaluated, command.makefile);
-            collect(evaluated);
         }
         script.push_str("fi\n");
     }
@@ -165,8 +166,8 @@ pub(super) fn target_phase(
     };
     inputs.dedup();
     let mut outputs = BTreeSet::new();
-    let script = render_script(ctx, &commands, |evaluated| {
-        outputs.extend(evaluated.byproducts);
+    let script = render_script(ctx, &commands, |_, evaluated| {
+        outputs.extend(evaluated.byproducts.iter().cloned());
     });
     shell_phase(
         graph,
@@ -207,6 +208,30 @@ fn attached_command<'a>(ctx: &GenCtx<'a>, dir: usize, path: &str) -> Option<&'a 
     ctx.interp.ext.sources[&dir][index].custom_command.as_ref()
 }
 
+/// cmGlobalXCodeGenerator::CreateRunScriptBuildPhases visits the producing
+/// commands of each source dependency before emitting the source's phase.
+fn visit_source<'a>(
+    ctx: &GenCtx<'a>,
+    dir: usize,
+    path: &str,
+    dependencies: Option<&BTreeMap<String, Vec<String>>>,
+    seen: &mut BTreeSet<String>,
+    commands: &mut Vec<(String, &'a CustomCommand)>,
+) {
+    let Some(command) = attached_command(ctx, dir, path) else {
+        return;
+    };
+    if !seen.insert(path.to_owned()) {
+        return;
+    }
+    if let Some(inputs) = dependencies.and_then(|edges| edges.get(path)) {
+        for input in inputs {
+            visit_source(ctx, dir, input, dependencies, seen, commands);
+        }
+    }
+    commands.push((path.to_owned(), command));
+}
+
 pub(super) fn source_phases(
     graph: &mut Graph,
     ctx: &GenCtx,
@@ -215,43 +240,98 @@ pub(super) fn source_phases(
     let directory = &ctx.interp.makefiles[target.makefile].binary_dir;
     let mut phases = Vec::new();
     let mut seen = BTreeSet::new();
+    let mut commands = Vec::new();
+    let dependencies = ctx
+        .interp
+        .ext
+        .source_dependencies
+        .get(&ctx.target_key(target));
     for source in gt::sources(ctx, target, &ctx.config).iter() {
-        let Some(command) = attached_command(ctx, target.makefile, &source.path) else {
-            continue;
+        visit_source(
+            ctx,
+            target.makefile,
+            &source.path,
+            dependencies,
+            &mut seen,
+            &mut commands,
+        );
+    }
+    for (path, command) in commands {
+        let key = format!("{}:{path}", target.name);
+        let depfile = if command.depfile.is_empty() {
+            None
+        } else {
+            Some(create_depfiles(ctx, directory, &key)?)
         };
-        if !seen.insert(&source.path) {
-            continue;
-        }
-        if !command.depfile.is_empty() {
-            ctx.error(
-                command.backtrace.clone(),
-                "cmake-rust Xcode generator does not support custom command DEPFILE.".to_owned(),
-            );
-            continue;
-        }
         let mut inputs = BTreeSet::new();
         let mut outputs = BTreeSet::new();
-        let script = render_script(ctx, &[command], |evaluated| {
-            inputs.extend(evaluated.depends);
-            outputs.extend(evaluated.outputs);
-            outputs.extend(evaluated.byproducts);
+        let script = render_script(ctx, &[command], |config, evaluated| {
+            if let Some(prefix) = &depfile
+                && !evaluated.command_lines.is_empty()
+            {
+                let makefile = &ctx.interp.makefiles[command.makefile];
+                evaluated.command_lines.push(vec![
+                    ctx.interp.cmake_command.clone(),
+                    "-E".to_owned(),
+                    "cmake_transform_depfile".to_owned(),
+                    "Xcode".to_owned(),
+                    "gccdepfile".to_owned(),
+                    ctx.interp.home_source.clone(),
+                    makefile.source_dir.clone(),
+                    ctx.interp.home_binary.clone(),
+                    makefile.binary_dir.clone(),
+                    evaluated.full_depfile.clone(),
+                    format!("{prefix}.{config}.d"),
+                ]);
+            }
+            inputs.extend(evaluated.depends.iter().cloned());
+            outputs.extend(evaluated.outputs.iter().cloned());
+            outputs.extend(evaluated.byproducts.iter().cloned());
         });
         let title = outputs.first().map_or_else(
-            || filename_name(&source.path),
+            || filename_name(&path),
             |path| format!("Generate {}", relative_if_under(directory, path)),
         );
         let symbolic = inputs.iter().chain(&outputs).any(|path| {
             is_on_opt(gt::source_prop(ctx, target.makefile, path, "SYMBOLIC").as_deref())
         });
-        phases.push(shell_phase(
+        let phase = shell_phase(
             graph,
-            &format!("{}:{}", target.name, source.path),
+            &key,
             Some(&title),
             script,
             inputs.into_iter().collect(),
             outputs.into_iter().collect(),
             symbolic,
-        )?);
+        )?;
+        if let Some(prefix) = depfile {
+            graph.set(
+                phase,
+                "dependencyFile",
+                format!("{prefix}.$(CONFIGURATION).d").into(),
+            );
+        }
+        phases.push(phase);
     }
     Ok(phases)
+}
+
+/// Xcode expects to find a dependency file even on the first build.
+fn create_depfiles(ctx: &GenCtx, directory: &str, key: &str) -> io::Result<String> {
+    let directory = Path::new(directory).join("CMakeFiles/d");
+    std::fs::create_dir_all(&directory)?;
+    let prefix = directory.join(Kind::ShellScript.id(key)?);
+    let prefix = prefix.to_string_lossy();
+    for config in &ctx.configs {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(format!("{prefix}.{config}.d"))
+        {
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(prefix.into_owned())
 }

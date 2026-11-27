@@ -409,7 +409,10 @@ pub fn spec_from_command(ctx: &GenCtx, command: &crate::state::CustomCommand) ->
     let cmp0116 = crate::policy::index_of("CMP0116").and_then(|index| command.policies.get(index));
     if cmp0116 == Some(crate::policy::PolicyStatus::New)
         && !command.depfile.is_empty()
-        && ctx.interp.get_def("CMAKE_GENERATOR") != Some("Unix Makefiles")
+        && !matches!(
+            ctx.interp.get_def("CMAKE_GENERATOR"),
+            Some("Unix Makefiles" | "Xcode")
+        )
     {
         spec.transform_depfile = true;
     }

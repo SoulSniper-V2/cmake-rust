@@ -131,10 +131,18 @@ were 0/5 exact, with 3, 32, 31, 58, and 61 differing files in
 `Tests/Simple`, and `Tests/Framework`, respectively.
 The completed suite logs on `c021628` scored 100/100 for GoogleTest
 and 33/38 for Framework, up from 3/100 and 7/38 on `ef2d2a7`.
+Graphviz passed 32/32 on `c021628`.
 
 Versioned shared libraries use Xcode's Mach-O version settings. The
 post-build phase creates the soname and linker-name symlinks used by
-downstream targets. Native validation is pending.
+downstream targets. On `0ed96ac`, both CMake binaries built and passed
+CTest on a project with a versioned dylib. The symlink chain and Mach-O
+install name matched the oracle. ObjectLibrary reached 43/44, with the
+multi-architecture install diagnostic still failing.
+
+Xcode shell phases now follow the source dependencies discovered during
+generation. Custom commands with DEPFILE get a stable per-configuration
+dependency file in the project consumed by Xcode. Native checks are pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set
