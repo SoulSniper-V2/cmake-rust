@@ -107,7 +107,19 @@ remaining two failures.
 Xcode now sets architecture, SDK, and deployment target through build
 settings. Default output directories on embedded Apple platforms retain
 the effective platform suffix, and the native install target forwards it
-to the generated install script. Native validation is pending.
+to the generated install script. With `7e5c89b`, both CMake binaries built
+and installed an iOS app bundle and its C++ static library with Xcode.
+Before the change, the candidate failed the iOS compiler probe because
+its Clang command replaced Xcode's selected SDK with the SDK name.
+
+Xcode now exposes the multi-config global property used by modules such
+as GoogleTest. Before the property change, GoogleTest reached 84/100 on
+`6ac1dd9`, compared with 3/100 on `ef2d2a7`. Xcode's framework build
+settings use the selected wrapper and framework version, with a static
+Mach-O type for static frameworks.
+Kitware's `Tests/Simple` built with both binaries before this change.
+Kitware's `Tests/Framework` reproduced the candidate's wrapper path and
+signing failures. Validation of the framework change is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

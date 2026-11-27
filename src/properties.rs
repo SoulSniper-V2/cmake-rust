@@ -193,7 +193,10 @@ pub fn get(interp: &Interp, object: Object<'_>, name: &str) -> Option<String> {
                 }
                 "GENERATOR_IS_MULTI_CONFIG" => {
                     return Some(
-                        if interp.get_def("CMAKE_GENERATOR") == Some("Ninja Multi-Config") {
+                        if matches!(
+                            interp.get_def("CMAKE_GENERATOR"),
+                            Some("Ninja Multi-Config" | "Xcode")
+                        ) {
                             "1"
                         } else {
                             "0"

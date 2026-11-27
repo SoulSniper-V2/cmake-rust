@@ -351,8 +351,13 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
             ("TARGET_TEMP_DIR", temp_dir.into()),
         ]));
         if target.kind != TargetKind::ObjectLibrary {
+            let prefix = if target.is_framework_on_apple() || target.is_cf_bundle_on_apple() {
+                String::new()
+            } else {
+                names.prefix
+            };
             attrs.extend(attributes([
-                ("EXECUTABLE_PREFIX", names.prefix.into()),
+                ("EXECUTABLE_PREFIX", prefix.into()),
                 ("EXECUTABLE_SUFFIX", names.suffix.into()),
             ]));
         }
@@ -429,15 +434,30 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
             link_settings.push("$(inherited)".to_owned());
             attrs.insert("OTHER_LDFLAGS".to_owned(), scalar_list(link_settings));
         }
-        if target.is_framework_on_apple()
-            || target
-                .props
-                .get("MACOSX_BUNDLE")
-                .is_some_and(crate::util::is_on)
-            || target.props.get("BUNDLE").is_some_and(crate::util::is_on)
-        {
+        if target.kind == TargetKind::SharedLibrary {
+            attrs.insert("LIBRARY_STYLE".to_owned(), "DYNAMIC".into());
+        }
+        if target.kind == TargetKind::ModuleLibrary {
+            attrs.insert("LIBRARY_STYLE".to_owned(), "BUNDLE".into());
+            if !target.is_cf_bundle_on_apple() {
+                attrs.insert("MACH_O_TYPE".to_owned(), "mh_bundle".into());
+                attrs.insert("GCC_DYNAMIC_NO_PIC".to_owned(), "NO".into());
+            }
+        }
+        if target.is_framework_on_apple() {
+            attrs.insert(
+                "FRAMEWORK_VERSION".to_owned(),
+                gt::framework_version(target).into(),
+            );
+            if target.kind == TargetKind::StaticLibrary {
+                attrs.insert("MACH_O_TYPE".to_owned(), "staticlib".into());
+            }
+        }
+        if target.is_bundle_on_apple() {
+            if let Some(extension) = target.props.get("BUNDLE_EXTENSION") {
+                attrs.insert("WRAPPER_EXTENSION".to_owned(), extension.into());
+            }
             attrs.insert("INFOPLIST_FILE".to_owned(), plist_path(&ctx, target).into());
-            attrs.insert("CODE_SIGNING_REQUIRED".to_owned(), "NO".into());
         }
     }
     defs.push("$(inherited)".to_owned());
@@ -471,7 +491,10 @@ fn product_type(target: &Target) -> (&str, &str) {
         }
         TargetKind::ObjectLibrary | TargetKind::StaticLibrary => ("library.static", "archive.ar"),
         TargetKind::SharedLibrary => ("library.dynamic", "compiled.mach-o.dylib"),
-        TargetKind::ModuleLibrary if is_on_opt(target.props.get("BUNDLE")) => {
+        TargetKind::ModuleLibrary if target.is_xctest_on_apple() => {
+            ("bundle.unit-test", "wrapper.cfbundle")
+        }
+        TargetKind::ModuleLibrary if target.is_cf_bundle_on_apple() => {
             ("bundle", "wrapper.plug-in")
         }
         _ => ("tool", "compiled.mach-o.executable"),
@@ -835,11 +858,9 @@ fn add_target(
         ]));
         let plist = plist_path(ctx, target);
         if target.is_framework_on_apple() {
-            osx_bundle::generate_framework_info_plist(ctx, target, name, &plist);
-        } else if is_on_opt(target.props.get("MACOSX_BUNDLE"))
-            || is_on_opt(target.props.get("BUNDLE"))
-        {
-            osx_bundle::generate_apple_info_plist(ctx, target, name, &plist);
+            osx_bundle::generate_framework_info_plist(ctx, target, "$(EXECUTABLE_NAME)", &plist);
+        } else if target.is_app_bundle_on_apple() || target.is_cf_bundle_on_apple() {
+            osx_bundle::generate_apple_info_plist(ctx, target, "$(EXECUTABLE_NAME)", &plist);
         }
     }
     let config = add_configurations(graph, ctx, kind, name, |config| {
