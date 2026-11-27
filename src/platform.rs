@@ -101,6 +101,33 @@ pub(crate) fn wide_extended_path(value: &str) -> Vec<u16> {
     out
 }
 
+/// kwsys Windows `Realpath`: `GetFullPathNameW` with the fixed MAX_PATH
+/// buffer used upstream. On failure or overflow the input is returned when no
+/// error string is requested, exactly as upstream callers observe it.
+#[cfg(windows)]
+pub(crate) fn full_path_name(path: &str) -> String {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::GetFullPathNameW;
+
+    const MAX_PATH: usize = 260;
+    let input = wide_os(path, true);
+    let mut buffer = vec![0u16; MAX_PATH];
+    // SAFETY: input is NUL-terminated and buffer is valid for MAX_PATH units.
+    let written = unsafe {
+        GetFullPathNameW(
+            input.as_ptr(),
+            MAX_PATH as u32,
+            buffer.as_mut_ptr(),
+            std::ptr::null_mut(),
+        )
+    } as usize;
+    if written == 0 || written >= MAX_PATH {
+        return path.to_owned();
+    }
+    let os = std::ffi::OsString::from_wide(&buffer[..written]);
+    crate::bytes::decode_os(&os).replace('\\', "/")
+}
+
 /// `cmsys::SystemTools::TestFileAccess`.
 pub fn access(path: &str, mode: i32) -> bool {
     if path.is_empty() {

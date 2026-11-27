@@ -42,6 +42,96 @@ pub(super) fn append(path: &str, part: &str) -> String {
     }
 }
 
+/// Whether `cm::filesystem::path::is_absolute` is true for this path.
+pub(crate) fn cmake_absolute(path: &str) -> bool {
+    #[cfg(windows)]
+    {
+        !root_directory(path).is_empty() && !root_name(path).is_empty()
+    }
+    #[cfg(unix)]
+    {
+        path.starts_with('/')
+    }
+}
+
+fn is_separator(ch: char) -> bool {
+    ch == '/' || (cfg!(windows) && ch == '\\')
+}
+
+/// Root name of `cm::filesystem::path` (only drive/server names on Windows).
+pub(crate) fn root_name(path: &str) -> &str {
+    if !cfg!(windows) {
+        return "";
+    }
+    let bytes = path.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return &path[..2];
+    }
+    if bytes.len() > 2
+        && matches!(bytes[0], b'/' | b'\\')
+        && matches!(bytes[1], b'/' | b'\\')
+        && !matches!(bytes[2], b'/' | b'\\')
+    {
+        let end = path[2..]
+            .find(is_separator)
+            .map_or(path.len(), |index| index + 2);
+        return &path[..end];
+    }
+    ""
+}
+
+/// Root directory of `cm::filesystem::path`.
+pub(crate) fn root_directory(path: &str) -> &str {
+    let mut start = root_name(path).len();
+    if !cfg!(windows) {
+        start = 0;
+    }
+    if path
+        .as_bytes()
+        .get(start)
+        .is_some_and(|byte| *byte == b'/' || (cfg!(windows) && *byte == b'\\'))
+    {
+        &path[start..start + 1]
+    } else {
+        ""
+    }
+}
+
+fn relative_part(path: &str) -> &str {
+    let mut start = root_name(path).len() + root_directory(path).len();
+    if !cfg!(windows) {
+        start = root_directory(path).len();
+    }
+    &path[start..]
+}
+
+fn has_filename(path: &str) -> bool {
+    !path.ends_with(is_separator) && !relative_part(path).is_empty()
+}
+
+/// `cm::filesystem::path::operator/=`, returned in generic separators.
+pub(crate) fn cmake_append(path: &str, part: &str) -> String {
+    if cmake_absolute(part) || (!root_name(part).is_empty() && root_name(part) != root_name(path)) {
+        return part.to_owned();
+    }
+    let mut result = if !root_directory(part).is_empty() {
+        format!("{}{}", root_name(path), root_directory(part))
+    } else {
+        let mut result = path.to_owned();
+        if has_filename(path)
+            || (cfg!(windows)
+                && !root_name(path).is_empty()
+                && root_directory(path).is_empty()
+                && root_name(path).starts_with(is_separator))
+        {
+            result.push('/');
+        }
+        result
+    };
+    result.push_str(relative_part(part));
+    generic(&result)
+}
+
 pub(super) fn normal(path: &str) -> String {
     if path.is_empty() || path.trim_matches('/').is_empty() {
         return generic(path);

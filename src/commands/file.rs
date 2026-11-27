@@ -28,7 +28,7 @@ use super::legacy_fs::{
     can_write, collapse, fatal, mkdir, mode, raw_error, real_path, source_path, split_search_path,
     system_error, unix_slashes, write,
 };
-use super::path::{append, generic, missing_values};
+use super::path::{cmake_absolute, cmake_append, generic, missing_values};
 
 pub fn register(interp: &mut Interp) {
     interp.register("file", command);
@@ -693,10 +693,10 @@ fn realpath(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     let policy = interp.policy_status("CMP0152");
     let new = || {
-        if input.starts_with('/') {
+        if cmake_absolute(&input) {
             real_path(&input)
         } else {
-            real_path(&generic(&append(base, &input)))
+            real_path(&generic(&cmake_append(base, &input)))
         }
     };
     let path = if policy == PolicyStatus::New {

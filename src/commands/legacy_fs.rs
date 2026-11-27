@@ -290,10 +290,17 @@ pub fn collapse_from_cwd(path: &str) -> String {
 }
 
 pub(super) fn real_path(path: &str) -> String {
-    fs::canonicalize(path).map_or_else(
-        |_| path.to_owned(),
-        |path| path.to_string_lossy().into_owned(),
-    )
+    #[cfg(windows)]
+    {
+        return crate::platform::full_path_name(path);
+    }
+    #[cfg(unix)]
+    {
+        fs::canonicalize(path).map_or_else(
+            |_| path.to_owned(),
+            |path| path.to_string_lossy().into_owned(),
+        )
+    }
 }
 
 fn make_directory(interp: &mut Interp, args: &[String]) -> CmdResult {

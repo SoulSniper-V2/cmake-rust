@@ -296,9 +296,17 @@ pub fn current_date_time(format: &str) -> String {
     };
     crate::bytes::decode(&crate::timeutil::strftime(&format, &tm))
 }
-/// `cmSystemTools::FileIsFullPath` (POSIX).
+/// `cmSystemTools::FileIsFullPath`.
 pub fn is_full_path(path: &str) -> bool {
-    path.starts_with('/') || path.starts_with('~')
+    #[cfg(windows)]
+    {
+        let bytes = path.as_bytes();
+        bytes.len() >= 2 && (bytes[1] == b':' || bytes[0] == b'\\' || bytes[0] == b'/')
+    }
+    #[cfg(unix)]
+    {
+        path.starts_with('/') || path.starts_with('~')
+    }
 }
 
 /// `cmSystemTools::CollapseFullPath(path, base)`: joins relative paths with
