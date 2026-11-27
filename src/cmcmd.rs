@@ -48,6 +48,11 @@ pub(crate) fn process_error(err: &io::Error) -> String {
     if let Some(code) = err.raw_os_error() {
         return crate::platform::uv_strerror_win32(code as u32).to_owned();
     }
+    // Rust reports a program missing from PATH without an OS code; libuv's
+    // search fails with ENOENT.
+    if err.raw_os_error().is_none() && err.kind() == io::ErrorKind::NotFound {
+        return "no such file or directory".to_owned();
+    }
     os_error(err).to_ascii_lowercase()
 }
 
@@ -150,18 +155,22 @@ pub(crate) fn dispatch(program: &str, args: &[String]) -> i32 {
         {
             copy(command, args)
         }
-        "rename" if args.len() == 2 => match fs::rename(&args[0], &args[1]) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!(
-                    "Error renaming from \"{}\" to \"{}\": {}",
-                    args[0],
-                    args[1],
-                    os_error(&e)
-                );
-                1
+        "rename" if args.len() == 2 => {
+            match crate::platform::rename_file(&args[0], &args[1], true) {
+                Ok(()) => 0,
+                Err(_) => {
+                    // Upstream reports GetLastSystemError(), not the status.
+                    let error = io::Error::last_os_error();
+                    eprintln!(
+                        "Error renaming from \"{}\" to \"{}\": {}",
+                        args[0],
+                        args[1],
+                        crate::platform::last_system_error(&error)
+                    );
+                    1
+                }
             }
-        },
+        }
         "make_directory" if !args.is_empty() => make_directories(args),
         "remove" if !args.is_empty() => remove(args),
         "remove_directory" if !args.is_empty() => {
@@ -747,7 +756,7 @@ fn make_directories(args: &[String]) -> i32 {
 
 fn remove_directory(dir: &str, recursive: bool) -> bool {
     if Path::new(dir).is_symlink() {
-        if fs::remove_file(dir).is_err() {
+        if crate::platform::remove_file(dir).is_err() {
             eprintln!("Error removing directory symlink \"{dir}\".");
             return false;
         }
@@ -931,10 +940,10 @@ fn create_link(hard: bool, source: &str, dest: &str) -> i32 {
         return 1;
     }
     if Path::new(dest).symlink_metadata().is_ok() {
-        if let Err(err) = fs::remove_file(dest) {
+        if let Err(err) = crate::platform::remove_file(dest) {
             eprintln!(
                 "failed to create {kind} '{dest}' because existing path cannot be removed: {}",
-                os_error(&err)
+                crate::platform::last_system_error(&err)
             );
             return 1;
         }
@@ -945,10 +954,11 @@ fn create_link(hard: bool, source: &str, dest: &str) -> i32 {
         crate::platform::create_symlink(source, dest)
     };
     if let Err(err) = result {
+        // cmSystemTools::CreateSymlink/CreateLink: the libuv status text.
         let kind = if hard { "link" } else { kind };
         error(format!(
             "failed to create {kind} '{dest}': {}",
-            os_error(&err)
+            crate::platform::status_text(&err)
         ));
         return 1;
     }
@@ -959,13 +969,32 @@ fn symlink_internal(command: &str, source: &str, dest: &str) -> i32 {
     if source == dest {
         return 0;
     }
-    let _ = fs::remove_file(dest);
+    let _ = crate::platform::remove_file(dest);
     if let Err(err) = crate::platform::create_symlink(&util::filename_name(source), dest) {
+        // Windows without SeCreateSymbolicLinkPrivilege (and no developer
+        // mode): copy the file instead (cmcmd::SymlinkInternal).
+        #[cfg(windows)]
+        if err.raw_os_error() == Some(1314) {
+            // ERROR_PRIVILEGE_NOT_HELD
+            return match crate::kwsys_copy::copy_file_always(source, dest) {
+                Ok(()) => 0,
+                Err(err) => {
+                    error(format!(
+                        "{command}: System Error: {}",
+                        crate::platform::status_text(&err)
+                    ));
+                    1
+                }
+            };
+        }
         error(format!(
             "failed to create symbolic link '{dest}': {}",
-            os_error(&err)
+            crate::platform::status_text(&err)
         ));
-        error(format!("{command}: System Error: {}", os_error(&err)));
+        error(format!(
+            "{command}: System Error: {}",
+            crate::platform::status_text(&err)
+        ));
         return 1;
     }
     0
@@ -1036,7 +1065,11 @@ fn progress_start(directory: &str, count: &str) -> i32 {
     };
     if count != 0 {
         let _ = std::fs::create_dir_all(&progress);
-        let _ = std::fs::write(format!("{progress}/count.txt"), format!("{count}\n"));
+        // Written with fopen(..., "w") text mode.
+        let _ = std::fs::write(
+            format!("{progress}/count.txt"),
+            crate::platform::text_stream_bytes(format!("{count}\n").as_bytes()),
+        );
     }
     0
 }
@@ -1107,7 +1140,9 @@ struct Stdout(*mut libc::FILE);
 impl Stdout {
     fn open() -> Self {
         // SAFETY: fdopen on the always-open descriptor 1 with a valid mode.
-        Self(unsafe { libc::fdopen(1, c"w".as_ptr()) })
+        // Binary like upstream's std::cout (cm::StdIo sets _O_BINARY).
+        let mode = if cfg!(windows) { c"wb" } else { c"w" };
+        Self(unsafe { libc::fdopen(1, mode.as_ptr()) })
     }
 
     fn write(&self, text: &str) {

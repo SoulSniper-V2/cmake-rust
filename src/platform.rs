@@ -1545,3 +1545,87 @@ pub fn uv_strerror_win32(code: u32) -> &'static str {
         _ => "unknown error",
     }
 }
+
+/// `cmSystemTools::GetLastSystemError()`: `strerror(errno)`. On Windows this
+/// is the C runtime's `errno`, which Win32 API calls leave untouched (so an
+/// operation that failed through the Win32 API typically reports the last
+/// CRT failure, or "No error"). Elsewhere the failed call set `errno`.
+pub fn last_system_error(error: &io::Error) -> String {
+    #[cfg(windows)]
+    {
+        let _ = error;
+        unsafe extern "C" {
+            fn _errno() -> *mut i32;
+        }
+        // SAFETY: the UCRT returns a valid thread-local errno pointer.
+        crt_strerror(unsafe { *_errno() }).to_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        errno_text(error)
+    }
+}
+
+/// `cmsys::SystemTools::RemoveFile`. On Windows: `DeleteFileW`, then for an
+/// access failure try adding write permission, removing a directory
+/// symbolic link with `RemoveDirectoryW`, and restoring the permissions.
+/// A missing file is a success.
+pub fn remove_file(path: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, GetLastError,
+            SetLastError,
+        };
+        use windows_sys::Win32::Storage::FileSystem::{
+            DeleteFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT,
+            GetFileAttributesW, INVALID_FILE_ATTRIBUTES, RemoveDirectoryW,
+        };
+        const S_IWRITE: u32 = 0o200;
+        let wide = wide_extended_path(path);
+        // SAFETY (all calls): `wide` is a NUL-terminated path.
+        if unsafe { DeleteFileW(wide.as_ptr()) } != 0 {
+            return Ok(());
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND {
+            return Ok(());
+        }
+        if err != ERROR_ACCESS_DENIED {
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        let Ok(mode) = get_permissions(path) else {
+            unsafe { SetLastError(err) };
+            return Err(io::Error::from_raw_os_error(err as i32));
+        };
+        if set_permissions(path, S_IWRITE).is_err() {
+            unsafe { SetLastError(err) };
+            return Err(io::Error::from_raw_os_error(err as i32));
+        }
+        let soft_link = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        let attrs = unsafe { GetFileAttributesW(wide.as_ptr()) };
+        if attrs != INVALID_FILE_ATTRIBUTES
+            && attrs & soft_link == soft_link
+            && unsafe { RemoveDirectoryW(wide.as_ptr()) } != 0
+        {
+            return Ok(());
+        }
+        if unsafe { DeleteFileW(wide.as_ptr()) } != 0 {
+            return Ok(());
+        }
+        let again = unsafe { GetLastError() };
+        if again == ERROR_FILE_NOT_FOUND || again == ERROR_PATH_NOT_FOUND {
+            return Ok(());
+        }
+        let _ = set_permissions(path, mode);
+        unsafe { SetLastError(err) };
+        Err(io::Error::from_raw_os_error(err as i32))
+    }
+    #[cfg(not(windows))]
+    {
+        match std::fs::remove_file(path) {
+            Err(error) if error.raw_os_error() != Some(libc::ENOENT) => Err(error),
+            _ => Ok(()),
+        }
+    }
+}

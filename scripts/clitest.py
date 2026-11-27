@@ -46,8 +46,10 @@ def run(binary, case, *, oracle):
         def normalize(data):
             # Each path in both spellings: native and with forward slashes
             # (CMake reports Windows paths with '/').
-            for path, token in ((binary, b"<CMAKE>"), (binary.parent.parent, b"<PREFIX>"),
-                                (work, b"<WORK>"), (Path(DATA_ROOT), b"<ROOT>")):
+            # Longest first, so a path inside another is not split by it.
+            paths = ((binary, b"<CMAKE>"), (binary.parent.parent, b"<PREFIX>"),
+                     (work, b"<WORK>"), (Path(DATA_ROOT), b"<ROOT>"))
+            for path, token in sorted(paths, key=lambda item: -len(os.fsencode(item[0]))):
                 native = os.fsencode(path)
                 for spelling in (native, native.replace(b"\\", b"/"), native.replace(b"/", b"\\")):
                     data = data.replace(spelling, token)
