@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from difftest import DATA_ROOT, HOST_PATH, ORACLE, ROOT
+from difftest import DATA_ROOT, DATA_ROOT_ALIASES, HOST_PATH, ORACLE, ROOT
 
 
 def run(binary, case, *, oracle):
@@ -38,8 +38,9 @@ def run(binary, case, *, oracle):
             data = (data.replace(os.fsencode(binary), b"<CMAKE>")
                         .replace(os.fsencode(binary.parent.parent), b"<PREFIX>")
                         .replace(os.fsencode(work), b"<WORK>")
-                        .replace(os.fsencode(work).replace(b"/", b"\\"), b"<WORK>")
-                        .replace(os.fsencode(DATA_ROOT), b"<ROOT>"))
+                        .replace(os.fsencode(work).replace(b"/", b"\\"), b"<WORK>"))
+            for root in DATA_ROOT_ALIASES:
+                data = data.replace(os.fsencode(root), b"<ROOT>")
             # cmGeneratedFileStream temporaries end in a random hex suffix.
             return re.sub(rb"\.tmp[0-9a-f]{5}\b", b".tmp<R>", data)
 

@@ -38,7 +38,7 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from difftest import DATA_ROOT, HOST_PATH, ORACLE, ROOT
+from difftest import DATA_ROOT, DATA_ROOT_ALIASES, HOST_PATH, ORACLE, ROOT
 VOLATILE_CACHE = re.compile(
     r"^(CMAKE_COMMAND|CMAKE_CTEST_COMMAND|CMAKE_CPACK_COMMAND|CMAKE_ROOT|CMAKE_CACHEFILE_DIR"
     r"|CMAKE_PLATFORM_INFO_INITIALIZED)[:=]")
@@ -47,7 +47,8 @@ VOLATILE_CACHE = re.compile(
 def normalize(text, work, binary, oracle):
     text = text.replace(str(work), "<WORK>")
     text = text.replace(str(binary.parent.parent), "<PREFIX>")
-    text = text.replace(DATA_ROOT, "<ROOT>")
+    for root in DATA_ROOT_ALIASES:
+        text = text.replace(root, "<ROOT>")
     text = text.replace(str(oracle.parent.parent), "<PREFIX>")
     # CMP0116 internal depfile names hash the absolute depfile path, which
     # differs between the two work directories.

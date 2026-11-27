@@ -7,15 +7,22 @@ The validation host is the arm64 Namespace devbox `exhibit-mac`, running macOS
 | Candidate | Build | difftest | clitest | projdiff | RunCMake (Ninja) |
 |---|---|---:|---:|---:|---:|
 | `843b9f8174e8` | Failed | Blocked | Blocked | Blocked | Blocked |
+| `f6b84658dbde7` | Passed | 1263/1283 | 514/538 | 47/178 | Unscored |
 
 The initial candidate had five compile errors across four files. Darwin
 does not expose Linux's `pipe2` or `__errno_location`, and its `mode_t`
 is narrower than the Linux type. The Ninja oracle built with tests enabled.
 
-The portability change uses Rust's POSIX pipe and permissions APIs and
-Darwin's errno accessor. The first runnable baseline is pending a Mac
-build of that change. Xcode project generation, tree comparison and the
-Xcode RunCMake lane are pending.
+The first runnable baseline uses Rust's POSIX pipe and permissions APIs and
+Darwin's errno accessor. Its project comparisons include differences caused
+by the checkout's two absolute path spellings. Both RunCMake lanes produced
+upstream verdicts, but the same path mismatch hid them from the trace filter.
+The validated harness recognizes both spellings.
+
+The Xcode oracle was configured with the Xcode generator and built with
+`xcodebuild` in Release. On the first runnable candidate, Xcode tree
+comparison passed 0/3 projects (`basic/none`, `basic/c_libs`, and
+`platform/darwin_app`). The candidate could not configure any of them.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

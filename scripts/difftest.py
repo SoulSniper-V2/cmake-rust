@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VALIDATION = Path(os.environ.get("CMAKE_RUST_VALIDATION", "/tmp/cmake-rust-validation.hSLgEZHR"))
 ORACLE = VALIDATION / "kitware-reference/bin/cmake"
 DATA_ROOT = os.path.realpath(VALIDATION / "kitware")
+DATA_ROOT_ALIASES = dict.fromkeys((DATA_ROOT, str(VALIDATION.absolute() / "kitware")))
 HOST_PATH = os.environ.get("CMAKE_RUST_TEST_PATH", "/usr/bin:/bin")
 
 
@@ -58,8 +59,9 @@ def run(binary, script, args, env_extra):
             code, out, err = "timeout", b"", b""
         def norm(data):
             data = (data.replace(os.fsencode(work), b"<WORK>")
-                        .replace(os.fsencode(binary.parent.parent), b"<PREFIX>")
-                        .replace(os.fsencode(DATA_ROOT), b"<ROOT>"))
+                        .replace(os.fsencode(binary.parent.parent), b"<PREFIX>"))
+            for root in DATA_ROOT_ALIASES:
+                data = data.replace(os.fsencode(root), b"<ROOT>")
             # cmGeneratedFileStream temporaries end in a random hex suffix.
             return re.sub(rb"\.tmp[0-9a-f]{5}\b", b".tmp<R>", data)
         return code, norm(out), norm(err)

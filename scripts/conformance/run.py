@@ -273,7 +273,16 @@ def invocation(test, context, binary, suite_build, logs):
     options = [arg for arg in original[1:] if not arg.startswith(injected)]
     driver = Path(options[-1])
     # Use the original driver and flags; only redirect its work and select the tool under test.
-    trace_sources = (context["run_cmake"], context["run_ctest"], driver, *context["verdict_helpers"])
+    helpers = (context["run_cmake"], context["run_ctest"], *context["verdict_helpers"])
+    trace_sources = [driver, *helpers]
+    module_root = context["run_cmake"].parent
+    for option in options:
+        if option.startswith("-DCMAKE_MODULE_PATH="):
+            for directory in option.partition("=")[2].split(";"):
+                path = Path(directory)
+                if path != module_root and path.resolve() == module_root:
+                    trace_sources.extend(path / helper.relative_to(module_root) for helper in helpers)
+    trace_sources = dict.fromkeys(trace_sources)
     return [
         str(context["oracle"]), f"-DCMAKE_COMMAND={binary}", f"-DRunCMake_BINARY_DIR={suite_build}",
         f"-DCMAKE_CTEST_COMMAND={context['ctest']}", f"-DCMAKE_CPACK_COMMAND={context['cpack']}",
@@ -536,7 +545,8 @@ def prepare(args):
     revision = pin(source)
     share = candidate.parents[1] / f"share/cmake-{BASELINE['oracle']['version'].rsplit('.', 1)[0]}"
     for item in ("Modules", "Templates"):
-        if not (share / item).is_symlink() or (share / item).resolve() != source / item:
+        data = share / item
+        if not (share.is_symlink() or data.is_symlink()) or data.resolve() != source / item:
             raise SystemExit(f"Expected {share / item} to link to {source / item}")
     oracle_digest, candidate_digest = sha256(oracle), sha256(candidate)
     if candidate.samefile(oracle) or (oracle_digest == candidate_digest) != args.self_test:
