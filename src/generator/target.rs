@@ -696,18 +696,25 @@ fn output_directory(
                 };
                 ctx.var_safe(target.makefile, legacy)
             };
+            let uses_default_output_dir = out.is_empty();
             let mut out =
                 collapse_full_path(&out, &ctx.interp.makefiles[target.makefile].binary_dir);
             if append_config {
                 append_directory_for_config(ctx, "/", config, &mut out);
+                if uses_default_output_dir
+                    && !config.is_empty()
+                    && ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+                    && super::xcode::use_effective_platform_name(ctx, target.makefile)
+                {
+                    out.push_str("${EFFECTIVE_PLATFORM_NAME}");
+                }
             }
             out
         },
     )
 }
 
-/// `cmGlobalGenerator::AppendDirectoryForConfig`: only the multi-config
-/// Ninja generator appends `<prefix><config>`.
+/// `cmGlobalGenerator::AppendDirectoryForConfig` for multi-config generators.
 pub fn append_directory_for_config(ctx: &GenCtx, prefix: &str, config: &str, dir: &mut String) {
     if !config.is_empty() && ctx.multi_config {
         dir.push_str(prefix);

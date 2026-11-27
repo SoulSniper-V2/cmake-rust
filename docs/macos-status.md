@@ -96,7 +96,18 @@ Xcode object consumers use the native per-configuration object paths
 and set linker or libtool flags for object-library contents. Ordinary
 external object files are included in the frameworks build phase.
 Linux gates passed with 942/942 Rust tests, 1283/1283 difftest, 538/538
-clitest, and 178/178 projdiff. Native validation is pending.
+clitest, and 178/178 projdiff. On `6ac1dd9`, both CMake binaries built a
+native project and passed all four tests. The cases cover linking an object
+library directly and through a source expression and a static archive,
+plus linking a standalone Mach-O object file. The Xcode ObjectLibrary
+suite scored 42/44, up from 18/44 on `ef2d2a7`. Multi-architecture object
+installation diagnostics and versioned dylib creation account for the
+remaining two failures.
+
+Xcode now sets architecture, SDK, and deployment target through build
+settings. Default output directories on embedded Apple platforms retain
+the effective platform suffix, and the native install target forwards it
+to the generated install script. Native validation is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

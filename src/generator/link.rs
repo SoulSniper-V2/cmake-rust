@@ -108,7 +108,7 @@ pub(crate) fn xcode_link_line(
 ) -> LinkLine {
     let query = Query {
         base_computer: true,
-        link_script_shell: true,
+        xcode_build_settings: true,
         ..Query::new(ctx, config, language)
     };
     link_information(ctx, target, config, language)
@@ -564,6 +564,8 @@ pub(crate) struct Query<'a, 'i> {
     /// `cmOutputConverter::LinkScriptShell`: Unix Makefiles link scripts are
     /// shell scripts, so their arguments do not use Makefile `$` escaping.
     link_script_shell: bool,
+    /// Xcode parses quotes and expands its build settings in path arguments.
+    xcode_build_settings: bool,
 }
 
 impl<'a, 'i> Query<'a, 'i> {
@@ -577,6 +579,7 @@ impl<'a, 'i> Query<'a, 'i> {
             base_computer: false,
             local_binary: None,
             link_script_shell: false,
+            xcode_build_settings: false,
         }
     }
 
@@ -596,6 +599,9 @@ impl<'a, 'i> Query<'a, 'i> {
 
     /// `cmLinkLineComputer::ConvertToOutputFormat` (SHELL).
     fn shell(&self, value: &str) -> String {
+        if self.xcode_build_settings {
+            return super::xcode::escape_path(value);
+        }
         let flags = if self.base_computer {
             0
         } else {

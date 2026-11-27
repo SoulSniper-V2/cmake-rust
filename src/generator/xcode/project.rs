@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::super::{ctx::GenCtx, flags, link, osx_bundle, target as gt};
 use super::pbx::{Attributes, Graph, Index, Kind, Value, attributes, references};
-use super::{CONFIGURATION, architectures, commands, scheme, target_temp_dir};
+use super::{CONFIGURATION, architectures, commands, escape_path, scheme, target_temp_dir};
 use crate::cache::CacheType;
 use crate::interp::Interp;
 use crate::state::{CustomCommandKind, Target, TargetKind};
@@ -15,6 +15,12 @@ use crate::util::{expand_list, filename_name, is_on_opt, relative_if_under};
 
 const ALL: &str = "ALL_BUILD";
 const ZERO: &str = "ZERO_CHECK";
+const INSTALL: &str = "install";
+
+fn install_enabled(ctx: &GenCtx) -> bool {
+    ctx.interp.ext.misc.contains_key("install-target-enabled")
+        && !is_on_opt(ctx.var(0, "CMAKE_SKIP_INSTALL_RULES").as_deref())
+}
 
 fn native(target: &Target) -> bool {
     matches!(
@@ -55,8 +61,11 @@ pub(crate) fn prepare_guids(interp: &mut Interp) -> io::Result<()> {
     let project = interp.get_safe("CMAKE_PROJECT_NAME");
     let root = &interp.home_binary;
     let mut entries = vec![(format!("PROJECT_{project}"), Kind::Project, String::new())];
-    for name in [ALL, ZERO] {
+    for name in [ALL, ZERO, INSTALL] {
         if name == ZERO && interp.is_on("CMAKE_SUPPRESS_REGENERATION") {
+            continue;
+        }
+        if name == INSTALL && !install_enabled(&ctx) {
             continue;
         }
         entries.push((
@@ -241,7 +250,10 @@ fn project_settings(ctx: &GenCtx, config: &str) -> Attributes {
     let archs = architectures(&ctx, 0);
     if archs.is_empty() {
         attrs.insert("ONLY_ACTIVE_ARCH".to_owned(), "YES".into());
-        if ctx.var_safe(0, "CMAKE_SYSTEM_NAME") == "Darwin" {
+        if ctx.var_safe(0, "CMAKE_SYSTEM_NAME") == "Darwin"
+            && crate::apple::Sdk::of(&ctx.var_safe(0, "CMAKE_OSX_SYSROOT"))
+                == crate::apple::Sdk::MacOs
+        {
             attrs.insert("ARCHS".to_owned(), "$(NATIVE_ARCH_ACTUAL)".into());
         }
     } else {
@@ -390,13 +402,7 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
             gt::sources(&ctx, target, config)
                 .iter()
                 .filter(|source| source.object_library.is_some())
-                .map(|source| {
-                    if source.path.contains([' ', '[', ']']) {
-                        format!("\"{}\"", source.path)
-                    } else {
-                        source.path.clone()
-                    }
-                }),
+                .map(|source| escape_path(&source.path)),
         );
         if matches!(
             target.kind,
@@ -762,7 +768,9 @@ fn add_target(
             false,
         )?;
     }
-    if target.is_none() {
+    if target.is_none() && name == INSTALL {
+        phases.push(commands::install_phase(graph, ctx)?);
+    } else if target.is_none() {
         let output = format!("{tree}/CMakeFiles/{name}");
         let title = format!("Generate CMakeFiles/{name}");
         let command = if name == ALL {
@@ -984,6 +992,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         return Ok(());
     }
     let regen = !ctx.interp.is_on("CMAKE_SUPPRESS_REGENERATION");
+    let install = install_enabled(ctx);
     let mut graph = Graph::default();
     let mut styles = Vec::new();
     for config in &ctx.configs {
@@ -1053,6 +1062,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
                 .map(|target| (target.name.as_str(), Some(*target))),
         )
         .chain(regen.then_some((ZERO, None)))
+        .chain(install.then_some((INSTALL, None)))
     {
         let target_node = add_target(&mut graph, ctx, target, target_name)?;
         if ctx.interp.in_try_compile
@@ -1115,6 +1125,19 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         regeneration(ctx)?;
     }
     graph.set(nodes[ALL], "dependencies", references(all_deps));
+    if install {
+        let dependency = if crate::util::is_off_opt(
+            ctx.var(0, "CMAKE_SKIP_INSTALL_ALL_DEPENDENCY").as_deref(),
+        ) {
+            Some(ALL)
+        } else {
+            regen.then_some(ZERO)
+        };
+        if let Some(dependency) = dependency {
+            let edge = add_dependency(&mut graph, root, nodes[dependency], dependency)?;
+            graph.set(nodes[INSTALL], "dependencies", references([edge]));
+        }
+    }
     let text = graph.render(root)?;
     crate::fsutil::write_if_different(&project.join("project.pbxproj"), &text)?;
     scheme::workspace(&project, generated_schemes)?;

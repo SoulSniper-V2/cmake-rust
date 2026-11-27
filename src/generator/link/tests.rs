@@ -365,14 +365,8 @@ fn cmake_4_1_ninja_edges() {
         let interp = model(&fixture);
         let ctx = GenCtx::new(&interp);
         let query = Query {
-            ctx: &ctx,
-            config: &fixture.config,
-            language: "C",
             generator: &FixtureGenerator,
-            compile_usage: false,
-            base_computer: false,
-            local_binary: None,
-            link_script_shell: false,
+            ..Query::new(&ctx, &fixture.config, "C")
         };
         // The fixtures hold evaluated expressions: record the objects that
         // $<TARGET_OBJECTS> names.

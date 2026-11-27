@@ -4,9 +4,10 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::io;
 
-use super::super::{ctx::GenCtx, custom, target as gt};
+use super::super::{ctx::GenCtx, custom, flags, target as gt};
 use super::pbx::{Graph, Index};
 use super::project::shell_phase;
+use super::use_effective_platform_name;
 use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_IS_UNIX, escape_for_shell};
 use crate::state::{CustomCommand, CustomCommandKind, Target};
 use crate::util::{filename_name, is_on_opt, relative_if_under};
@@ -77,6 +78,51 @@ fn render_script(
         script.push_str("fi\n");
     }
     script
+}
+
+/// cmGlobalGenerator::AddGlobalTarget_Install.
+pub(super) fn install_phase(graph: &mut Graph, ctx: &GenCtx) -> io::Result<Index> {
+    let exe = ctx.var_safe(0, "CMAKE_COMMAND");
+    let cmake = ctx.target("cmake").filter(|_| {
+        ctx.var(0, "CMake_BINARY_DIR").is_some()
+            && !is_on_opt(ctx.var(0, "CMAKE_CROSSCOMPILING").as_deref())
+    });
+    let config = if use_effective_platform_name(ctx, 0) {
+        "-DBUILD_TYPE=$CONFIGURATION -DEFFECTIVE_PLATFORM_NAME=$EFFECTIVE_PLATFORM_NAME"
+    } else {
+        "-DBUILD_TYPE=$CONFIGURATION$EFFECTIVE_PLATFORM_NAME"
+    };
+    let cwd = flags::shell(&ctx.interp.home_binary);
+    let mut script = String::from("set -e\n");
+    for cfg in &ctx.configs {
+        let command = cmake.map_or_else(
+            || exe.clone(),
+            |target| {
+                gt::full_path(
+                    &ctx.for_config(cfg),
+                    target,
+                    cfg,
+                    gt::ArtifactType::Runtime,
+                    false,
+                )
+            },
+        );
+        writeln!(
+            script,
+            "if test \"$CONFIGURATION\" = \"{cfg}\"; then :\n  cd {cwd}\n  {} {config} -P cmake_install.cmake\nfi",
+            flags::shell(&command)
+        )
+        .unwrap();
+    }
+    shell_phase(
+        graph,
+        "",
+        Some("CMake PostBuild Rules"),
+        script,
+        Vec::new(),
+        Vec::new(),
+        true,
+    )
 }
 
 pub(super) fn target_phase(

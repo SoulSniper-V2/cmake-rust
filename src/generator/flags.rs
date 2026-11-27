@@ -828,9 +828,10 @@ impl Flags<'_, '_> {
 
     /// `cmLocalGenerator::AddArchitectureFlags`.
     fn add_architecture_flags(&self, flags: &mut String, filter_arch: &str) {
-        // Only add Apple specific flags on Apple platforms
-        // (EmitUniversalBinaryFlags is always true for Ninja).
-        if !self.target.platform.apple {
+        // Xcode supplies the architecture, SDK and deployment target itself.
+        if !self.target.platform.apple
+            || self.ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+        {
             return;
         }
         let archs = self.apple_archs();

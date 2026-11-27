@@ -39,6 +39,29 @@ pub(super) fn architectures(ctx: &GenCtx, directory: usize) -> Vec<String> {
     }
 }
 
+/// cmGlobalXCodeGenerator::UseEffectivePlatformName.
+pub(super) fn use_effective_platform_name(ctx: &GenCtx, directory: usize) -> bool {
+    ctx.interp
+        .global_props
+        .get("XCODE_EMIT_EFFECTIVE_PLATFORM_NAME")
+        .map_or_else(
+            || {
+                crate::apple::Sdk::of(&ctx.var_safe(directory, "CMAKE_OSX_SYSROOT"))
+                    != crate::apple::Sdk::MacOs
+            },
+            is_on,
+        )
+}
+
+/// cmGlobalXCodeGenerator::XCodeEscapePath, for values in build settings.
+pub(super) fn escape_path(path: &str) -> String {
+    if path.contains([' ', '[', ']']) {
+        format!("\"{path}\"")
+    } else {
+        path.to_owned()
+    }
+}
+
 /// The target architecture used in cmGlobalXCodeGenerator's object paths.
 pub(super) fn object_arch(ctx: &GenCtx, target: &Target) -> String {
     let current_arch = "$(CURRENT_ARCH)";
@@ -53,19 +76,8 @@ pub(super) fn object_arch(ctx: &GenCtx, target: &Target) -> String {
         _ => return current_arch.to_owned(),
     }
     let archs = architectures(ctx, target.makefile);
-    let effective_platform = ctx
-        .interp
-        .global_props
-        .get("XCODE_EMIT_EFFECTIVE_PLATFORM_NAME")
-        .map_or_else(
-            || {
-                crate::apple::Sdk::of(&ctx.var_safe(target.makefile, "CMAKE_OSX_SYSROOT"))
-                    != crate::apple::Sdk::MacOs
-            },
-            is_on,
-        );
     match archs.as_slice() {
-        _ if effective_platform => current_arch.to_owned(),
+        _ if use_effective_platform_name(ctx, target.makefile) => current_arch.to_owned(),
         [arch] => arch.clone(),
         [] => ctx.var(target.makefile, "CMAKE_XCODE_ARCHS").map_or_else(
             || current_arch.to_owned(),
