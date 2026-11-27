@@ -9,6 +9,8 @@ The validation host is the arm64 Namespace devbox `exhibit-mac`, running macOS
 | `843b9f8174e8` | Failed | Blocked | Blocked | Blocked | Blocked |
 | `f6b84658dbde7` | Passed | 1263/1283 | 514/538 | 47/178 | Unscored |
 | `cdee797` | Passed | 1269/1283 | 526/538 | 109/178 | 5774/5845 |
+| `ef2d2a7` | Passed | — | — | — | 5788/5845 |
+| `c969124` | Passed | 1269/1283 | 525/538 | 109/178 | — |
 
 The initial candidate had five compile errors across four files. Darwin
 does not expose Linux's `pipe2` or `__errno_location`, and its `mode_t`
@@ -55,14 +57,22 @@ install and regeneration inputs. Both the candidate and oracle built and
 passed CTest on a two-target C project. Their keyed GUIDs, product types,
 build phase types, configurations, and target dependency edges matched.
 Raw Xcode tree comparisons were 0/5 exact with four successful candidate
-configures. The Ninja AppleTextStubs suite passed all its candidate
-verdicts. The full Ninja and Xcode runs are in progress.
+configures. The full Ninja run passed 5788/5845. The AppleTextStubs suite
+passed 25/25, including the 14 cases that failed before the TAPI fix.
 
-The next Xcode change adds modern shell phases for target and source
+The `c969124` Xcode change adds modern shell phases for target and source
 commands, per-source compiler settings, and bundle content copy phases.
 Linux gates passed with 942/942 Rust tests, 1283/1283 difftest, 538/538
-clitest, and 178/178 projdiff. Mac validation is pending. Shared custom
-command ownership, DEPFILE, other settings, and exact tree parity remain open.
+clitest, and 178/178 projdiff. Both the oracle and candidate built a smoke
+project in Xcode using a generated C source, a per-source definition, and
+a post-build command, then passed CTest (1/1 each). All five Xcode tree
+comparisons configured successfully, with 0/5 exact trees. Shared
+custom command ownership, DEPFILE, other settings, and exact tree parity
+remain open. The full Xcode RunCMake run on `ef2d2a7` is in progress.
+
+The Mach-O runtime dependency change uses `otool -l` to read dylib loads
+and runpaths and resolves the dyld path prefixes while walking the
+dependency graph. The native RunCMake runtime-dependency suite is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set
