@@ -23,8 +23,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ORACLE = Path("/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
-DATA_ROOT = os.path.realpath("/tmp/cmake-rust-validation.hSLgEZHR/kitware")
+ORACLE = Path(
+    os.environ.get("CMAKE_RUST_ORACLE", "/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
+)
+DATA_ROOT = os.path.realpath(
+    os.environ.get("CMAKE_RUST_DATA_ROOT", "/tmp/cmake-rust-validation.hSLgEZHR/kitware")
+)
+TEST_PATH = os.environ.get("CMAKE_RUST_TEST_PATH", "/usr/bin:/bin")
 
 
 def run(binary, script, args, env_extra):
@@ -36,7 +41,7 @@ def run(binary, script, args, env_extra):
         if data.is_dir():
             shutil.copytree(data, work / "data", symlinks=True)
         env = {
-            "PATH": "/usr/bin:/bin",
+            "PATH": TEST_PATH,
             "HOME": str(work),
             "LANG": "C",
             "LC_ALL": "C",
