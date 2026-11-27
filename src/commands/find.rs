@@ -612,6 +612,29 @@ impl Find {
         if let Some(library) = library {
             return library.search(interp, self, dir, name);
         }
+        if self.kind == Kind::Program {
+            // cmFindProgramHelper::CheckDirectoryForName: ".com" and ".exe"
+            // first on Windows, then the name itself; an extension the name
+            // already ends with is skipped.
+            let extensions: &[&str] = if cfg!(windows) {
+                &[".com", ".exe", ""]
+            } else {
+                &[""]
+            };
+            for ext in extensions {
+                if !ext.is_empty() && name.ends_with(ext) {
+                    continue;
+                }
+                if let Some(found) = self.file_candidate(interp, dir, &format!("{name}{ext}")) {
+                    return Some(found);
+                }
+            }
+            return None;
+        }
+        self.file_candidate(interp, dir, name)
+    }
+
+    fn file_candidate(&mut self, interp: &mut Interp, dir: &str, name: &str) -> Option<String> {
         let path = if self.kind == Kind::Program {
             // `CollapseFullPath(name, path)`: the compound-name check passes
             // an empty base, which keeps a relative name relative.
