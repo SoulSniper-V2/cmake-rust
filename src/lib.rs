@@ -43,8 +43,8 @@ pub mod properties;
 mod props;
 mod sarif;
 mod state;
-mod timeutil;
 pub mod stdio;
+mod timeutil;
 mod util;
 
 pub mod cpack;
