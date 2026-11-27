@@ -1,5 +1,6 @@
 //! Xcode generator entry points and build-tool command construction.
 
+mod commands;
 mod pbx;
 mod project;
 mod scheme;

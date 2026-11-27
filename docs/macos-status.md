@@ -49,12 +49,20 @@ With the initial port, the XcodeProject and GeneratorToolset suites passed
 32/66 scored cases. The baseline preceded restoration of the workspace
 Ninja path, so suites that switch generators used a different environment.
 
-A separate executable linked to a static library exposed a relative link
-path that Xcode resolved against the source directory. The follow-up uses
-absolute artifact paths, expands the Ninja TAPI rule's SDK and tool
-placeholders, and includes the Xcode install and regeneration inputs.
-Source-level custom commands, several target build phases and options,
-and full Apple build-setting and scheme parity remain open.
+The `ef2d2a7` follow-up uses absolute Xcode link artifact paths, expands
+the Ninja TAPI rule's SDK and tool placeholders, and handles more Xcode
+install and regeneration inputs. Both the candidate and oracle built and
+passed CTest on a two-target C project. Their keyed GUIDs, product types,
+build phase types, configurations, and target dependency edges matched.
+Raw Xcode tree comparisons were 0/5 exact with four successful candidate
+configures. The Ninja AppleTextStubs suite passed all its candidate
+verdicts. The full Ninja and Xcode runs are in progress.
+
+The next Xcode change adds modern shell phases for target and source
+commands, per-source compiler settings, and bundle content copy phases.
+Linux gates passed with 942/942 Rust tests, 1283/1283 difftest, 538/538
+clitest, and 178/178 projdiff. Mac validation is pending. Shared custom
+command ownership, DEPFILE, other settings, and exact tree parity remain open.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

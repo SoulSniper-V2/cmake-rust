@@ -26,6 +26,7 @@ pub(super) enum Kind {
     AggregateTarget = 18,
     BuildConfiguration = 19,
     ConfigurationList = 20,
+    CopyFiles = 21,
 }
 
 impl Kind {
@@ -47,6 +48,7 @@ impl Kind {
             Self::AggregateTarget => "PBXAggregateTarget",
             Self::BuildConfiguration => "XCBuildConfiguration",
             Self::ConfigurationList => "XCConfigurationList",
+            Self::CopyFiles => "PBXCopyFilesBuildPhase",
         }
     }
 
@@ -88,6 +90,7 @@ const SECTIONS: &[Kind] = &[
     Kind::ShellScript,
     Kind::Resources,
     Kind::Sources,
+    Kind::CopyFiles,
     Kind::TargetDependency,
     Kind::BuildConfiguration,
     Kind::ConfigurationList,

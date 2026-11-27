@@ -23,6 +23,7 @@ pub enum Diagnostic {
 #[derive(Default)]
 pub struct GenexOutcome {
     pub value: String,
+    pub context_sensitive: bool,
     /// `cmGeneratorExpression::GetSourceSensitiveTargets` of the evaluated
     /// expression (target names as `ext.targets` keys).
     pub source_sensitive_targets: BTreeSet<String>,
@@ -503,6 +504,7 @@ impl<'a> GenCtx<'a> {
                 }
             },
             source_sensitive_targets: ectx.source_sensitive_targets.clone(),
+            context_sensitive: ectx.context_sensitive,
         };
         self.report_warnings(&ectx);
         outcome
