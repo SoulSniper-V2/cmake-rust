@@ -44,11 +44,13 @@ def run(binary, case, *, oracle):
             return value.replace("{work}", str(work)).replace("{cmake}", str(binary))
 
         def normalize(data):
-            data = (data.replace(os.fsencode(binary), b"<CMAKE>")
-                        .replace(os.fsencode(binary.parent.parent), b"<PREFIX>")
-                        .replace(os.fsencode(work), b"<WORK>")
-                        .replace(os.fsencode(work).replace(b"/", b"\\"), b"<WORK>")
-                        .replace(os.fsencode(DATA_ROOT), b"<ROOT>"))
+            # Each path in both spellings: native and with forward slashes
+            # (CMake reports Windows paths with '/').
+            for path, token in ((binary, b"<CMAKE>"), (binary.parent.parent, b"<PREFIX>"),
+                                (work, b"<WORK>"), (Path(DATA_ROOT), b"<ROOT>")):
+                native = os.fsencode(path)
+                for spelling in (native, native.replace(b"\\", b"/"), native.replace(b"/", b"\\")):
+                    data = data.replace(spelling, token)
             # cmGeneratedFileStream temporaries end in a random hex suffix.
             return re.sub(rb"\.tmp[0-9a-f]{5}\b", b".tmp<R>", data)
 

@@ -1062,3 +1062,271 @@ pub fn get_real_path(path: &str, unix_slashes: fn(&str) -> String) -> String {
     }
     resolved
 }
+
+/// `cmsys::SystemTools::KeyWOW64`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum KeyWow64 {
+    Default,
+    Wow32,
+    Wow64,
+}
+
+/// `SystemToolsParseRegistryKey`: the root (HKEY_CURRENT_USER unless a known
+/// root name is exactly the text before the first backslash), the subkey up
+/// to `;`, and the value name after it.
+#[cfg(windows)]
+fn parse_registry_key(
+    key: &str,
+) -> Option<(windows_sys::Win32::System::Registry::HKEY, Vec<u16>, String)> {
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, HKEY_USERS,
+    };
+    let start = key.find('\\')?;
+    let valuename_pos = key.find(';');
+    let valuename = valuename_pos.map_or_else(String::new, |pos| key[pos + 1..].to_owned());
+    // key.substr(start + 1, valuenamepos - start - 1), npos meaning "to the end".
+    let end = valuename_pos
+        .filter(|&pos| pos > start)
+        .unwrap_or(key.len());
+    let second = wide_os(&key[start + 1..end], true);
+    let root = &key[..start];
+    let primary = match root {
+        "HKEY_CURRENT_USER" => HKEY_CURRENT_USER,
+        "HKEY_CURRENT_CONFIG" => HKEY_CURRENT_CONFIG,
+        "HKEY_CLASSES_ROOT" => HKEY_CLASSES_ROOT,
+        "HKEY_LOCAL_MACHINE" => HKEY_LOCAL_MACHINE,
+        "HKEY_USERS" => HKEY_USERS,
+        _ => HKEY_CURRENT_USER,
+    };
+    Some((primary, second, valuename))
+}
+
+/// `SystemToolsMakeRegistryMode`.
+#[cfg(windows)]
+fn registry_mode(mode: u32, view: KeyWow64) -> u32 {
+    use windows_sys::Win32::System::Registry::{KEY_WOW64_32KEY, KEY_WOW64_64KEY};
+    match view {
+        KeyWow64::Wow32 => mode | KEY_WOW64_32KEY,
+        KeyWow64::Wow64 => mode | KEY_WOW64_64KEY,
+        KeyWow64::Default => mode,
+    }
+}
+
+/// `cmsys::SystemTools::ReadRegistryValue` (REG_SZ, or REG_EXPAND_SZ with
+/// environment expansion, through 1023-byte buffers). Always `None` off
+/// Windows.
+pub fn read_registry_value(key: &str, view: KeyWow64) -> Option<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStringExt;
+        use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+        use windows_sys::Win32::System::Registry::{
+            HKEY, KEY_READ, REG_EXPAND_SZ, REG_SZ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+        };
+        let (primary, second, valuename) = parse_registry_key(key)?;
+        let mut hkey: HKEY = std::ptr::null_mut();
+        // SAFETY: NUL-terminated subkey; valid out pointer.
+        if unsafe {
+            RegOpenKeyExW(
+                primary,
+                second.as_ptr(),
+                0,
+                registry_mode(KEY_READ, view),
+                &mut hkey,
+            )
+        } != 0
+        {
+            return None;
+        }
+        let name = wide_os(&valuename, true);
+        let mut data = [0u16; 1024];
+        let mut kind = 0u32;
+        let mut size = 1023u32;
+        // SAFETY: the buffer is larger than `size` bytes.
+        let status = unsafe {
+            RegQueryValueExW(
+                hkey,
+                name.as_ptr(),
+                std::ptr::null(),
+                &mut kind,
+                data.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        let narrow = |units: &[u16]| {
+            let len = units.iter().position(|&u| u == 0).unwrap_or(units.len());
+            crate::bytes::decode_os(&std::ffi::OsString::from_wide(&units[..len]))
+        };
+        let mut value = None;
+        if status == 0 {
+            if kind == REG_SZ {
+                value = Some(narrow(&data));
+            } else if kind == REG_EXPAND_SZ {
+                let mut expanded = [0u16; 1024];
+                // SAFETY: NUL-terminated source; sized destination.
+                if unsafe {
+                    ExpandEnvironmentStringsW(
+                        data.as_ptr(),
+                        expanded.as_mut_ptr(),
+                        expanded.len() as u32,
+                    )
+                } != 0
+                {
+                    value = Some(narrow(&expanded));
+                }
+            }
+        }
+        // SAFETY: opened above.
+        unsafe { RegCloseKey(hkey) };
+        value
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, view);
+        None
+    }
+}
+
+/// `cmsys::SystemTools::WriteRegistryValue` (REG_SZ). Always false off
+/// Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn write_registry_value(key: &str, value: &str, view: KeyWow64) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY, KEY_WRITE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCreateKeyExW, RegSetValueExW,
+        };
+        let Some((primary, second, valuename)) = parse_registry_key(key) else {
+            return false;
+        };
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let mut class = [0u16; 1];
+        let mut disposition = 0u32;
+        // SAFETY: NUL-terminated strings; valid out pointers.
+        if unsafe {
+            RegCreateKeyExW(
+                primary,
+                second.as_ptr(),
+                0,
+                class.as_mut_ptr(),
+                REG_OPTION_NON_VOLATILE,
+                registry_mode(KEY_WRITE, view),
+                std::ptr::null(),
+                &mut hkey,
+                &mut disposition,
+            )
+        } != 0
+        {
+            return false;
+        }
+        let name = wide_os(&valuename, true);
+        let data = wide_os(value, true);
+        // SAFETY: `data` holds the NUL-terminated value; upstream does not
+        // close the key.
+        unsafe {
+            RegSetValueExW(
+                hkey,
+                name.as_ptr(),
+                0,
+                REG_SZ,
+                data.as_ptr().cast(),
+                (data.len() * 2) as u32,
+            ) == 0
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, value, view);
+        false
+    }
+}
+
+/// `cmsys::SystemTools::DeleteRegistryValue`. Upstream (a UNICODE build)
+/// passes the narrow value name to `RegDeleteValueW` through an `LPTSTR`
+/// cast, so its bytes are read as UTF-16 units: the default value (empty
+/// name) is deleted, any other name names a different value. Always false
+/// off Windows.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn delete_registry_value(key: &str, view: KeyWow64) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Registry::{
+            HKEY, KEY_WRITE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+        };
+        let Some((primary, second, valuename)) = parse_registry_key(key) else {
+            return false;
+        };
+        let mut hkey: HKEY = std::ptr::null_mut();
+        // SAFETY: NUL-terminated subkey; valid out pointer.
+        if unsafe {
+            RegOpenKeyExW(
+                primary,
+                second.as_ptr(),
+                0,
+                registry_mode(KEY_WRITE, view),
+                &mut hkey,
+            )
+        } != 0
+        {
+            return false;
+        }
+        let mut bytes = crate::bytes::encode(&valuename).into_owned();
+        bytes.extend_from_slice(&[0, 0, 0]);
+        let mut units: Vec<u16> = bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        if let Some(end) = units.iter().position(|&u| u == 0) {
+            units.truncate(end + 1);
+        }
+        // SAFETY: `units` is NUL-terminated.
+        if unsafe { RegDeleteValueW(hkey, units.as_ptr()) } == 0 {
+            unsafe { RegCloseKey(hkey) };
+            return true;
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (key, view);
+        false
+    }
+}
+
+/// `cmSystemTools::ExpandRegistryValues`: each `[HKEY...]` becomes the value
+/// read from the registry on Windows, or `/registry` (always, elsewhere).
+pub fn expand_registry_values(source: &str, view: KeyWow64) -> String {
+    let mut out = source.to_owned();
+    // "\\[(HKEY[^]]*)\\]"
+    while let Some(start) = out.find("[HKEY") {
+        let Some(len) = out[start + 1..].find(']') else {
+            break;
+        };
+        let key = out[start + 1..start + 1 + len].to_owned();
+        let reg = format!("[{key}]");
+        let value = read_registry_value(&key, view).unwrap_or_else(|| "/registry".to_owned());
+        out = out.replace(&reg, &value);
+    }
+    out
+}
+
+/// Bytes as written through a C/C++ text stream (`ofstream`, `fopen("w")`):
+/// Windows text mode expands every LF byte to CRLF; POSIX writes them as is.
+pub fn text_stream_bytes(data: &[u8]) -> Vec<u8> {
+    #[cfg(windows)]
+    {
+        let mut output = Vec::with_capacity(data.len());
+        for byte in data {
+            if *byte == b'\n' {
+                output.push(b'\r');
+            }
+            output.push(*byte);
+        }
+        output
+    }
+    #[cfg(not(windows))]
+    {
+        data.to_vec()
+    }
+}

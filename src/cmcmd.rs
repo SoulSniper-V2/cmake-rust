@@ -51,11 +51,49 @@ pub(crate) fn os_error(err: &io::Error) -> String {
 }
 
 fn usage(program: &str) {
-    eprint!(
-        "CMake Error: cmake version {}\nUsage: {program} -E <command> [arguments...]\n{}",
-        interp::VERSION_STRING,
-        include_str!("cmcmd/e-usage.txt")
+    // HELP_AVAILABLE_COMMANDS, then HELP_AVAILABLE_WINDOWS_COMMANDS on
+    // Windows; cmSystemTools::Error adds the final newline.
+    let commands = include_str!("cmcmd/e-usage.txt");
+    #[cfg(windows)]
+    let commands = format!(
+        "{}{}\n",
+        commands.strip_suffix('\n').unwrap_or(commands),
+        "Available on Windows only:\n\
+  delete_regv key           - delete registry value\n\
+  env_vs8_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2005\n\
+  env_vs9_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2008\n\
+  write_regv key value      - write registry value\n"
     );
+    eprint!(
+        "CMake Error: cmake version {}\nUsage: {program} -E <command> [arguments...]\n{commands}",
+        interp::VERSION_STRING,
+    );
+}
+
+/// `cmcmd::WindowsCEEnvironment`: the Visual Studio 2005/2008 Windows CE SDK
+/// environment from `cmVisualStudioWCEPlatformParser`.
+#[cfg(windows)]
+fn windows_ce_environment(version: &str, name: &str) -> i32 {
+    use crate::platform::{KeyWow64, read_registry_value};
+    let base = format!("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\VisualStudio\\{version}");
+    let vc = read_registry_value(&format!("{base}\\Setup\\VC;ProductDir"), KeyWow64::Wow32);
+    let vs = read_registry_value(&format!("{base}\\Setup\\VS;ProductDir"), KeyWow64::Wow32);
+    if let (Some(vc), Some(_)) = (vc, vs) {
+        let config = format!(
+            "{}//vcpackages/WCE.VCPlatform.config",
+            crate::cache::convert_to_unix_slashes(&vc)
+        );
+        if std::fs::File::open(crate::bytes::path(&config)).is_ok() {
+            error(format!(
+                "env_vs{}_wince: reading the Windows CE platform configuration {config} is not \
+                 supported by this implementation",
+                &version[..1]
+            ));
+            return 1;
+        }
+    }
+    eprint!("Could not find {name}");
+    -1
 }
 
 pub(crate) fn dispatch(program: &str, args: &[String]) -> i32 {
@@ -191,6 +229,26 @@ pub(crate) fn dispatch(program: &str, args: &[String]) -> i32 {
         // unknown generator name fails without a message.
         "cmake_depends" if args.len() >= 4 => depends::depends(args),
         "cmake_copy_f90_mod" if args.len() >= 2 => i32::from(!depends_fortran::copy_module(args)),
+        #[cfg(windows)]
+        "write_regv" if args.len() > 1 => i32::from(!crate::platform::write_registry_value(
+            &args[0],
+            &args[1],
+            crate::platform::KeyWow64::Default,
+        )),
+        #[cfg(windows)]
+        "delete_regv" if !args.is_empty() => i32::from(!crate::platform::delete_registry_value(
+            &args[0],
+            crate::platform::KeyWow64::Default,
+        )),
+        #[cfg(windows)]
+        "comspec" if !args.is_empty() => {
+            eprintln!("Win9x helper \"cmake -E comspec\" no longer supported");
+            1
+        }
+        #[cfg(windows)]
+        "env_vs8_wince" if args.len() == 1 => windows_ce_environment("8.0", &args[0]),
+        #[cfg(windows)]
+        "env_vs9_wince" if args.len() == 1 => windows_ce_environment("9.0", &args[0]),
         "cmake_autogen" if args.len() >= 2 => i32::from(!autogen::moc_uic(
             &args[0],
             &args[1],

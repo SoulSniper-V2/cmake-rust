@@ -89,21 +89,7 @@ pub(super) fn mkdir(path: &str) -> io::Result<()> {
 /// Bytes as written through a C/C++ text stream. Windows text mode expands
 /// every LF byte to CRLF; POSIX writes the bytes unchanged.
 pub(super) fn text_stream_bytes(data: &[u8]) -> Vec<u8> {
-    #[cfg(windows)]
-    {
-        let mut output = Vec::with_capacity(data.len());
-        for byte in data {
-            if *byte == b'\n' {
-                output.push(b'\r');
-            }
-            output.push(*byte);
-        }
-        output
-    }
-    #[cfg(unix)]
-    {
-        data.to_vec()
-    }
+    crate::platform::text_stream_bytes(data)
 }
 
 pub(super) fn write(
@@ -463,13 +449,8 @@ fn get_filename_component(interp: &mut Interp, args: &[String]) -> CmdResult {
     {
         return Ok(());
     }
-    let mut path = args[1].clone();
-    while let Some(start) = path.find("[HKEY") {
-        let Some(end) = path[start..].find(']') else {
-            break;
-        };
-        path.replace_range(start..=start + end, "/registry");
-    }
+    let path =
+        crate::platform::expand_registry_values(&args[1], crate::platform::KeyWow64::Default);
     let name = crate::util::filename_name(&path);
     let name = name.as_str();
     let action = args[2].as_str();

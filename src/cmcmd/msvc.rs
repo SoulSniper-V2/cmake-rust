@@ -130,13 +130,15 @@ impl BindExpLib {
     }
 
     fn write_file(&self, file: &mut File) {
-        let _ = file.write_all(b"EXPORTS \n");
+        // bindexplib::WriteFile to a Fopen(..., "w+") text stream.
+        let mut text = Vec::from(&b"EXPORTS \n"[..]);
         for symbol in &self.data_symbols {
-            let _ = writeln!(file, "\t{symbol} \t DATA");
+            let _ = writeln!(text, "\t{symbol} \t DATA");
         }
         for symbol in &self.symbols {
-            let _ = writeln!(file, "\t{symbol}");
+            let _ = writeln!(text, "\t{symbol}");
         }
+        let _ = file.write_all(&crate::platform::text_stream_bytes(&text));
     }
 }
 
@@ -400,11 +402,12 @@ impl VsLink {
             let Ok(mut output) = File::create(&self.manifest_file_rc) else {
                 return -1;
             };
-            let _ = write!(
-                output,
+            // cmsys::ofstream in text mode.
+            let text = format!(
                 "#pragma code_page(65001)\n{} /* CREATEPROCESS_MANIFEST_RESOURCE_ID */ 24 /* RT_MANIFEST */ \"{}\"",
                 self.link_type, abs_manifest_file
             );
+            let _ = output.write_all(&crate::platform::text_stream_bytes(text.as_bytes()));
         }
         if !file_exists(&self.manifest_file) {
             if self.verbose {
@@ -682,8 +685,10 @@ pub(crate) fn cl_compile_depends(args: &[String]) -> i32 {
         parse_lines(&output.stdout, |line| {
             if line.starts_with(filter_prefix.as_bytes()) {
                 let path = trim_ascii_whitespace(&line[filter_prefix.len()..]);
-                let _ = dep_out.write_all(path);
-                let _ = dep_out.write_all(b"\n");
+                // CLIncludeParser writes the cmsys::ofstream in text mode.
+                let mut line = path.to_vec();
+                line.push(b'\n');
+                let _ = dep_out.write_all(&crate::platform::text_stream_bytes(&line));
             } else {
                 let _ = stdout.write_all(line);
                 let _ = stdout.write_all(b"\n");

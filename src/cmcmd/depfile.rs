@@ -127,7 +127,8 @@ pub(super) fn transform(args: &[String]) -> i32 {
     if let Some(parent) = Path::new(output).parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::write(output, text).is_ok() {
+    // cmsys::ofstream in text mode.
+    if fs::write(output, crate::platform::text_stream_bytes(text.as_bytes())).is_ok() {
         0
     } else {
         2
