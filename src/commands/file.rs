@@ -876,6 +876,8 @@ fn format_timestamp(seconds: i64, micros: i64, format: &str, utc: bool) -> Strin
         match chars.next() {
             Some('s') => result.push_str(&seconds.to_string()),
             Some('f') => result.push_str(&format!("{micros:06}")),
+            Some('Z') if utc && !cfg!(target_env = "gnu") => result.push_str("GMT"),
+            Some('z') if utc && !cfg!(target_env = "gnu") => result.push_str("+0000"),
             Some(ch) if "aAbBdHIjmMSUVwyY%Zz".contains(ch) => {
                 let specifier = [b'%', ch as u8, 0];
                 let mut buffer = [0; 16];

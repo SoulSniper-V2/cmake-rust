@@ -1,7 +1,8 @@
 //! Support code for `string()`: TIMESTAMP (`cmTimestamp`), RANDOM
-//! (`HandleRandomCommand` + glibc `rand()`), UUID (`cmUuid`), GENEX_STRIP
+//! (`HandleRandomCommand` + host `rand()`), UUID (`cmUuid`), GENEX_STRIP
 //! (`cmGeneratorExpression::Preprocess`), and HASH (`cmCryptoHash`).
 
+#[cfg(not(target_os = "macos"))]
 use std::cell::RefCell;
 use std::ffi::CString;
 use std::io::Write;
@@ -129,6 +130,8 @@ fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
             // `AddTimestampComponent`: only the listed flags reach strftime;
             // unknown flags pass through as literal "%X".
             match c2 {
+                b'Z' if utc && !cfg!(target_env = "gnu") => result.extend_from_slice(b"GMT"),
+                b'z' if utc && !cfg!(target_env = "gnu") => result.extend_from_slice(b"+0000"),
                 b'a' | b'A' | b'b' | b'B' | b'd' | b'H' | b'I' | b'j' | b'm' | b'M' | b'S'
                 | b'U' | b'V' | b'w' | b'y' | b'Y' | b'%' | b'Z' | b'z' => {
                     result.extend_from_slice(strftime_component(&tm, c2).as_bytes());
@@ -212,17 +215,19 @@ pub fn handle_timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 // ---------------------------------------------------------------------
-// RANDOM (`HandleRandomCommand` + glibc rand())
+// RANDOM (`HandleRandomCommand` + host rand())
 
 /// glibc `random()` TYPE_3 generator (what `rand()`/`srand()` use).
-struct GlibcRand {
+#[cfg(not(target_os = "macos"))]
+struct HostRand {
     state: [u32; 31],
     fptr: usize,
     rptr: usize,
 }
 
-impl GlibcRand {
-    fn new(seed: u32) -> GlibcRand {
+#[cfg(not(target_os = "macos"))]
+impl HostRand {
+    fn new(seed: u32) -> Self {
         let mut state = [0u32; 31];
         state[0] = if seed == 0 { 1 } else { seed };
         // glibc keeps `word` in a signed int32; a seed of e.g. 0xFFFFFFFF
@@ -237,7 +242,7 @@ impl GlibcRand {
             }
             *slot = word as u32;
         }
-        let mut rand = GlibcRand {
+        let mut rand = Self {
             state,
             fptr: 3,
             rptr: 0,
@@ -266,9 +271,30 @@ impl GlibcRand {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
 thread_local! {
     /// The `static bool seeded` + global `rand()` state.
-    static RAND_STATE: RefCell<Option<GlibcRand>> = const { RefCell::new(None) };
+    static RAND_STATE: RefCell<Option<HostRand>> = const { RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+static RAND_STATE: std::sync::Mutex<Option<HostRand>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+struct HostRand;
+
+#[cfg(target_os = "macos")]
+impl HostRand {
+    fn new(seed: u32) -> Self {
+        // The caller holds RAND_STATE across seeding and sampling.
+        unsafe { libc::srand(seed) };
+        Self
+    }
+
+    fn next(&mut self) -> u32 {
+        // The caller holds RAND_STATE, and rand returns a nonnegative value.
+        unsafe { libc::rand() as u32 }
+    }
 }
 
 fn random_seed() -> u32 {
@@ -330,24 +356,23 @@ pub fn handle_random(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     let variable_name = args.last().unwrap();
 
-    let mut result = String::new();
-    RAND_STATE.with(|state| {
-        let mut slot = state.borrow_mut();
+    let generate = |slot: &mut Option<HostRand>| {
         if slot.is_none() || force_seed {
-            *slot = Some(GlibcRand::new(if force_seed {
-                seed
-            } else {
-                random_seed()
-            }));
+            *slot = Some(HostRand::new(if force_seed { seed } else { random_seed() }));
         }
         let rand = slot.as_mut().unwrap();
         let mut bytes = Vec::with_capacity(length as usize);
         for _ in 0..length {
-            let idx = (sizeof_alphabet * f64::from(rand.next()) / (2_147_483_647.0 + 1.0)) as usize;
+            let idx = (sizeof_alphabet * f64::from(rand.next()) / (f64::from(libc::RAND_MAX) + 1.0))
+                as usize;
             bytes.push(alphabet[idx]);
         }
-        result = crate::bytes::decode(&bytes);
-    });
+        crate::bytes::decode(&bytes)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = RAND_STATE.with(|state| generate(&mut state.borrow_mut()));
+    #[cfg(target_os = "macos")]
+    let result = generate(&mut RAND_STATE.lock().unwrap());
 
     interp.set_def(variable_name.clone(), result);
     Ok(())

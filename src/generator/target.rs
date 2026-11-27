@@ -1290,7 +1290,21 @@ pub(crate) fn imported_full_path(
         };
     }
     let result = if let Some(path) = result.filter(|value| !value.is_empty()) {
-        path.to_owned()
+        if artifact == ArtifactType::Runtime && target_uses_xcframework(target, path) {
+            match crate::apple::xcframework_library(
+                path,
+                &ctx.var_safe(target.makefile, "CMAKE_SYSTEM_NAME"),
+                &ctx.var_safe(target.makefile, "CMAKE_OSX_SYSROOT"),
+            ) {
+                Ok(library) => library.path,
+                Err(message) => {
+                    ctx.error(target.backtrace.clone(), message);
+                    String::new()
+                }
+            }
+        } else {
+            path.to_owned()
+        }
     } else {
         if target.kind != TargetKind::InterfaceLibrary {
             let property = match (target.kind, artifact) {
@@ -1325,6 +1339,15 @@ pub(crate) fn imported_full_path(
     };
     ctx.memo.borrow_mut().insert(key, result.clone());
     result
+}
+
+pub(crate) fn target_uses_xcframework(target: &Target, path: &str) -> bool {
+    target.platform.apple
+        && matches!(
+            target.kind,
+            TargetKind::StaticLibrary | TargetKind::SharedLibrary | TargetKind::UnknownLibrary
+        )
+        && crate::apple::is_path_to_xcframework(path)
 }
 
 /// `cmLocalGenerator::FindGeneratorTargetToUse`: a target as seen from a

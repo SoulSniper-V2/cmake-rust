@@ -495,7 +495,49 @@ fn target_flags_prefix(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
     {
         append(&mut flags, raw);
     }
+    append_xcframework_flags(&mut flags, inputs);
     flags
+}
+
+/// `cmLocalGenerator::GetXcFrameworkFlags`.
+fn append_xcframework_flags(flags: &mut String, inputs: &Flags<'_, '_>) {
+    if !inputs.target.platform.apple {
+        return;
+    }
+    let normal = inputs.var(&format!("CMAKE_INCLUDE_FLAG_{}", inputs.lang));
+    let system = inputs.var(&format!("CMAKE_INCLUDE_SYSTEM_FLAG_{}", inputs.lang));
+    if normal.is_none() && system.is_none() {
+        return;
+    }
+    let language =
+        crate::generator::target::linker_language(inputs.ctx, inputs.target, inputs.config);
+    if language.is_empty() {
+        return;
+    }
+    let Some(info) = crate::generator::link::link_information(
+        inputs.ctx,
+        inputs.target,
+        inputs.config,
+        &language,
+    ) else {
+        return;
+    };
+    if info.xcframework_header_paths.is_empty() {
+        return;
+    }
+    let system_dirs = system_include_dirs(inputs);
+    let mut xcframework_flags = String::new();
+    for path in &info.xcframework_header_paths {
+        let flag = system
+            .as_deref()
+            .filter(|_| system_dirs.contains(path.trim_end_matches('/')))
+            .or(normal.as_deref())
+            .unwrap_or_default();
+        xcframework_flags.push_str(flag);
+        xcframework_flags.push_str(&shell_with_make_vars(path));
+        xcframework_flags.push(' ');
+    }
+    append(flags, &xcframework_flags);
 }
 
 /// `cmLocalGenerator::GetTargetCompileFlags`: the `compileFlags` blob

@@ -8,6 +8,7 @@ The validation host is the arm64 Namespace devbox `exhibit-mac`, running macOS
 |---|---|---:|---:|---:|---:|
 | `843b9f8174e8` | Failed | Blocked | Blocked | Blocked | Blocked |
 | `f6b84658dbde7` | Passed | 1263/1283 | 514/538 | 47/178 | Unscored |
+| Darwin libraries and XCFramework slices | Passed | 1269/1283 | 526/538 | Running | Running |
 
 The initial candidate had five compile errors across four files. Darwin
 does not expose Linux's `pipe2` or `__errno_location`, and its `mode_t`
@@ -23,6 +24,13 @@ The Xcode oracle was configured with the Xcode generator and built with
 `xcodebuild` in Release. On the first runnable candidate, Xcode tree
 comparison passed 0/3 projects (`basic/none`, `basic/c_libs`, and
 `platform/darwin_app`). The candidate could not configure any of them.
+
+The XCFramework smoke project links an arm64 slice directly and through an
+imported target. Both consumers include the headers from the selected slice
+and pass CTest on Ninja, Ninja Multi-Config, and Unix Makefiles (6/6 tests).
+The restored devbox uses a workspace-local Ninja 1.13.1 because its original
+Homebrew Ninja did not survive suspension. Scores from the resumed run
+before restoring Ninja do not measure successful Ninja configurations.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

@@ -216,7 +216,7 @@ pub fn implib_gnu_to_ms(
 
 /// `cmSystemTools::GuessLibraryInstallName`: the install_name recorded
 /// by a Mach-O binary's `LC_ID_DYLIB` load command.
-fn guess_install_name(path: &str) -> Option<String> {
+pub(super) fn guess_install_name(path: &str) -> Option<String> {
     use std::io::Read as _;
     let mut data = Vec::new();
     std::fs::File::open(path)

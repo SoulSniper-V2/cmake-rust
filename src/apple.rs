@@ -166,6 +166,110 @@ pub fn is_path_to_xcframework(path: &str) -> bool {
     path.starts_with('/') && path.ends_with(".xcframework")
 }
 
+/// Paths from the first XCFramework slice matching the destination platform.
+pub struct XcFrameworkLibrary {
+    pub path: String,
+    pub headers: Option<String>,
+}
+
+/// `cmParseXcFrameworkPlist` and `cmXcFrameworkPlist::SelectSuitableLibrary`.
+pub fn xcframework_library(
+    path: &str,
+    system: &str,
+    sysroot: &str,
+) -> Result<XcFrameworkLibrary, String> {
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Metadata {
+        #[serde(rename = "CFBundlePackageType")]
+        package_type: String,
+        #[serde(rename = "XCFrameworkFormatVersion")]
+        format_version: String,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "lowercase")]
+    enum Platform {
+        Macos,
+        Ios,
+        Tvos,
+        Watchos,
+        Xros,
+    }
+
+    #[derive(Deserialize, PartialEq, Eq)]
+    #[serde(rename_all = "lowercase")]
+    enum Variant {
+        Maccatalyst,
+        Simulator,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Library {
+        library_identifier: String,
+        library_path: String,
+        #[serde(default)]
+        headers_path: String,
+        #[serde(rename = "SupportedArchitectures")]
+        _supported_architectures: Vec<String>,
+        supported_platform: Platform,
+        supported_platform_variant: Option<Variant>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "PascalCase")]
+    struct Plist {
+        available_libraries: Vec<Library>,
+    }
+
+    let plist = format!("{path}/Info.plist");
+    let value = std::process::Command::new("/usr/bin/plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(crate::bytes::encode_os(&plist))
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| serde_json::from_slice::<serde_json::Value>(&output.stdout).ok())
+        .ok_or_else(|| format!("Unable to parse plist file:\n  {plist}"))?;
+    let invalid = |_| format!("Invalid xcframework .plist file:\n  {plist}");
+    let metadata = Metadata::deserialize(&value).map_err(invalid)?;
+    if metadata.package_type != "XFWK" || metadata.format_version != "1.0" {
+        return Err(format!(
+            "Expected:\n  {plist}\nto have CFBundlePackageType \"XFWK\" and XCFrameworkFormatVersion \"1.0\""
+        ));
+    }
+    let plist_data = Plist::deserialize(&value).map_err(invalid)?;
+    let variant = match Sdk::of(sysroot) {
+        Sdk::MacOs if system.eq_ignore_ascii_case("ios") => Some(Variant::Maccatalyst),
+        Sdk::AppleTvSimulator | Sdk::IPhoneSimulator | Sdk::WatchSimulator | Sdk::XrSimulator => {
+            Some(Variant::Simulator)
+        }
+        _ => None,
+    };
+    for library in plist_data.available_libraries {
+        let library_system = match library.supported_platform {
+            Platform::Macos => "Darwin",
+            Platform::Ios => "iOS",
+            Platform::Tvos => "tvOS",
+            Platform::Watchos => "watchOS",
+            Platform::Xros => "visionOS",
+        };
+        if system == library_system && variant == library.supported_platform_variant {
+            let directory = format!("{path}/{}", library.library_identifier);
+            return Ok(XcFrameworkLibrary {
+                path: format!("{directory}/{}", library.library_path),
+                headers: (!library.headers_path.is_empty())
+                    .then(|| format!("{directory}/{}", library.headers_path)),
+            });
+        }
+    }
+    Err(format!(
+        "Unable to find suitable library in:\n  {plist}\nfor system name \"{system}\""
+    ))
+}
+
 /// `cmGlobalGenerator::SplitFrameworkPath`.
 pub fn split_framework_path(path: &str, format: FrameworkFormat) -> Option<Framework> {
     thread_local! {
