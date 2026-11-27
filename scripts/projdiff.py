@@ -23,7 +23,7 @@ CMakeFiles/Export/ (install-tree export files), and extra generator project
 files (*.cbp, *.workspace, *.project, .project, .cproject, .kateproject*,
 *.sublime-project, .settings/*).
 
-Usage: scripts/projdiff.py [--candidate PATH] [--generator NAME] [-j N] [-v] [--keep DIR] [cases...]
+Usage: scripts/projdiff.py [--candidate PATH] [--oracle PATH] [--generator NAME] [-j N] [-v] [cases...]
 """
 import argparse
 import json
@@ -37,20 +37,18 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-ORACLE = Path("/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
-ORACLE_CTEST = ORACLE.parent / "ctest"
-DATA_ROOT = os.path.realpath("/tmp/cmake-rust-validation.hSLgEZHR/kitware")
+sys.dont_write_bytecode = True
+from difftest import DATA_ROOT, HOST_PATH, ORACLE, ROOT
 VOLATILE_CACHE = re.compile(
     r"^(CMAKE_COMMAND|CMAKE_CTEST_COMMAND|CMAKE_CPACK_COMMAND|CMAKE_ROOT|CMAKE_CACHEFILE_DIR"
     r"|CMAKE_PLATFORM_INFO_INITIALIZED)[:=]")
 
 
-def normalize(text, work, binary):
+def normalize(text, work, binary, oracle):
     text = text.replace(str(work), "<WORK>")
     text = text.replace(str(binary.parent.parent), "<PREFIX>")
     text = text.replace(DATA_ROOT, "<ROOT>")
-    text = text.replace(str(ORACLE.parent.parent), "<PREFIX>")
+    text = text.replace(str(oracle.parent.parent), "<PREFIX>")
     # CMP0116 internal depfile names hash the absolute depfile path, which
     # differs between the two work directories.
     text = re.sub(r"CMakeFiles/d/[0-9a-f]{64}\.d", "CMakeFiles/d/<SHA256>.d", text)
@@ -102,7 +100,7 @@ def gather(build_dir):
     return files
 
 
-def run_side(binary, case, work):
+def run_side(binary, case, work, oracle):
     src = work / "src"
     shutil.copytree(case, src, symlinks=True)
     build = work / "build"
@@ -111,7 +109,7 @@ def run_side(binary, case, work):
     if args_file.exists():
         args = [line for line in args_file.read_text().splitlines() if line.strip()]
     env = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": HOST_PATH,
         "HOME": str(work),
         "LANG": "C",
         "LC_ALL": "C",
@@ -173,30 +171,32 @@ def run_side(binary, case, work):
                     result[f"file:{path.relative_to(build)}"] = path.read_text()
     if (case / "ctest.txt").exists() and proc.returncode == 0:
         ctest_args = [line for line in (case / "ctest.txt").read_text().splitlines() if line.strip()]
-        t = subprocess.run([str(ORACLE_CTEST), "--test-dir", str(build), *ctest_args], cwd=work, env=env,
+        t = subprocess.run([str(oracle.parent / "ctest"), "--test-dir", str(build), *ctest_args], cwd=work, env=env,
                            capture_output=True, timeout=1800)
         summary = [line for line in t.stdout.decode(errors="replace").splitlines()
                    if "tests passed" in line or "Passed" in line or "Failed" in line]
         result["ctest"] = re.sub(r"\s+[\d.]+ sec", "", "\n".join(summary))
-    return {key: normalize(value, work, binary) for key, value in result.items()}
+    return {key: normalize(value, work, binary, oracle) for key, value in result.items()}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--candidate", type=Path, default=ROOT / "target/release/cmake")
+    parser.add_argument("--oracle", type=Path, default=ORACLE)
     parser.add_argument("--generator", default=None,
                         help="generator for cases without generator.txt (default: Ninja)")
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("-v", action="store_true")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
+    oracle = args.oracle.absolute()
     # Stage the candidate as <prefix>/bin/cmake (with the oracle's ctest and
     # cpack beside it) so tool paths normalize identically on both sides.
     stage = Path(tempfile.mkdtemp(prefix="projdiff.stage.")) / "bin"
     stage.mkdir(parents=True)
     shutil.copy2(args.candidate.resolve(), stage / "cmake")
     for tool in ("ctest", "cpack"):
-        (stage / tool).symlink_to(ORACLE.parent / tool)
+        (stage / tool).symlink_to(oracle.parent / tool)
     share = stage.parent / "share" / "cmake-4.1"
     share.mkdir(parents=True)
     for sub in ("Modules", "Templates"):
@@ -221,8 +221,8 @@ def main():
     def one(case):
         with tempfile.TemporaryDirectory(prefix="projdiff.o.") as a, tempfile.TemporaryDirectory(prefix="projdiff.c.") as b:
             wa, wb = Path(a).resolve(), Path(b).resolve()
-            expected = run_side(ORACLE, case, wa)
-            actual = run_side(args.candidate.resolve(), case, wb)
+            expected = run_side(oracle, case, wa, oracle)
+            actual = run_side(args.candidate.resolve(), case, wb, oracle)
             # Normalize work dirs to the same placeholder already.
             return case, expected, actual
 

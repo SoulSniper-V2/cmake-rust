@@ -22,10 +22,10 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 BASELINE_PATH = ROOT / "compatibility/baseline.json"
 BASELINE = json.loads(BASELINE_PATH.read_text())
-DEFAULT_BASE = Path("/tmp/cmake-rust-validation.hSLgEZHR")
+DEFAULT_BASE = Path(os.environ.get("CMAKE_RUST_VALIDATION", "/tmp/cmake-rust-validation.hSLgEZHR"))
 SCHEMA_VERSION = 1
 LOG_ENV = {"LANG": "C", "LC_ALL": "C", "TZ": "UTC", "CMAKE_BUILD_PARALLEL_LEVEL": "2"}
-HOST_PATH = "/usr/bin:/bin:/usr/local/bin"
+HOST_PATH = os.environ.get("CMAKE_RUST_TEST_PATH", "/usr/bin:/bin:/usr/local/bin")
 PASS = re.compile(r"^-- (.+) - PASSED$", re.MULTILINE)
 STATUS_FAIL = re.compile(r"^-- (.+) - FAILED:?$", re.MULTILINE)
 ERROR_FAIL = re.compile(
@@ -510,10 +510,25 @@ def tool(explicit, sibling, name):
 
 
 def prepare(args):
-    if (platform.system(), platform.machine()) != ("Linux", "x86_64"):
-        raise SystemExit("This lane requires Linux x86_64")
+    host_system = platform.system()
+    if host_system == "Darwin":
+        if not args.no_audit:
+            raise SystemExit("The macOS development lane requires --no-audit (the audit uses Linux strace)")
+    elif (host_system, platform.machine()) != ("Linux", "x86_64"):
+        raise SystemExit("This harness supports Linux x86_64 and macOS")
     source, build = args.kitware.resolve(), args.oracle_build.resolve()
-    oracle = (build / "bin/cmake").resolve(strict=True)
+    cache_text = (build / "CMakeCache.txt").read_text()
+    global PRIMARY
+    configured = [line.split("=", 1)[1] for line in cache_text.splitlines()
+                  if line.startswith("CMAKE_GENERATOR:INTERNAL=")]
+    supported = ("Ninja", "Unix Makefiles", "Xcode") if host_system == "Darwin" else ("Ninja", "Unix Makefiles")
+    if not configured or configured[0] not in supported:
+        raise SystemExit(f"Oracle build cache must specify one of: {', '.join(supported)}")
+    PRIMARY = configured[0]
+    reference_bin = build / "bin"
+    if PRIMARY == "Xcode":
+        reference_bin /= args.build_config
+    oracle = (reference_bin / "cmake").resolve(strict=True)
     candidate = args.candidate.absolute()
     if candidate.name != "cmake" or candidate.parent.name != "bin" or candidate.is_symlink():
         raise SystemExit("Candidate must be the staged executable at <prefix>/bin/cmake")
@@ -526,13 +541,6 @@ def prepare(args):
     oracle_digest, candidate_digest = sha256(oracle), sha256(candidate)
     if candidate.samefile(oracle) or (oracle_digest == candidate_digest) != args.self_test:
         raise SystemExit("Use a separately staged identical oracle binary only with --self-test")
-    cache_text = (build / "CMakeCache.txt").read_text()
-    global PRIMARY
-    configured = [line.split("=", 1)[1] for line in cache_text.splitlines()
-                  if line.startswith("CMAKE_GENERATOR:INTERNAL=")]
-    if not configured or configured[0] not in ("Ninja", "Unix Makefiles"):
-        raise SystemExit("Oracle build cache must have CMAKE_GENERATOR:INTERNAL=Ninja or Unix Makefiles")
-    PRIMARY = configured[0]
     if "BUILD_TESTING:BOOL=ON" not in cache_text.splitlines():
         raise SystemExit("Oracle build cache is missing BUILD_TESTING:BOOL=ON")
     homes = [line.split("=", 1)[1] for line in cache_text.splitlines()
@@ -543,10 +551,12 @@ def prepare(args):
     oracle_version = version(oracle)
     if oracle_version != f"cmake version {BASELINE['oracle']['version']}":
         raise SystemExit(f"Unexpected oracle version: {oracle_version}")
-    ctest = tool(args.ctest, build / "bin/ctest", "ctest")
-    cpack = tool(args.cpack, build / "bin/cpack", "cpack")
+    ctest = tool(args.ctest, reference_bin / "ctest", "ctest")
+    cpack = tool(args.cpack, reference_bin / "cpack", "cpack")
     strace = None if args.no_audit else tool(None, Path("/usr/bin/strace"), "strace")
     ctest_argv = [str(ctest), "--test-dir", str(build), "--show-only=json-v1"]
+    if PRIMARY == "Xcode":
+        ctest_argv.extend(("-C", args.build_config))
     inventory_env = {**LOG_ENV, "PATH": HOST_PATH}
     inventory = json.loads(checked(ctest_argv, env=inventory_env, timeout=30))
     entries = [test for test in inventory["tests"] if test["name"].startswith("RunCMake.")]
@@ -567,8 +577,10 @@ def prepare(args):
     host = {"platform": platform.platform(), "machine": platform.machine(), "node": platform.node(),
             "python": platform.python_version(), "uid": os.getuid()}
     tools = {}
-    for path in filter(None, (ctest, cpack, strace, Path("/usr/bin/ninja"), Path("/usr/bin/cc"),
-                              Path("/usr/bin/c++"), Path("/usr/bin/make"))):
+    host_tools = (shutil.which(name, path=HOST_PATH) for name in ("ninja", "cc", "c++", "make"))
+    for path in (ctest, cpack, strace, *(Path(path) for path in host_tools if path)):
+        if path is None:
+            continue
         tools[path.name] = {"path": str(path), "sha256": sha256(path), "version": version(path)}
     # A configured tree may register helper binaries that have yet to be built.
     # Incorporate their availability and bytes in the cache context.
@@ -664,6 +676,7 @@ def main():
     parser.add_argument("--compare", nargs=2, metavar=("OLD_JSON", "NEW_JSON"), type=Path)
     parser.add_argument("--kitware", type=Path, default=DEFAULT_BASE / "kitware")
     parser.add_argument("--oracle-build", type=Path, default=DEFAULT_BASE / "kitware-reference")
+    parser.add_argument("--build-config", default="Release", help="configuration of an Xcode oracle build")
     parser.add_argument("--ctest", type=Path, help="independent Kitware CTest executable")
     parser.add_argument("--cpack", type=Path, help="independent Kitware CPack executable")
     parser.add_argument("--candidate", type=Path, help="staged executable at <prefix>/bin/cmake")

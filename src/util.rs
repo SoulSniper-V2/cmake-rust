@@ -3,6 +3,11 @@
 
 use std::ffi::CString;
 
+#[cfg(not(target_os = "macos"))]
+use libc::__errno_location as errno_location;
+#[cfg(target_os = "macos")]
+use libc::__error as errno_location;
+
 /// `cmValue::IsOn`.
 pub fn is_on(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
@@ -66,11 +71,11 @@ pub fn strtol(value: &str, base: i32) -> (i64, bool) {
     let mut end: *mut libc::c_char = std::ptr::null_mut();
     // SAFETY: valid string.
     let parsed = unsafe {
-        *libc::__errno_location() = 0;
+        *errno_location() = 0;
         libc::strtol(c.as_ptr(), &mut end, base)
     };
     // `cmStrToLong` treats ERANGE as failure.
-    let erange = unsafe { *libc::__errno_location() } == libc::ERANGE;
+    let erange = unsafe { *errno_location() } == libc::ERANGE;
     // SAFETY: end points into c.
     let rest = unsafe { *end };
     (

@@ -4,7 +4,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use crate::cmelf::{Elf, TAG_MIPS_RLD_MAP_REL, TAG_RPATH, TAG_RUNPATH};
@@ -86,14 +86,8 @@ impl FileModeGuard {
         if meta.mode() & 0o7777 == self.mode {
             return true;
         }
-        let Ok(path) = std::ffi::CString::new(self.path.clone()) else {
-            return true;
-        };
-        if unsafe { libc::chmod(path.as_ptr(), self.mode) } != 0 {
-            *emsg = format!(
-                "Cannot restore the file mode: {}",
-                strerror(&io::Error::last_os_error())
-            );
+        if let Err(error) = fs::set_permissions(&self.path, fs::Permissions::from_mode(self.mode)) {
+            *emsg = format!("Cannot restore the file mode: {}", strerror(&error));
             return false;
         }
         true

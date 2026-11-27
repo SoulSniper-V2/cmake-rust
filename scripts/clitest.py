@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from difftest import DATA_ROOT, ORACLE, ROOT
+from difftest import DATA_ROOT, HOST_PATH, ORACLE, ROOT
 
 
 def run(binary, case, *, oracle):
@@ -60,7 +60,7 @@ def run(binary, case, *, oracle):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to(expand(target))
         env = {
-            "PATH": "/usr/bin:/bin",
+            "PATH": HOST_PATH,
             "HOME": str(work),
             "LANG": "C",
             "LC_ALL": "C",

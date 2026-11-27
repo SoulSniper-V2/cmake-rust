@@ -1485,44 +1485,21 @@ pub fn try_compile_project(
 /// Runs a command with stdout and stderr merged in order
 /// (`cmSystemTools::RunSingleCommand` with both outputs to one buffer).
 pub fn run_merged(command: &[String], cwd: &str) -> std::io::Result<(i32, String)> {
-    use std::os::unix::io::FromRawFd;
-    let (reader, writer) = os_pipe()?;
-    // SAFETY: duplicating a valid fd.
-    let writer_dup = unsafe { libc::dup(writer) };
-    if writer_dup < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: fds come from pipe()/dup() above and are owned here.
-    let (stdout, stderr) = unsafe {
-        (
-            std::process::Stdio::from_raw_fd(writer),
-            std::process::Stdio::from_raw_fd(writer_dup),
-        )
-    };
+    use std::io::Read;
+    let (mut reader, writer) = std::io::pipe()?;
+    let stderr = writer.try_clone()?;
     let mut child = std::process::Command::new(crate::bytes::encode_os(&command[0]))
         .args(command[1..].iter().map(|arg| crate::bytes::encode_os(arg)))
         .current_dir(crate::bytes::path(cwd))
         .stdin(std::process::Stdio::null())
-        .stdout(stdout)
+        .stdout(writer)
         .stderr(stderr)
         .spawn()?;
-    // SAFETY: reader fd from pipe().
-    let mut file = unsafe { std::fs::File::from_raw_fd(reader) };
     let mut buffer = Vec::new();
-    use std::io::Read;
-    file.read_to_end(&mut buffer)?;
+    reader.read_to_end(&mut buffer)?;
     let status = child.wait()?;
     let code = status.code().unwrap_or(1);
     Ok((code, crate::bytes::decode(&buffer)))
-}
-
-fn os_pipe() -> std::io::Result<(i32, i32)> {
-    let mut fds = [0i32; 2];
-    // SAFETY: valid out-pointer for two fds.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok((fds[0], fds[1]))
 }
 
 /// `cmGlobalGenerator::ReserveGlobalTargetCodegen`: CMP0171 as set at the
