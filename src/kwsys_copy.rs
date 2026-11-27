@@ -20,13 +20,13 @@ pub fn is_dir(path: &str) -> bool {
 /// existing non-directory is EEXIST; parents are created as needed.
 pub fn make_directory(path: &str) -> io::Result<()> {
     if path.is_empty() {
-        return Err(io::Error::from_raw_os_error(libc::EINVAL));
+        return Err(crate::platform::errno_error(libc::EINVAL));
     }
     if fs::symlink_metadata(path).is_ok() || fs::metadata(path).is_ok() {
         if is_dir(path) {
             return Ok(());
         }
-        return Err(io::Error::from_raw_os_error(libc::EEXIST));
+        return Err(crate::platform::errno_error(libc::EEXIST));
     }
     let dir = path.replace('\\', "/");
     for (pos, _) in dir.match_indices('/') {

@@ -557,3 +557,401 @@ pub fn home_of_user(user: &str) -> Option<String> {
         )
     }
 }
+
+/// What upstream prints for `strerror(errno)` after a failed call.
+///
+/// On Unix this is the C library text Rust already reports. On Windows the
+/// MSVC C runtime maps the Win32 error to `errno` (`_dosmaperr`) and prints
+/// the UCRT `strerror` text, which differs from the Win32 message.
+pub fn errno_text(error: &io::Error) -> String {
+    #[cfg(windows)]
+    if let Some(code) = error.raw_os_error() {
+        return crt_strerror(dosmaperr(code as u32)).to_owned();
+    }
+    let text = error.to_string();
+    match error.raw_os_error() {
+        Some(code) => text
+            .strip_suffix(&format!(" (os error {code})"))
+            .unwrap_or(&text)
+            .to_owned(),
+        None => text,
+    }
+}
+
+/// An error carrying the given C `errno` value. On Windows the error holds a
+/// Win32 code that the C runtime maps back to that `errno`.
+pub fn errno_error(errno: i32) -> io::Error {
+    #[cfg(windows)]
+    {
+        let code: i32 = match errno {
+            libc::ENOENT => 2,      // ERROR_FILE_NOT_FOUND
+            libc::EACCES => 5,      // ERROR_ACCESS_DENIED
+            libc::EEXIST => 183,    // ERROR_ALREADY_EXISTS
+            libc::ENOTEMPTY => 145, // ERROR_DIR_NOT_EMPTY
+            libc::EXDEV => 17,      // ERROR_NOT_SAME_DEVICE
+            libc::ENOSPC => 112,    // ERROR_DISK_FULL
+            _ => 87,                // ERROR_INVALID_PARAMETER -> EINVAL
+        };
+        io::Error::from_raw_os_error(code)
+    }
+    #[cfg(not(windows))]
+    io::Error::from_raw_os_error(errno)
+}
+
+/// `cmsys::Status::GetString()`: for a Windows status, `FormatMessageW`
+/// text exactly as returned (including its trailing CRLF); otherwise
+/// [`errno_text`].
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn status_text(error: &io::Error) -> String {
+    #[cfg(windows)]
+    if let Some(code) = error.raw_os_error() {
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            FORMAT_MESSAGE_FROM_SYSTEM, FORMAT_MESSAGE_IGNORE_INSERTS, FormatMessageW,
+        };
+        let mut buffer = [0u16; 1024];
+        // SAFETY: the buffer is valid for its length; no inserts are used.
+        let length = unsafe {
+            FormatMessageW(
+                FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                std::ptr::null(),
+                code as u32,
+                0,
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                std::ptr::null(),
+            )
+        };
+        if length > 0 {
+            return String::from_utf16_lossy(&buffer[..length as usize]);
+        }
+    }
+    errno_text(error)
+}
+
+/// The UCRT `_dosmaperr` table: Win32 error code to `errno`.
+#[cfg(windows)]
+fn dosmaperr(code: u32) -> i32 {
+    const EINVAL: i32 = 22;
+    const ENOENT: i32 = 2;
+    const EACCES: i32 = 13;
+    const ENOMEM: i32 = 12;
+    const EBADF: i32 = 9;
+    const EAGAIN: i32 = 11;
+    const ECHILD: i32 = 10;
+    const ENOEXEC: i32 = 8;
+    const EEXIST: i32 = 17;
+    match code {
+        1 => EINVAL,
+        2 | 3 => ENOENT,
+        4 => 24, // EMFILE
+        5 => EACCES,
+        6 => EBADF,
+        7..=9 => ENOMEM,
+        10 => 7, // E2BIG
+        11 => ENOEXEC,
+        12 | 13 => EINVAL,
+        15 => ENOENT,
+        16 => EACCES,
+        17 => 18, // EXDEV
+        18 => ENOENT,
+        19..=36 => EACCES,
+        53 => ENOENT,
+        65 => EACCES,
+        67 => ENOENT,
+        80 => EEXIST,
+        82 | 83 => EACCES,
+        87 => EINVAL,
+        89 => EAGAIN,
+        108 => EACCES,
+        109 => 32, // EPIPE
+        112 => 28, // ENOSPC
+        114 => EBADF,
+        128 | 129 => ECHILD,
+        130 => EBADF,
+        131 => EINVAL,
+        132 => EACCES,
+        145 => 41, // ENOTEMPTY
+        158 => EACCES,
+        161 => ENOENT,
+        164 => EAGAIN,
+        167 => EACCES,
+        183 => EEXIST,
+        188..=202 => ENOEXEC,
+        206 => ENOENT,
+        215 => EAGAIN,
+        1816 => ENOMEM,
+        _ => EINVAL,
+    }
+}
+
+/// The UCRT `strerror` messages.
+#[cfg(windows)]
+fn crt_strerror(errno: i32) -> &'static str {
+    const MESSAGES: [&str; 43] = [
+        "No error",
+        "Operation not permitted",
+        "No such file or directory",
+        "No such process",
+        "Interrupted function call",
+        "Input/output error",
+        "No such device or address",
+        "Arg list too long",
+        "Exec format error",
+        "Bad file descriptor",
+        "No child processes",
+        "Resource temporarily unavailable",
+        "Not enough space",
+        "Permission denied",
+        "Bad address",
+        "Unknown error",
+        "Resource device",
+        "File exists",
+        "Improper link",
+        "No such device",
+        "Not a directory",
+        "Is a directory",
+        "Invalid argument",
+        "Too many open files in system",
+        "Too many open files",
+        "Inappropriate I/O control operation",
+        "Unknown error",
+        "File too large",
+        "No space left on device",
+        "Invalid seek",
+        "Read-only file system",
+        "Too many links",
+        "Broken pipe",
+        "Domain error",
+        "Result too large",
+        "Unknown error",
+        "Resource deadlock avoided",
+        "Unknown error",
+        "Filename too long",
+        "No locks available",
+        "Function not implemented",
+        "Directory not empty",
+        "Illegal byte sequence",
+    ];
+    usize::try_from(errno)
+        .ok()
+        .and_then(|index| MESSAGES.get(index))
+        .copied()
+        .unwrap_or("Unknown error")
+}
+
+/// Why [`rename_file`] did not rename.
+pub enum RenameFailure {
+    /// `Replace::No` and the destination exists.
+    NoReplace,
+    /// Any other failure, with `cmsys::Status::GetString()` text.
+    Failure(String),
+}
+
+/// `cmSystemTools::RenameFile(oldname, newname, replace, &err)`.
+pub fn rename_file(old: &str, new: &str, replace: bool) -> Result<(), RenameFailure> {
+    #[cfg(windows)]
+    {
+        windows_rename_file(old, new, replace)
+    }
+    #[cfg(not(windows))]
+    {
+        // On UNIX the OS creates `newname` atomically; with Replace::No
+        // upstream only links (it leaves `oldname` in place).
+        let result = if replace {
+            std::fs::rename(old, new)
+        } else {
+            std::fs::hard_link(old, new)
+        };
+        result.map_err(|error| {
+            if !replace && error.raw_os_error() == Some(libc::EEXIST) {
+                RenameFailure::NoReplace
+            } else {
+                RenameFailure::Failure(errno_text(&error))
+            }
+        })
+    }
+}
+
+/// `cmSystemTools::WindowsFileRetry` and its registry configuration
+/// (`InitWindowsFileRetry`): HKCU then HKLM `Software\Kitware\CMake\Config`.
+#[cfg(windows)]
+#[derive(Clone, Copy)]
+struct WindowsFileRetry {
+    count: u32,
+    delay: u32,
+}
+
+#[cfg(windows)]
+fn init_windows_file_retry(values: [&str; 2], defaults: [u32; 2]) -> (bool, WindowsFileRetry) {
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, REG_DWORD, RegCloseKey,
+        RegOpenKeyExW, RegQueryValueExW,
+    };
+    let mut data = [0u32; 2];
+    let subkey = wide_os("Software\\Kitware\\CMake\\Config", true);
+    for root in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut key: HKEY = std::ptr::null_mut();
+        // SAFETY: valid NUL-terminated names and out pointers.
+        if unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_QUERY_VALUE, &mut key) } != 0 {
+            continue;
+        }
+        for (slot, name) in data.iter_mut().zip(values) {
+            if *slot != 0 {
+                continue;
+            }
+            let name = wide_os(name, true);
+            let mut value: u32 = 0;
+            let mut kind: u32 = 0;
+            let mut size: u32 = 4;
+            // SAFETY: the value buffer is 4 bytes, as `size` says.
+            let status = unsafe {
+                RegQueryValueExW(
+                    key,
+                    name.as_ptr(),
+                    std::ptr::null(),
+                    &mut kind,
+                    (&mut value as *mut u32).cast(),
+                    &mut size,
+                )
+            };
+            if status == 0 && kind == REG_DWORD && size == 4 {
+                *slot = value;
+            }
+        }
+        // SAFETY: `key` was opened above.
+        unsafe { RegCloseKey(key) };
+    }
+    (
+        data[0] != 0 || data[1] != 0,
+        WindowsFileRetry {
+            count: if data[0] != 0 { data[0] } else { defaults[0] },
+            delay: if data[1] != 0 { data[1] } else { defaults[1] },
+        },
+    )
+}
+
+#[cfg(windows)]
+fn windows_file_retry() -> WindowsFileRetry {
+    static RETRY: std::sync::OnceLock<WindowsFileRetry> = std::sync::OnceLock::new();
+    *RETRY.get_or_init(|| {
+        init_windows_file_retry(["FilesystemRetryCount", "FilesystemRetryDelay"], [5, 500]).1
+    })
+}
+
+#[cfg(windows)]
+fn windows_directory_retry() -> WindowsFileRetry {
+    static RETRY: std::sync::OnceLock<WindowsFileRetry> = std::sync::OnceLock::new();
+    *RETRY.get_or_init(|| {
+        let (explicit, directory) = init_windows_file_retry(
+            [
+                "FilesystemDirectoryRetryCount",
+                "FilesystemDirectoryRetryDelay",
+            ],
+            [120, 500],
+        );
+        if explicit {
+            return directory;
+        }
+        let (file_explicit, file) =
+            init_windows_file_retry(["FilesystemRetryCount", "FilesystemRetryDelay"], [5, 500]);
+        if file_explicit { file } else { directory }
+    })
+}
+
+#[cfg(windows)]
+fn windows_rename_file(old: &str, new: &str, replace: bool) -> Result<(), RenameFailure> {
+    use windows_sys::Win32::Foundation::{
+        ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SHARING_VIOLATION, GetLastError, NO_ERROR,
+        SetLastError,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_READONLY,
+        GetFileAttributesW, INVALID_FILE_ATTRIBUTES, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+        SetFileAttributesW,
+    };
+    let old_wide = wide_extended_path(old);
+    let new_wide = wide_extended_path(new);
+    // SAFETY (all calls below): NUL-terminated wide paths.
+    let mut retry = {
+        let attrs = unsafe { GetFileAttributesW(old_wide.as_ptr()) };
+        if attrs != INVALID_FILE_ATTRIBUTES && attrs & FILE_ATTRIBUTE_DIRECTORY != 0 {
+            windows_directory_retry()
+        } else {
+            windows_file_retry()
+        }
+    };
+    // SaveRestoreFileAttributes: block Microsoft Search indexing of the
+    // source while it moves, and restore the attributes afterwards.
+    let original = unsafe { GetFileAttributesW(old_wide.as_ptr()) };
+    let saved = original != INVALID_FILE_ATTRIBUTES
+        && original & FILE_ATTRIBUTE_NOT_CONTENT_INDEXED == 0
+        && unsafe {
+            SetFileAttributesW(
+                old_wide.as_ptr(),
+                original | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED,
+            )
+        } != 0;
+    let move_file = || {
+        unsafe { SetLastError(0) };
+        let flags = if replace {
+            MOVEFILE_REPLACE_EXISTING
+        } else {
+            0
+        };
+        unsafe { MoveFileExW(old_wide.as_ptr(), new_wide.as_ptr(), flags) != 0 }
+    };
+    let mut move_last_error = 0u32;
+    let mut early: Option<Result<(), RenameFailure>> = None;
+    loop {
+        if move_file() {
+            break;
+        }
+        retry.count -= 1;
+        if retry.count == 0 {
+            break;
+        }
+        move_last_error = unsafe { GetLastError() };
+        if move_last_error == NO_ERROR {
+            break;
+        }
+        if move_last_error != ERROR_ACCESS_DENIED && move_last_error != ERROR_SHARING_VIOLATION {
+            early = Some(if !replace && move_last_error == ERROR_ALREADY_EXISTS {
+                Err(RenameFailure::NoReplace)
+            } else {
+                Err(RenameFailure::Failure(status_text(
+                    &io::Error::from_raw_os_error(move_last_error as i32),
+                )))
+            });
+            break;
+        }
+        let attrs = unsafe { GetFileAttributesW(new_wide.as_ptr()) };
+        if attrs != INVALID_FILE_ATTRIBUTES
+            && attrs & FILE_ATTRIBUTE_READONLY != 0
+            && attrs & FILE_ATTRIBUTE_DIRECTORY == 0
+        {
+            unsafe { SetFileAttributesW(new_wide.as_ptr(), attrs & !FILE_ATTRIBUTE_READONLY) };
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(retry.delay)));
+        }
+    }
+    let succeeded = early.is_none() && retry.count > 0;
+    if saved {
+        let path = if succeeded { &new_wide } else { &old_wide };
+        unsafe { SetFileAttributesW(path.as_ptr(), original) };
+    }
+    if let Some(result) = early {
+        return result;
+    }
+    if succeeded {
+        unsafe { SetLastError(0) };
+        return Ok(());
+    }
+    unsafe { SetLastError(move_last_error) };
+    let last = unsafe { GetLastError() };
+    if !replace && last == ERROR_ALREADY_EXISTS {
+        return Err(RenameFailure::NoReplace);
+    }
+    Err(RenameFailure::Failure(status_text(
+        &io::Error::from_raw_os_error(last as i32),
+    )))
+}

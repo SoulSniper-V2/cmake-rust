@@ -831,7 +831,7 @@ fn mkdir_mode(path: &str, mode: Option<u32>) -> io::Result<()> {
         return if meta.is_dir() {
             Ok(())
         } else {
-            Err(io::Error::from_raw_os_error(libc::EEXIST))
+            Err(crate::platform::errno_error(libc::EEXIST))
         };
     }
     // KWSys creates each literal prefix, including directories before `..`.

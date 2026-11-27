@@ -47,8 +47,7 @@ pub(crate) fn process_error(err: &io::Error) -> String {
 }
 
 pub(crate) fn os_error(err: &io::Error) -> String {
-    let text = err.to_string();
-    text.split(" (os error ").next().unwrap_or(&text).to_owned()
+    crate::platform::errno_text(err)
 }
 
 fn usage(program: &str) {

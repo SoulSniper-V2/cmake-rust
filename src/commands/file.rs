@@ -457,22 +457,15 @@ fn rename_or_copy(interp: &mut Interp, args: &[String]) -> CmdResult {
     let result = options.result;
     let error = if renaming {
         let no_replace = options.flags.contains(&"NO_REPLACE");
-        let operation = if no_replace {
-            fs::hard_link(&source, &dest)
-        } else {
-            fs::rename(&source, &dest)
-        };
-        operation.err().map(|error| {
-            if no_replace && error.kind() == io::ErrorKind::AlreadyExists {
-                if result.is_empty() {
-                    "path not replaced".into()
-                } else {
-                    "NO_REPLACE".into()
-                }
+        match crate::platform::rename_file(&source, &dest, !no_replace) {
+            Ok(()) => None,
+            Err(crate::platform::RenameFailure::NoReplace) => Some(if result.is_empty() {
+                "path not replaced".into()
             } else {
-                system_error(&error)
-            }
-        })
+                "NO_REPLACE".into()
+            }),
+            Err(crate::platform::RenameFailure::Failure(text)) => Some(text),
+        }
     } else {
         for (path, message) in [
             (&source, "cannot copy a directory"),
@@ -961,6 +954,8 @@ fn configure(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     interp.ext.configure_outputs.insert(output.clone());
     interp.mf_mut().output_files.push(output.clone());
+    // cmGeneratedFileStream opens in text mode unless NEWLINE_STYLE is given.
+    let text_mode = newline.is_none();
     let data = configure_text(
         interp,
         content.as_bytes(),
@@ -969,6 +964,11 @@ fn configure(interp: &mut Interp, args: &[String]) -> CmdResult {
         at_only,
         escape_quotes,
     );
+    let data = if text_mode {
+        super::legacy_fs::text_stream_bytes(&data)
+    } else {
+        data
+    };
     if let Err(error) = crate::fsutil::write_if_different_bytes(Path::new(&output), &data) {
         // !fout: Error() and ReportLastSystemError(""), then a failure with
         // no status error ("unknown error.").

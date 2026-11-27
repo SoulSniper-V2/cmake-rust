@@ -56,14 +56,7 @@ pub(super) fn can_write(interp: &Interp, path: &str) -> bool {
 }
 
 pub(super) fn system_error(error: &io::Error) -> String {
-    let text = error.to_string();
-    match error.raw_os_error() {
-        Some(code) => text
-            .strip_suffix(&format!(" (os error {code})"))
-            .unwrap_or(&text)
-            .to_owned(),
-        None => text,
-    }
+    crate::platform::errno_text(error)
 }
 
 pub(super) fn mode(permission: &str) -> Option<u32> {
@@ -88,7 +81,7 @@ pub(super) fn mkdir(path: &str) -> io::Result<()> {
         return Ok(());
     }
     if fs::metadata(path).is_ok_and(|m| !m.is_dir()) {
-        return Err(io::Error::from_raw_os_error(libc::EEXIST));
+        return Err(crate::platform::errno_error(libc::EEXIST));
     }
     fs::create_dir_all(path)
 }

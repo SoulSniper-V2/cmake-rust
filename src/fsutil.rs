@@ -28,14 +28,7 @@ pub fn write_generated_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
 
 /// `strerror` text of an I/O error (no " (os error N)" suffix).
 pub fn strerror(error: &std::io::Error) -> String {
-    let text = error.to_string();
-    match error.raw_os_error() {
-        Some(code) => text
-            .strip_suffix(&format!(" (os error {code})"))
-            .unwrap_or(&text)
-            .to_owned(),
-        None => text,
-    }
+    crate::platform::errno_text(error)
 }
 
 /// `cmSystemTools::RandomNumber() & 0xFFFFF` for temporary names.
