@@ -23,6 +23,7 @@ pub fn main() -> i32 {
         eprintln!("Current working directory cannot be established.");
         return 1;
     };
+    #[cfg(not(windows))]
     let cwd = std::env::var_os("PWD")
         .map(|value| crate::bytes::decode_os(&value))
         .filter(|pwd| {
@@ -30,6 +31,25 @@ pub fn main() -> i32 {
                 && std::fs::canonicalize(pwd).ok().as_ref() == Some(&current_dir)
         })
         .unwrap_or_else(|| current_dir.to_string_lossy().into_owned());
+    // InitLogicalWorkingDirectory: kwsys GetCurrentWorkingDirectory
+    // (upper-case drive letter, forward slashes), replaced by $PWD when
+    // that full path's real path is the same directory.
+    #[cfg(windows)]
+    let cwd = {
+        let mut cwd = crate::cache::convert_to_unix_slashes(&crate::bytes::decode_os(
+            current_dir.as_os_str(),
+        ));
+        if cwd.len() > 1 && cwd.as_bytes()[1] == b':' {
+            cwd.replace_range(..1, &cwd[..1].to_ascii_uppercase());
+        }
+        if let Some(pwd) = std::env::var_os("PWD").map(|value| crate::bytes::decode_os(&value))
+            && crate::util::is_full_path(&pwd)
+            && crate::platform::get_real_path(&pwd, crate::cache::convert_to_unix_slashes) == cwd
+        {
+            cwd = crate::pathresolver::to_normalized_path_on_disk(&pwd);
+        }
+        cwd
+    };
     let args = &argv[1..];
     match args.first().map(String::as_str) {
         Some("-E") => cmcmd::dispatch(&argv[0], &args[1..]),
@@ -304,7 +324,14 @@ fn set_source(options: &mut ConfigureOptions, source: String, script_mode: bool)
 /// directory `cwd`.
 fn normalized_path(value: &str, cwd: &str) -> String {
     let value = crate::pathresolver::resolve_tilde_path(value);
-    let joined = if value.starts_with('/') {
+    // cmPathResolver resolves relative to the working directory; full
+    // paths use the platform rule (drive letters on Windows).
+    let full = if cfg!(windows) {
+        crate::util::is_full_path(&value)
+    } else {
+        value.starts_with('/')
+    };
+    let joined = if full {
         value
     } else {
         format!("{cwd}/{value}")
@@ -1229,23 +1256,11 @@ pub(crate) fn cache_definition_from_parts(
     value: &str,
     kind: Option<CacheType>,
 ) -> CacheDefinition {
-    let mut value = value.to_owned();
-    if matches!(kind, Some(CacheType::Path | CacheType::Filepath)) {
-        value = util::expand_list(&value, false)
-            .iter()
-            .map(|path| {
-                if matches!(path.as_str(), "~") || path.starts_with("~/") {
-                    util::collapse_full_path(path, "")
-                } else {
-                    cache::convert_to_unix_slashes(path)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(";");
-    }
+    // cmake::ProcessCacheArg passes the value through unchanged; PATH and
+    // FILEPATH values are normalized once, by cmCacheManager::AddCacheEntry.
     CacheDefinition {
         name: name.to_owned(),
-        value,
+        value: value.to_owned(),
         kind,
     }
 }
