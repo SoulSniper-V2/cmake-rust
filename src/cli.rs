@@ -107,7 +107,7 @@ fn documentation(args: &[String]) -> Option<i32> {
                 true
             }
             HelpType::Help => {
-                out = generator_documentation(HELP);
+                out = generator_documentation(&full_help_text());
                 true
             }
             _ => docs.print(&item, &mut out),
@@ -152,10 +152,10 @@ fn generator_documentation(text: &str) -> String {
         return text.to_owned();
     }
     if known_generator(&generator) {
-        return mark_generator(
-            &text.replace("* Unix Makefiles", "  Unix Makefiles"),
-            &generator,
-        );
+        let unmarked = text
+            .replacen("* Unix Makefiles", "  Unix Makefiles", 1)
+            .replacen("* NMake Makefiles", "  NMake Makefiles", 1);
+        return mark_generator(&unmarked, &generator);
     }
     cmcmd::error(
         "CMAKE_GENERATOR was set but the specified generator doesn't exist. Using CMake default.",
@@ -207,18 +207,63 @@ pub(crate) fn known_generator(name: &str) -> bool {
     })
 }
 
+const WINDOWS_BASE_GENERATORS: &str = "  Visual Studio 17 2022        = Generates Visual Studio 2022 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 16 2019        = Generates Visual Studio 2019 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 15 2017        = Generates Visual Studio 2017 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 14 2015        = Generates Visual Studio 2015 project files.\n                                 Use -A option to specify architecture.\n  Borland Makefiles            = Generates Borland makefiles.\n* NMake Makefiles              = Generates NMake makefiles.\n  NMake Makefiles JOM          = Generates JOM makefiles.\n  MSYS Makefiles               = Generates MSYS makefiles.\n  MinGW Makefiles              = Generates a make file for use with\n                                 mingw32-make.\n";
+
+/// Insert the Windows-only base and extra generator entries in upstream
+/// registration order.  The base text already marks NMake as the Windows
+/// default: Visual Studio generators are documented but not implemented by
+/// cmake-rust, so creation falls back to NMake.
+fn windows_generator_documentation(text: &str) -> String {
+    let mut result = text.replacen(
+        "  Green Hills MULTI",
+        &format!("{WINDOWS_BASE_GENERATORS}  Green Hills MULTI"),
+        1,
+    );
+    result = result.replacen("* Unix Makefiles", "  Unix Makefiles", 1);
+    for (before, inserted) in [
+        (
+            "  CodeBlocks - Ninja",
+            "  CodeBlocks - MinGW Makefiles = Generates CodeBlocks project files\n                                 (deprecated).\n  CodeBlocks - NMake Makefiles = Generates CodeBlocks project files\n                                 (deprecated).\n  CodeBlocks - NMake Makefiles JOM\n                               = Generates CodeBlocks project files\n                                 (deprecated).\n",
+        ),
+        (
+            "  CodeLite - Ninja",
+            "  CodeLite - MinGW Makefiles   = Generates CodeLite project files\n                                 (deprecated).\n  CodeLite - NMake Makefiles   = Generates CodeLite project files\n                                 (deprecated).\n",
+        ),
+        (
+            "  Eclipse CDT4 - Ninja",
+            "  Eclipse CDT4 - NMake Makefiles\n                               = Generates Eclipse CDT 4.0 project files\n                                 (deprecated).\n  Eclipse CDT4 - MinGW Makefiles\n                               = Generates Eclipse CDT 4.0 project files\n                                 (deprecated).\n",
+        ),
+        (
+            "  Kate - Ninja",
+            "  Kate - MinGW Makefiles       = Generates Kate project files (deprecated).\n  Kate - NMake Makefiles       = Generates Kate project files (deprecated).\n",
+        ),
+        (
+            "  Sublime Text 2 - Ninja",
+            "  Sublime Text 2 - MinGW Makefiles\n                               = Generates Sublime Text 2 project files\n                                 (deprecated).\n  Sublime Text 2 - NMake Makefiles\n                               = Generates Sublime Text 2 project files\n                                 (deprecated).\n",
+        ),
+    ] {
+        result = result.replacen(before, &format!("{inserted}{before}"), 1);
+    }
+    result
+}
+
 /// The platform's generator documentation.  Windows registers the
 /// Makefile-family subclasses before the cross-platform generators in
 /// `cmake::AddDefaultGenerators`.
 fn generator_documentation_entries() -> std::borrow::Cow<'static, str> {
     if cfg!(windows) {
-        std::borrow::Cow::Owned(GENERATORS.replacen(
-            "* Unix Makefiles               = Generates standard UNIX makefiles.",
-            "  Borland Makefiles             = Generates Borland makefiles.\n  NMake Makefiles               = Generates NMake makefiles.\n  NMake Makefiles JOM           = Generates JOM makefiles.\n  MSYS Makefiles                = Generates MSYS makefiles.\n  MinGW Makefiles               = Generates MinGW makefiles.\n* Unix Makefiles               = Generates standard UNIX makefiles.",
-            1,
-        ))
+        std::borrow::Cow::Owned(windows_generator_documentation(GENERATORS))
     } else {
         std::borrow::Cow::Borrowed(GENERATORS)
+    }
+}
+
+/// Full `--help` text with the platform's generator list.
+fn full_help_text() -> std::borrow::Cow<'static, str> {
+    if cfg!(windows) {
+        std::borrow::Cow::Owned(windows_generator_documentation(HELP))
+    } else {
+        std::borrow::Cow::Borrowed(HELP)
     }
 }
 
@@ -2433,7 +2478,7 @@ fn glob_to_regex_match(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::known_generator;
+    use super::{known_generator, windows_generator_documentation};
 
     #[test]
     fn accepts_extra_unix_makefiles_generators() {
@@ -2450,5 +2495,27 @@ mod tests {
             "   Generates Sublime Text 2 project files."
         ));
         assert!(!known_generator("Unknown - Unix Makefiles"));
+    }
+
+    #[test]
+    fn windows_generator_help_registers_makefile_flavors() {
+        let help = windows_generator_documentation(super::GENERATORS);
+        for line in [
+            "* NMake Makefiles              = Generates NMake makefiles.",
+            "  NMake Makefiles JOM          = Generates JOM makefiles.",
+            "  MSYS Makefiles               = Generates MSYS makefiles.",
+            "  MinGW Makefiles              = Generates a make file for use with",
+            "  Borland Makefiles            = Generates Borland makefiles.",
+            "  CodeBlocks - NMake Makefiles JOM",
+            "  CodeLite - MinGW Makefiles   = Generates CodeLite project files",
+            "  Eclipse CDT4 - NMake Makefiles",
+            "  Kate - MinGW Makefiles       = Generates Kate project files (deprecated).",
+            "  Sublime Text 2 - NMake Makefiles",
+        ] {
+            assert!(help.contains(line), "missing {line}");
+        }
+        assert!(
+            help.contains("  Unix Makefiles               = Generates standard UNIX makefiles.")
+        );
     }
 }

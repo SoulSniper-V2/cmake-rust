@@ -30,6 +30,64 @@ pub struct ExtraGeneratorInfo {
 }
 
 /// `cmake::AddDefaultExtraGenerators` order.
+#[cfg(windows)]
+pub const EXTRA_GENERATORS: &[ExtraGeneratorInfo] = &[
+    ExtraGeneratorInfo {
+        name: "CodeBlocks",
+        doc: "Generates CodeBlocks project files (deprecated).",
+        supported: &[
+            "MinGW Makefiles",
+            "NMake Makefiles",
+            "NMake Makefiles JOM",
+            "Ninja",
+            "Unix Makefiles",
+        ],
+    },
+    ExtraGeneratorInfo {
+        name: "CodeLite",
+        doc: "Generates CodeLite project files (deprecated).",
+        supported: &[
+            "MinGW Makefiles",
+            "NMake Makefiles",
+            "Ninja",
+            "Unix Makefiles",
+        ],
+    },
+    ExtraGeneratorInfo {
+        name: "Eclipse CDT4",
+        doc: "Generates Eclipse CDT 4.0 project files (deprecated).",
+        supported: &[
+            "NMake Makefiles",
+            "MinGW Makefiles",
+            "Ninja",
+            "Unix Makefiles",
+        ],
+    },
+    ExtraGeneratorInfo {
+        name: "Kate",
+        doc: "Generates Kate project files (deprecated).",
+        supported: &[
+            "MinGW Makefiles",
+            "NMake Makefiles",
+            "Ninja",
+            "Ninja Multi-Config",
+            "Unix Makefiles",
+        ],
+    },
+    ExtraGeneratorInfo {
+        name: "Sublime Text 2",
+        doc: "Generates Sublime Text 2 project files (deprecated).",
+        supported: &[
+            "MinGW Makefiles",
+            "NMake Makefiles",
+            "Ninja",
+            "Unix Makefiles",
+        ],
+    },
+];
+
+/// `cmake::AddDefaultExtraGenerators` order.
+#[cfg(not(windows))]
 pub const EXTRA_GENERATORS: &[ExtraGeneratorInfo] = &[
     ExtraGeneratorInfo {
         name: "CodeBlocks",
