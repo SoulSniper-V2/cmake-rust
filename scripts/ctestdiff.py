@@ -192,6 +192,8 @@ def normalize(data, work, path):
     # depends on the magnitude, so consume the padding as well.
     data = re.sub(rb" +\d+\.\d+(?= sec\b)", b" <SECONDS>", data)
     data = re.sub(rb"(?<=Test timeout computed to be: )\d+", b"<MS>", data)
+    data = re.sub(rb"(?<=seeded to: )\d+", b"<SEED>", data)
+    data = re.sub(rb"\d+\.\d+ s:", b"<DUR> s:", data)
     data = re.sub(rb"(?m)(?<=: )\w{3} \d{2} \d{2}:\d{2} UTC$", b"<DATETIME>", data)
     data = re.sub(rb"(?m)(?<=time elapsed: )\d\d:\d\d:\d\d$", b"<DURATION>", data)
     data = re.sub(rb"(?<=\()\d+\.\d+(?=s\))", b"<SECONDS>", data)
