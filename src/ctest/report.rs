@@ -516,6 +516,7 @@ fn xml_escape(value: &str) -> String {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)] // mirrors the upstream signature
 pub(super) fn junit(
     path: &Path,
     tests: &[Test],
@@ -524,6 +525,7 @@ pub(super) fn junit(
     site: &str,
     date: &str,
     elapsed: f64,
+    options: &Options,
 ) -> std::io::Result<()> {
     let total = results.iter().flatten().count();
     let count = |check: fn(Status) -> bool| {
@@ -580,10 +582,19 @@ pub(super) fn junit(
                 xml_escape(&labels.join(";"))
             );
         }
+        let output = truncate_test_output(
+            &result.output,
+            if result.status == Status::Passed {
+                options.output_size_passed.unwrap_or(1024)
+            } else {
+                options.output_size_failed.unwrap_or(300 * 1024)
+            },
+            &options.output_truncation,
+        );
         let _ = writeln!(
             xml,
             "\t\t<system-out>{}</system-out>\n\t</testcase>",
-            xml_escape(&result.output)
+            xml_escape(&output)
         );
     }
     xml.push_str("</testsuite>\n");

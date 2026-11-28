@@ -853,6 +853,7 @@ pub(in crate::ctest) fn execute_detailed(
                 site,
                 &date,
                 started.elapsed().as_secs_f64(),
+                &options,
             )
             .is_err()
             {
