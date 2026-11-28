@@ -155,10 +155,15 @@ pub fn find_cmake_root() -> Option<String> {
 
 /// `cmake::AddCMakePaths` plus the default definitions every cmMakefile
 /// starts with.
+pub fn host_executable_suffix() -> &'static str {
+    if cfg!(windows) { ".exe" } else { "" }
+}
+
 pub fn add_cmake_paths(interp: &mut Interp) {
     let command = interp.cmake_command.clone();
     let directory = util::filename_path(&command);
     let root = interp.cmake_root.clone();
+    let exe_suffix = host_executable_suffix();
     let entries = [
         (
             "CMAKE_COMMAND",
@@ -167,12 +172,12 @@ pub fn add_cmake_paths(interp: &mut Interp) {
         ),
         (
             "CMAKE_CPACK_COMMAND",
-            format!("{directory}/cpack"),
+            format!("{directory}/cpack{exe_suffix}"),
             "Path to cpack program executable.",
         ),
         (
             "CMAKE_CTEST_COMMAND",
-            format!("{directory}/ctest"),
+            format!("{directory}/ctest{exe_suffix}"),
             "Path to ctest program executable.",
         ),
         ("CMAKE_ROOT", root, "Path to CMake installation."),

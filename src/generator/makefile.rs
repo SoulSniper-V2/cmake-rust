@@ -5159,22 +5159,30 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         apply_instrumentation_variable(self.ctx, &mut out);
         out.push_str("#=============================================================================\n# Targets provided globally by CMake.\n\n");
         let cmake = shell_path(self.ctx, &self.ctx.interp.cmake_command);
-        let ctest = format!(
-            "{}/ctest",
-            self.ctx
-                .interp
-                .cmake_command
-                .rsplit_once('/')
-                .map_or("", |(d, _)| d)
-        );
-        let cpack = format!(
-            "{}/cpack",
-            self.ctx
-                .interp
-                .cmake_command
-                .rsplit_once('/')
-                .map_or("", |(d, _)| d)
-        );
+        let tool_dir = self
+            .ctx
+            .interp
+            .cmake_command
+            .rsplit_once('/')
+            .map_or("", |(d, _)| d);
+        let exe_suffix = crate::configure::host_executable_suffix();
+        let ctest = format!("{tool_dir}/ctest{exe_suffix}");
+        let cpack = format!("{tool_dir}/cpack{exe_suffix}");
+        let cmake_gui = format!("{tool_dir}/cmake-gui{exe_suffix}");
+        let has_cmake_gui = crate::platform::file_exists(&cmake_gui);
+        let edit_cache_command = if has_cmake_gui {
+            format!(
+                "{} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
+                shell_path(self.ctx, &cmake_gui)
+            )
+        } else {
+            format!("{cmake} -E echo No\\ interactive\\ CMake\\ dialog\\ available.")
+        };
+        let edit_cache_message = if has_cmake_gui {
+            "Running CMake cache editor..."
+        } else {
+            "No interactive CMake dialog available..."
+        };
         let special =
             |out: &mut String, name: &str, echo: &str, commands: &[String], deps: &[String]| {
                 write_make_rule(
@@ -5254,10 +5262,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         special(
             &mut out,
             "edit_cache",
-            "No interactive CMake dialog available...",
-            &[format!(
-                "{cmake} -E echo No\\ interactive\\ CMake\\ dialog\\ available."
-            )],
+            edit_cache_message,
+            &[edit_cache_command],
             &[],
         );
         special(
