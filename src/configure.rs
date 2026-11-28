@@ -951,10 +951,25 @@ fn actual_configure(
         .as_deref()
         .and_then(crate::generator::extra::split_generator_name)
         .map_or_else(
-            || (resolved.clone().unwrap_or_else(|| "Ninja".to_owned()), None),
+            || {
+                // On Windows, Visual Studio generators are not ported yet;
+                // cmake.cxx falls back to NMake when no VS installation is
+                // detected.  Ninja remains the Linux default in cmake-rust.
+                let default = if cfg!(windows) {
+                    "NMake Makefiles"
+                } else {
+                    "Ninja"
+                };
+                (resolved.clone().unwrap_or_else(|| default.to_owned()), None)
+            },
             |(extra, global)| (global, Some(extra)),
         );
-    if generator != "Ninja" && generator != "Ninja Multi-Config" && generator != "Unix Makefiles" {
+    let makefile_supported = if cfg!(windows) {
+        crate::generator::make_flavor::is_makefile_generator(&generator)
+    } else {
+        generator == "Unix Makefiles"
+    };
+    if generator != "Ninja" && generator != "Ninja Multi-Config" && !makefile_supported {
         let name = resolved.as_deref().unwrap_or(&generator);
         let mut message = format!("Could not create named generator {name}");
         if crate::cli::known_generator(name) {
@@ -1416,7 +1431,7 @@ pub fn try_compile_project(
     let mut output = format!("Change Dir: '{bindir}'\n");
     let make = inner.get_safe("CMAKE_MAKE_PROGRAM");
     let generator = inner.get_safe("CMAKE_GENERATOR");
-    let command = if generator == "Unix Makefiles" {
+    let command = if let Some(flavor) = crate::generator::make_flavor::flavor(&generator) {
         let mut command = vec![
             inner.cmake_command.clone(),
             "-E".to_owned(),
@@ -1426,12 +1441,19 @@ pub fn try_compile_project(
             "-f".to_owned(),
             "Makefile".to_owned(),
         ];
+        if flavor.nmake && !flavor.make_silent_flag.is_empty() {
+            command.push(flavor.make_silent_flag.to_owned());
+        }
         if !target_name.is_empty() {
-            if fast {
-                command.push(format!("{target_name}/fast"));
+            let mut target = if fast {
+                format!("{target_name}/fast")
             } else {
-                command.push(target_name.to_owned());
+                target_name.to_owned()
+            };
+            if cfg!(windows) && !flavor.force_unix_paths {
+                target = target.replace('/', "\\");
             }
+            command.push(target);
         }
         command
     } else {

@@ -204,6 +204,12 @@ pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool
 
 /// `cmGlobalGenerator::EnableLanguage`.
 fn enable_language_common(interp: &mut Interp, languages: &[String], optional: bool) {
+    // cmGlobalWatcomWMakeGenerator::EnableLanguage.
+    if crate::generator::make_flavor::flavor(interp.get_def("CMAKE_GENERATOR").unwrap_or(""))
+        .is_some_and(|flavor| flavor.watcom_wmake)
+    {
+        interp.set_def("CMAKE_MAKE_SYMBOLIC_RULE", ".SYMBOLIC");
+    }
     // cmMakefile::EnableLanguage: cmGlobalGenerator::GetCMakeCFGIntDir is "."
     // for single-configuration generators and "${CONFIGURATION}" for
     // multi-configuration generators.

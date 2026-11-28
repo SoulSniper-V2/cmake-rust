@@ -197,7 +197,7 @@ pub(crate) fn known_generator(name: &str) -> bool {
     if crate::generator::extra::split_generator_name(name).is_some() {
         return true;
     }
-    GENERATORS.lines().any(|line| {
+    generator_documentation_entries().lines().any(|line| {
         if !(line.starts_with("  ") || line.starts_with("* ")) || line.starts_with("   ") {
             return false;
         }
@@ -205,6 +205,23 @@ pub(crate) fn known_generator(name: &str) -> bool {
         let generator = tail.split_once('=').map_or(tail, |(head, _)| head);
         generator.trim_end() == name
     })
+}
+
+/// The platform's generator documentation.  Windows registers the
+/// Makefile-family subclasses before the cross-platform generators in
+/// `cmake::AddDefaultGenerators`.
+fn generator_documentation_entries() -> std::borrow::Cow<'static, str> {
+    #[cfg(windows)]
+    {
+        let text = GENERATORS.replacen(
+            "* Unix Makefiles               = Generates standard UNIX makefiles.",
+            "  Borland Makefiles             = Generates Borland makefiles.\n  NMake Makefiles               = Generates NMake makefiles.\n  NMake Makefiles JOM           = Generates JOM makefiles.\n  MSYS Makefiles                = Generates MSYS makefiles.\n  MinGW Makefiles               = Generates MinGW makefiles.\n* Unix Makefiles               = Generates standard UNIX makefiles.",
+            1,
+        );
+        return std::borrow::Cow::Owned(text);
+    }
+    #[cfg(not(windows))]
+    std::borrow::Cow::Borrowed(GENERATORS)
 }
 
 pub(crate) fn is_flag(arg: &str) -> bool {
@@ -1131,7 +1148,10 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
 }
 
 pub(crate) fn print_generators() {
-    eprint!("{}", generator_documentation(GENERATORS));
+    eprint!(
+        "{}",
+        generator_documentation(&generator_documentation_entries())
+    );
 }
 
 fn set_option<'a>(
@@ -2031,7 +2051,12 @@ fn build(argv: &[String], cwd: &str) -> i32 {
         eprintln!("Error: could not find CMAKE_GENERATOR in Cache");
         return 1;
     };
-    if !matches!(generator, "Ninja" | "Ninja Multi-Config" | "Unix Makefiles") {
+    let makefile_supported = if cfg!(windows) {
+        crate::generator::make_flavor::is_makefile_generator(generator)
+    } else {
+        generator == "Unix Makefiles"
+    };
+    if !matches!(generator, "Ninja" | "Ninja Multi-Config") && !makefile_supported {
         eprintln!("Error: could not create CMAKE_GENERATOR \"{generator}\"");
         return 1;
     }
@@ -2082,7 +2107,7 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
     if verbose {
         println!("Change Dir: '{}'", options.dir);
     }
-    if generator == "Unix Makefiles" {
+    if let Some(flavor) = crate::generator::make_flavor::flavor(generator) {
         if verbose {
             let cmake = std::env::current_exe()
                 .map(|path| path.to_string_lossy().into_owned())
@@ -2099,12 +2124,29 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
             "-f".to_owned(),
             "Makefile".to_owned(),
         ]);
+        let no_parallel = flavor.name == "NMake Makefiles"
+            || flavor.name == "Borland Makefiles"
+            || flavor.name == "Watcom WMake";
         if let Some(jobs) = options.jobs {
-            if jobs == 0 {
-                command.push("-j".to_owned());
-            } else {
-                command.push(format!("-j{jobs}"));
+            if no_parallel {
+                let tool = match flavor.name {
+                    "NMake Makefiles" => "NMake",
+                    "Borland Makefiles" => "Borland's make",
+                    _ => "Watcom's WMake",
+                };
+                eprintln!(
+                    "Warning: {tool} does not support parallel builds. Ignoring parallel build command line option."
+                );
+            } else if flavor.name != "NMake Makefiles JOM" || jobs != 0 {
+                if jobs == 0 {
+                    command.push("-j".to_owned());
+                } else {
+                    command.push(format!("-j{jobs}"));
+                }
             }
+        }
+        if flavor.nmake && !flavor.make_silent_flag.is_empty() {
+            command.push(flavor.make_silent_flag.to_owned());
         }
     } else {
         command.push(make_program.to_owned());
@@ -2141,7 +2183,19 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
         }
     }
     command.extend(options.native);
-    command.extend(options.targets);
+    if cfg!(windows)
+        && crate::generator::make_flavor::flavor(generator)
+            .is_some_and(|flavor| !flavor.force_unix_paths)
+    {
+        command.extend(
+            options
+                .targets
+                .into_iter()
+                .map(|target| target.replace('/', "\\")),
+        );
+    } else {
+        command.extend(options.targets);
+    }
     if verbose {
         println!("\nRun Build Command(s): {}", quote_command(&command));
     }
