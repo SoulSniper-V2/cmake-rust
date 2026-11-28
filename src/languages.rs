@@ -204,11 +204,31 @@ pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool
 
 /// `cmGlobalGenerator::EnableLanguage`.
 fn enable_language_common(interp: &mut Interp, languages: &[String], optional: bool) {
-    // cmGlobalWatcomWMakeGenerator::EnableLanguage.
-    if crate::generator::make_flavor::flavor(interp.get_def("CMAKE_GENERATOR").unwrap_or(""))
-        .is_some_and(|flavor| flavor.watcom_wmake)
+    // Makefile-generator subclasses seed their compiler defaults before the
+    // platform compiler-determination modules run.
+    if let Some(flavor) =
+        crate::generator::make_flavor::flavor(interp.get_def("CMAKE_GENERATOR").unwrap_or(""))
     {
-        interp.set_def("CMAKE_MAKE_SYMBOLIC_RULE", ".SYMBOLIC");
+        if flavor.nmake {
+            interp.set_def("CMAKE_GENERATOR_CC", "cl");
+            interp.set_def("CMAKE_GENERATOR_CXX", "cl");
+        }
+        if flavor.msys_shell {
+            interp.set_def("MSYS", "1");
+        }
+        if flavor.borland_make {
+            interp.set_def("BORLAND", "1");
+            interp.set_def("CMAKE_GENERATOR_CC", "bcc32");
+            interp.set_def("CMAKE_GENERATOR_CXX", "bcc32");
+        }
+        if flavor.watcom_wmake {
+            interp.set_def("WATCOM", "1");
+            interp.set_def("CMAKE_QUOTE_INCLUDE_PATHS", "1");
+            interp.set_def("CMAKE_MANGLE_OBJECT_FILE_NAMES", "1");
+            interp.set_def("CMAKE_MAKE_SYMBOLIC_RULE", ".SYMBOLIC");
+            interp.set_def("CMAKE_GENERATOR_CC", "wcl386");
+            interp.set_def("CMAKE_GENERATOR_CXX", "wcl386");
+        }
     }
     // cmMakefile::EnableLanguage: cmGlobalGenerator::GetCMakeCFGIntDir is "."
     // for single-configuration generators and "${CONFIGURATION}" for
