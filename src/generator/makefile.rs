@@ -330,12 +330,10 @@ fn check_build_system_command(ctx: &GenCtx<'_>, cmakefile: &str, rerun: usize) -
 }
 
 fn ctest_command(ctx: &GenCtx<'_>) -> String {
+    let directory = crate::util::filename_path(&ctx.interp.cmake_command);
     let ctest = format!(
-        "{}/ctest",
-        ctx.interp
-            .cmake_command
-            .rsplit_once('/')
-            .map_or("", |(dir, _)| dir)
+        "{directory}/ctest{}",
+        crate::configure::host_executable_suffix()
     );
     shell_path(ctx, &ctest)
 }
@@ -5402,7 +5400,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &[
                 format!(
                     "{cdroot}$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
-                    quote_output_path(&format!("{cur_binary}//CMakeFiles/progress.marks"))
+                    quote_output_path(&shell_separators(&format!(
+                        "{cur_binary}//CMakeFiles/progress.marks"
+                    )))
                 ),
                 format!(
                     "{cdroot}{}",
@@ -5427,7 +5427,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 &[
                     format!(
                         "{cdroot}$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
-                        quote_output_path(&format!("{cur_binary}//CMakeFiles/progress.marks"))
+                        quote_output_path(&shell_separators(&format!(
+                            "{cur_binary}//CMakeFiles/progress.marks"
+                        )))
                     ),
                     format!(
                         "{cdroot}{}",
