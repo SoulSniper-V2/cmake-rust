@@ -80,9 +80,12 @@ def cmake_replacements(oracle_cmake: str, candidate_cmake: str) -> list[tuple[st
     for cmake in (oracle_cmake, candidate_cmake):
         if cmake:
             replacements.append((cmake, "<CMAKE>"))
-            parent = os.path.dirname(os.path.normpath(cmake))
+            parent = ntpath.dirname(ntpath.normpath(cmake))
             if parent:
                 replacements.append((parent, "<BIN>"))
+                prefix = ntpath.dirname(parent)
+                if prefix:
+                    replacements.append((ntpath.join(prefix, "share", "cmake-4.1"), "<CMAKE_ROOT>"))
     return replacements
 
 
