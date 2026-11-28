@@ -1044,11 +1044,13 @@ impl<'a> MakefileGenerator<'a> {
 
     fn echo(&self, text: &str, color: &str, progress: Option<usize>) -> String {
         let color = if self.color() { color } else { "" };
-        let escaped = crate::outconv::escape_for_shell(
-            text,
-            shell_flags(true) | crate::outconv::FLAG_ECHO_WINDOWS,
-        );
-        if color.is_empty() && progress.is_none() {
+        let native = color.is_empty() && progress.is_none();
+        let mut flags = shell_flags(false);
+        if native {
+            flags |= crate::outconv::FLAG_ECHO_WINDOWS;
+        }
+        let escaped = crate::outconv::escape_for_shell(text, flags);
+        if native {
             return format!("echo {escaped}");
         }
         let mut command =
@@ -5737,14 +5739,21 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 ));
             }
         }
-        out.push_str("# Help Target\nhelp:\n\t@echo \"The following are some of the valid targets for this Makefile:\"\n\t@echo \"... all (the default if no target is provided)\"\n\t@echo \"... clean\"\n");
+        out.push_str("# Help Target\nhelp:\n");
+        for line in [
+            "The following are some of the valid targets for this Makefile:",
+            "... all (the default if no target is provided)",
+            "... clean",
+        ] {
+            let _ = writeln!(out, "\t@{}", self.echo(line, "", None));
+        }
         if regenerate {
-            out.push_str("\t@echo \"... depend\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... depend", "", None));
         }
         if codegen_enabled {
-            out.push_str("\t@echo \"... codegen\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... codegen", "", None));
         }
-        out.push_str("\t@echo \"... edit_cache\"\n");
+        let _ = writeln!(out, "\t@{}", self.echo("... edit_cache", "", None));
         if install_enabled {
             out.push_str("\t@echo \"... install\"\n\t@echo \"... install/local\"\n");
             if install_strip_enabled(self.ctx) {
@@ -5758,9 +5767,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if package_source {
             out.push_str("\t@echo \"... package_source\"\n");
         }
-        out.push_str("\t@echo \"... rebuild_cache\"\n");
+        let _ = writeln!(out, "\t@{}", self.echo("... rebuild_cache", "", None));
         if testing {
-            out.push_str("\t@echo \"... test\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... test", "", None));
         }
         let mut utility_names = std::collections::BTreeSet::new();
         let mut global_names = std::collections::BTreeSet::new();
@@ -5801,10 +5810,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             .chain(utility_names)
             .chain(project_names)
         {
-            let _ = writeln!(out, "\t@echo \"... {n}\"");
+            let _ = writeln!(out, "\t@{}", self.echo(&format!("... {n}"), "", None));
         }
         for o in help_objects {
-            let _ = writeln!(out, "\t@echo \"... {o}\"");
+            let _ = writeln!(out, "\t@{}", self.echo(&format!("... {o}"), "", None));
         }
         let check_commands = check_build_system_commands(self.ctx, "CMakeFiles/Makefile.cmake", 0)
             .iter()
