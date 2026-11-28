@@ -96,7 +96,7 @@ fn create_cd_commands(
     relative_dir: &str,
     skip: usize,
 ) -> Vec<String> {
-    if target_dir == relative_dir || commands.is_empty() {
+    if target_dir == relative_dir {
         return commands;
     }
     let cd = if flavor().mingw_make { "cd /d " } else { "cd " };
@@ -2451,7 +2451,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 &self.ctx.interp.makefiles[dir].binary_dir,
             ));
         }
-        if dir != 0 {
+        if dir != 0 && !commands.is_empty() {
             let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
             commands = create_cd_commands(
                 self.ctx,
@@ -2922,6 +2922,12 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     &format!("{support_rel_cur}/cmake_clean_target.cmake")
                 )
             ));
+            if dir != 0 && !flavor().unix_cd {
+                let target_dir = shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir);
+                let home = shell_path(self.ctx, &self.ctx.interp.home_binary);
+                commands.push(format!("cd {home}"));
+                commands.push(format!("cd {target_dir}"));
+            }
         }
         for stage in [CustomCommandKind::PreBuild, CustomCommandKind::PreLink] {
             for command in target
@@ -4282,7 +4288,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &[],
             &mut build,
         );
-        let _ = crate::fsutil::write_if_different(
+        let _ = write_encoded_makefile(
+            self.ctx,
             Path::new(&format!("{support}/build.make")),
             &flavor_makefile_text(&build),
         );
