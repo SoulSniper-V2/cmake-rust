@@ -501,19 +501,36 @@ pub(super) fn show_json(tests: &[Test], options: &Options, log: &mut Log) {
     log.direct(&write_json_multiline(&root));
 }
 
+/// cmXMLSafe::WriteImpl: escape text for XML output. Attribute values
+/// escape quotes (DoQuotes); element content leaves them literal.
+/// Carriage returns are dropped and characters outside the XML range
+/// become [NON-XML-CHAR-0x..] markers.
+fn xml_escape_mode(value: &str, quotes: bool) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        let code = c as u32;
+        if !matches!(
+            code,
+            0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+        ) {
+            let _ = write!(out, "[NON-XML-CHAR-0x{code:X}]");
+            continue;
+        }
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' if quotes => out.push_str("&quot;"),
+            '\'' if quotes => out.push_str("&apos;"),
+            '\r' => {}
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 fn xml_escape(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| match c {
-            '&' => "&amp;".into(),
-            '<' => "&lt;".into(),
-            '>' => "&gt;".into(),
-            '"' => "&quot;".into(),
-            '\t' | '\n' | '\r' => c.to_string(),
-            c if c < ' ' => format!("&lt;{}&gt;", c as u32),
-            c => c.to_string(),
-        })
-        .collect()
+    xml_escape_mode(value, true)
 }
 
 #[allow(clippy::too_many_arguments)] // mirrors the upstream signature
@@ -594,7 +611,7 @@ pub(super) fn junit(
         let _ = writeln!(
             xml,
             "\t\t<system-out>{}</system-out>\n\t</testcase>",
-            xml_escape(&output)
+            xml_content(&output)
         );
     }
     xml.push_str("</testsuite>\n");
@@ -774,9 +791,7 @@ fn custom_measurements(measurements: &[String]) -> String {
 }
 
 fn xml_content(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    xml_escape_mode(text, false)
 }
 
 fn clock_at(format: &str, time: libc::time_t) -> String {
@@ -1025,7 +1040,7 @@ pub(super) fn test_xml(
         xml.push_str("\t\t<TestList>\n");
         for (test, result) in tests.iter().zip(results) {
             if result.is_some() {
-                let _ = writeln!(xml, "\t\t\t<Test>{}</Test>", xml_escape(&full_name(test)));
+                let _ = writeln!(xml, "\t\t\t<Test>{}</Test>", xml_content(&full_name(test)));
             }
         }
         xml.push_str("\t\t</TestList>\n");
@@ -1040,12 +1055,17 @@ pub(super) fn test_xml(
             "failed"
         };
         let command = command_line(result, test);
+        // Tests that never ran have their command line and environment
+        // cleared upstream (cmCTestRunTest.cxx), leaving the measurements
+        // empty in Test.xml.
+        let never_ran = matches!(result.status, Status::NotRun | Status::Disabled);
+        let command = if never_ran { String::new() } else { command };
         let _ = writeln!(
             xml,
             "\t\t<Test Status=\"{status}\">\n\t\t\t<Name>{}</Name>\n\t\t\t<Path>{}</Path>\n\t\t\t<FullName>{}</FullName>\n\t\t\t<FullCommandLine>{}</FullCommandLine>\n\t\t\t<Results>",
-            xml_escape(&test.name),
-            xml_escape(&short_path(&test.dir)),
-            xml_escape(&full_name(test)),
+            xml_content(&test.name),
+            xml_content(&short_path(&test.dir)),
+            xml_content(&full_name(test)),
             xml_content(&command),
         );
         if !result.status.not_run() && (result.status != Status::Passed || result.exit_value != 0) {
@@ -1076,7 +1096,9 @@ pub(super) fn test_xml(
             }
         }
         let custom_measurements = custom_measurements(&result.measurements);
-        let environment = if result.environment.is_empty() {
+        let environment = if never_ran {
+            String::new()
+        } else if result.environment.is_empty() {
             "#CTEST_RESOURCE_GROUP_COUNT=".into()
         } else {
             result.environment.clone()
@@ -1104,7 +1126,7 @@ pub(super) fn test_xml(
             "{}\t\t\t\t<NamedMeasurement type=\"numeric/double\" name=\"Processors\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Completion Status\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Command Line\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Environment\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<Measurement>\n\t\t\t\t\t<Value{value_attrs}>{value_content}</Value>\n\t\t\t\t</Measurement>\n{}\t\t\t</Results>",
             custom_measurements,
             test.processors(),
-            xml_escape(&result.completion),
+            xml_content(&result.completion),
             xml_content(&command),
             xml_content(&environment),
             instrumentation_measurements(binary, &test.name),
