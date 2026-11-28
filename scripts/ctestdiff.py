@@ -71,6 +71,8 @@ def cases():
         ("eventual-fail", ["-R", "^eventual-fail$", "--repeat", "until-fail:3"]),
         ("retry-timeout", ["-R", "^retry-timeout$", "--repeat", "after-timeout:3"]),
         ("global-timeout", ["-R", "^global-timeout$", "--timeout", "0.05"]),
+        ("stop-time", ["-R", "^pass$", "--stop-time", "00:00"]),
+        ("stop-time-invalid", ["-R", "^pass$", "--stop-time", "not-a-time"]),
         ("stop-on-failure", ["-R", "^(fail|skipped-code)$", "--stop-on-failure"]),
         ("deps-and-cost", ["-R", "^depend", "--parallel", "2"]),
         ("quiet-failure", ["-R", "^fail$", "-Q"]),

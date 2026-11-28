@@ -751,6 +751,7 @@ pub(in crate::ctest) fn execute_detailed(
             all_count: all.len(),
             temporary: &temporary,
             config: &config,
+            started,
         };
         let results = match (options.show, options.print_labels) {
             (_, true) => {

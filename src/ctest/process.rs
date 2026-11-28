@@ -7,7 +7,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::util::{collapse_full_path, expand_list};
 
@@ -420,39 +420,104 @@ pub(super) struct Invocation {
     signal: Option<(String, i32, f64)>,
 }
 
+/// cmCTest::MaxDuration: the fallback time limit is 10^7 seconds.
+const MAX_DURATION: f64 = 1.0e7;
+
+/// cmCTestRunTest.cxx: the effective timeout is the smallest of the
+/// TIMEOUT property, --timeout, CTEST_TEST_TIMEOUT and the remaining
+/// run time (CTEST_TIME_LIMIT minus elapsed, less a historical
+/// two-minute buffer, further bounded by --stop-time). Remaining time
+/// wins even over an explicit timeout, in which case the expiry is a
+/// stop-time event rather than a regular timeout.
+fn computed_timeout(
+    property: Option<f64>,
+    global: f64,
+    configured: f64,
+    remaining: f64,
+) -> (Option<f64>, bool) {
+    let mut timeout = if property.is_some_and(|timeout| timeout >= 0.0) {
+        // An explicit TIMEOUT=0 means "no timeout" and suppresses the
+        // --timeout/CTEST_TEST_TIMEOUT fallbacks.
+        property.filter(|timeout| *timeout != 0.0)
+    } else if global > 0.0 {
+        Some(global)
+    } else if configured > 0.0 {
+        Some(configured)
+    } else {
+        None
+    };
+    let stop_reason = timeout.is_none_or(|timeout| remaining < timeout);
+    if stop_reason {
+        timeout = Some(remaining);
+    }
+    (timeout, stop_reason)
+}
+
+/// (stop_time - now) % 24h as upstream computes the per-test bound.
+fn stop_time_remaining(stop: SystemTime) -> f64 {
+    const DAY: f64 = 86_400.0;
+    match stop.duration_since(SystemTime::now()) {
+        Ok(duration) => duration.as_secs_f64() % DAY,
+        Err(error) => -(error.duration().as_secs_f64() % DAY),
+    }
+}
+
+/// cmDurationTo<unsigned int>: whole seconds clamped to the u32 range.
+fn computed_seconds(timeout: f64) -> u64 {
+    const MAX: f64 = u32::MAX as f64;
+    if timeout >= MAX {
+        u32::MAX as u64
+    } else if timeout <= 0.0 {
+        0
+    } else {
+        timeout as u64
+    }
+}
+
 impl Invocation {
+    #[allow(clippy::too_many_arguments)]
     pub fn prepare(
         test: &Test,
         exe: String,
         options: &Options,
         test_timeout: f64,
+        run_started: Instant,
         resource_env: &BTreeMap<String, String>,
         affinity: Vec<usize>,
         log: &mut Log,
     ) -> Option<Self> {
-        let fallback = if options.timeout > 0.0 {
-            options.timeout
-        } else {
-            test_timeout
-        };
-        let timeout = test
-            .properties
-            .get("TIMEOUT")
-            .map(|value| number(value))
-            .filter(|timeout| *timeout >= 0.0)
-            .unwrap_or(fallback);
-        // MaxDuration is 10^7 seconds. CTest subtracts the historical
-        // two-minute dashboard buffer from the remaining time.
-        let stop_at_timeout = timeout <= 0.0;
-        let timeout = if stop_at_timeout {
-            9_999_879.0
-        } else {
-            timeout
-        };
-        log.verbose(&format!(
-            "{}: Test timeout computed to be: {}\n",
-            test.index, timeout as u64
-        ));
+        let mut remaining =
+            options.time_limit.unwrap_or(MAX_DURATION) - run_started.elapsed().as_secs_f64();
+        if remaining != MAX_DURATION {
+            // This two minute buffer is historical.
+            remaining -= 120.0;
+        }
+        if let Some(stop) = options.stop_time {
+            let until = stop_time_remaining(stop);
+            if until < remaining {
+                remaining = until;
+            }
+        }
+        if remaining < 0.0 {
+            remaining = 0.0;
+        }
+        let (timeout, stop_at_timeout) = computed_timeout(
+            test.properties.get("TIMEOUT").map(|value| number(value)),
+            options.timeout,
+            test_timeout,
+            remaining,
+        );
+        match timeout {
+            Some(timeout) => log.verbose(&format!(
+                "{}: Test timeout computed to be: {}\n",
+                test.index,
+                computed_seconds(timeout)
+            )),
+            None => log.verbose(&format!(
+                "{}: Test timeout suppressed by TIMEOUT property.\n",
+                test.index
+            )),
+        }
         let mut env = match environment(test, options) {
             Ok(env) => env,
             Err(errors) => {
@@ -540,7 +605,7 @@ impl Invocation {
             affinity,
             env,
             environment_measurement: environment_measurement(test, resource_env),
-            timeout,
+            timeout: timeout.unwrap_or(0.0),
             stop_at_timeout,
             alternate,
             signal,
@@ -907,4 +972,64 @@ fn classify(
         }
     };
     (result, reason, completion)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::computed_timeout;
+
+    #[test]
+    fn explicit_timeout_wins_over_remaining() {
+        // TIMEOUT=30 with ~10^7 s remaining: no stop-time reason.
+        let (timeout, stop) = computed_timeout(Some(30.0), 0.0, 0.0, 9_999_879.0);
+        assert_eq!(timeout, Some(30.0));
+        assert!(!stop);
+    }
+
+    #[test]
+    fn remaining_time_overrides_larger_timeout() {
+        // --timeout beyond the remaining budget clamps to it (StopTime).
+        let (timeout, stop) = computed_timeout(None, 20_000_000.0, 0.0, 9_999_879.0);
+        assert_eq!(timeout, Some(9_999_879.0));
+        assert!(stop);
+    }
+
+    #[test]
+    fn timeout_zero_skips_fallbacks() {
+        // TIMEOUT=0 suppresses --timeout/CTEST_TEST_TIMEOUT, then the
+        // remaining-time override applies anyway.
+        let (timeout, stop) = computed_timeout(Some(0.0), 30.0, 45.0, 9_999_879.0);
+        assert_eq!(timeout, Some(9_999_879.0));
+        assert!(stop);
+    }
+
+    #[test]
+    fn negative_property_uses_fallbacks() {
+        let (timeout, stop) = computed_timeout(Some(-5.0), 30.0, 45.0, 9_999_879.0);
+        assert_eq!(timeout, Some(30.0));
+        assert!(!stop);
+    }
+
+    #[test]
+    fn global_timeout_beats_configured() {
+        let (timeout, stop) = computed_timeout(None, 30.0, 45.0, 9_999_879.0);
+        assert_eq!(timeout, Some(30.0));
+        assert!(!stop);
+    }
+
+    #[test]
+    fn no_sources_uses_remaining() {
+        let (timeout, stop) = computed_timeout(None, 0.0, 0.0, 9_999_879.0);
+        assert_eq!(timeout, Some(9_999_879.0));
+        assert!(stop);
+    }
+
+    #[test]
+    fn exhausted_remaining_disables_timeout() {
+        // remaining == 0 still assigns the (zero) timeout; upstream
+        // SetTimeout(0) means no process timeout.
+        let (timeout, stop) = computed_timeout(Some(30.0), 0.0, 0.0, 0.0);
+        assert_eq!(timeout, Some(0.0));
+        assert!(stop);
+    }
 }

@@ -1944,6 +1944,10 @@ fn test_options(interp: &Interp, binary: &Path) -> Options {
             .get_def("CTEST_TEST_TIMEOUT")
             .map_or(600.0, super::options::number);
     }
+    // cmCTestHandlerCommand rereads CTEST_TIME_LIMIT before running.
+    options.time_limit = interp
+        .get_def("CTEST_TIME_LIMIT")
+        .map(super::options::number);
     if !options.parallel_explicit {
         options.parallel = match std::env::var("CTEST_PARALLEL_LEVEL") {
             Ok(value) if value.trim().is_empty() => None,
@@ -2175,6 +2179,9 @@ fn ctest_test(interp: &mut Interp, args: &[String]) -> CmdResult {
         options.junit = Some(value.into());
     }
     options.stop_on_failure = stop_on_failure;
+    if let Some(value) = values.get("STOP_TIME") {
+        options.stop_time = super::options::stop_time(value);
+    }
     if let Some(value) = interp.get_def("CTEST_CUSTOM_MAXIMUM_PASSED_TEST_OUTPUT_SIZE")
         && let Ok(size) = value.parse::<usize>()
     {
@@ -2373,6 +2380,9 @@ fn dashboard_options(interp: &Interp, binary: &Path) -> Options {
     options.dir = Some(binary.into());
     options.labels_for_subprojects =
         crate::util::expand_list(&interp.get_safe("CTEST_LABELS_FOR_SUBPROJECTS"), false);
+    options.time_limit = interp
+        .get_def("CTEST_TIME_LIMIT")
+        .map(super::options::number);
     options
 }
 

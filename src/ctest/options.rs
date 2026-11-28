@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::util::{collapse_full_path, is_on};
 
@@ -87,6 +88,8 @@ pub(super) struct Options {
     pub parallel_explicit: bool,
     pub test_load: Option<u64>,
     pub timeout: f64,
+    pub stop_time: Option<SystemTime>,
+    pub time_limit: Option<f64>,
     pub repeat: Option<(Repeat, usize)>,
     pub random: bool,
     pub seed: Option<u32>,
@@ -693,6 +696,7 @@ impl Options {
                     }
                 }
                 "--timeout" => options.timeout = number(value()?),
+                "--stop-time" => options.stop_time = stop_time(value()?),
                 "--repeat" | "--repeat-until-fail" => {
                     if options.repeat.is_some() {
                         return Err("At most one '--repeat' option may be used.".into());
@@ -839,6 +843,43 @@ impl Options {
             }
         }
     }
+}
+
+/// Match cmCTest::SetStopTime: interpret the value as a local HH:MM[:SS]
+/// time today, rolling forward one day when it is already past. An
+/// unparseable value leaves the stop time unset.
+pub(super) fn stop_time(text: &str) -> Option<SystemTime> {
+    let mut fields = text.split(':');
+    let hour = fields.next()?.parse::<i32>().ok()?;
+    let minute = fields.next()?.parse::<i32>().ok()?;
+    let second = match fields.next() {
+        Some(second) => second.parse::<i32>().ok()?,
+        None => 0,
+    };
+    if fields.next().is_some()
+        || !(0..24).contains(&hour)
+        || !(0..60).contains(&minute)
+        || !(0..60).contains(&second)
+    {
+        return None;
+    }
+    let now = unsafe { libc::time(std::ptr::null_mut()) };
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: now is a valid time_t and tm is a writable tm.
+    unsafe {
+        libc::localtime_r(&now, &mut tm);
+    }
+    tm.tm_hour = hour;
+    tm.tm_min = minute;
+    tm.tm_sec = second;
+    tm.tm_isdst = -1;
+    // SAFETY: tm is a valid tm with all fields initialized.
+    let stop = unsafe { libc::mktime(&mut tm) };
+    if stop < 0 {
+        return None;
+    }
+    let stop = if stop < now { stop + 86_400 } else { stop };
+    Some(UNIX_EPOCH + Duration::from_secs(stop as u64))
 }
 
 /// Match the C conversion used for numeric test properties.

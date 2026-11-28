@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write;
 use std::path::Path;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use super::Log;
 use super::jobserver::Jobserver;
@@ -224,11 +224,28 @@ struct Session<'a> {
     columns: Columns,
     completed: usize,
     stop_time_passed: bool,
+    started: Instant,
     failed: Vec<String>,
     sender: mpsc::Sender<Event>,
 }
 
 impl Session<'_> {
+    /// cmCTestMultiProcessHandler::CheckStopTimePassed: once the wall
+    /// clock passes --stop-time no further tests are scheduled.
+    fn check_stop_time(&mut self) {
+        if self.stop_time_passed {
+            return;
+        }
+        let Some(stop) = self.options.stop_time else {
+            return;
+        };
+        if SystemTime::now() >= stop {
+            self.log
+                .error("The stop time has been passed. Stopping all tests.\n");
+            self.stop_time_passed = true;
+        }
+    }
+
     fn start(
         &mut self,
         test: &Test,
@@ -339,6 +356,7 @@ impl Session<'_> {
             exe.clone(),
             self.options,
             self.test_timeout,
+            self.started,
             &allocation.environment(),
             affinity.to_vec(),
             self.log,
@@ -451,6 +469,7 @@ pub(super) struct RunContext<'a> {
     pub all_count: usize,
     pub temporary: &'a Path,
     pub config: &'a BTreeMap<String, String>,
+    pub started: Instant,
 }
 
 pub(super) fn run(
@@ -464,6 +483,7 @@ pub(super) fn run(
         all_count,
         temporary,
         config,
+        started,
     } = *context;
     let dependencies = dependencies(tests, log)?;
     let resources = load_resources(tests, options, log)?;
@@ -559,6 +579,7 @@ pub(super) fn run(
         columns: Columns::new(tests, options),
         completed: 0,
         stop_time_passed: false,
+        started,
         failed: Vec::new(),
         sender,
     };
@@ -578,6 +599,7 @@ pub(super) fn run(
         if let Some(server) = jobserver.as_mut() {
             start_queued(tests, &mut queued_tests, server, &mut session, &mut running);
         }
+        session.check_stop_time();
         if !session.stop_time_passed && (!options.stop_on_failure || session.failed.is_empty()) {
             let mut occupied = 0usize;
             let mut serial = false;
