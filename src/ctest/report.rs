@@ -907,9 +907,6 @@ fn short_path_to_file(config: &BTreeMap<String, String>, binary: &Path, fname: &
     let bld_rel = crate::util::relative_path(&build_dir, &collapsed);
     let in_src = !src_rel.contains("..");
     let in_bld = !bld_rel.contains("..");
-    if !in_src && !in_bld {
-        return collapsed;
-    }
     let res = if in_src && in_bld {
         if src_rel.len() < bld_rel.len() {
             src_rel
@@ -921,10 +918,17 @@ fn short_path_to_file(config: &BTreeMap<String, String>, binary: &Path, fname: &
     } else {
         bld_rel
     };
-    let mut path = format!("./{}", res.replace('\\', "/"));
-    if path.ends_with('/') {
-        path.pop();
-    }
+    let mut path = if in_src || in_bld {
+        let mut path = format!("./{}", res.replace('\\', "/"));
+        if path.ends_with('/') {
+            path.pop();
+        }
+        path
+    } else {
+        collapsed
+    };
+    // Upstream sanitizes the rendered path for dashboard consumption.
+    path = path.replace([':', ' '], "_");
     path
 }
 
