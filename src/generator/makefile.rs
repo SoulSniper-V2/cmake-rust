@@ -1639,7 +1639,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
         let compile_pdb_shell = shell_path_keep_trailing_slash(
             self.ctx,
-            &maybe_relative_cur(self.ctx, dir, &compile_pdb),
+            &maybe_relative_cur_preserve_slashes(self.ctx, dir, &compile_pdb),
         );
         let target_pdb_shell = shell_path(self.ctx, &target_pdb);
         let defines_var = self.object_defines_var(target, source, &properties);
@@ -2642,7 +2642,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let compile_pdb = gt::target_compile_pdb(self.ctx, target, &config);
         let compile_pdb_shell = shell_path_keep_trailing_slash(
             self.ctx,
-            &maybe_relative_cur(self.ctx, dir, &compile_pdb),
+            &maybe_relative_cur_preserve_slashes(self.ctx, dir, &compile_pdb),
         );
         let vars = vec![
             ("LANGUAGE", "CUDA".to_owned()),
