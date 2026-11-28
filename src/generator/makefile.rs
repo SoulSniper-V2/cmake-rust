@@ -161,13 +161,13 @@ fn shell_path(ctx: &GenCtx<'_>, path: &str) -> String {
 
 fn shell_path_keep_trailing_slash(ctx: &GenCtx<'_>, path: &str) -> String {
     let mut converted = shell_path(ctx, path);
+    if path.ends_with('/') && !converted.ends_with(['/', '\\']) {
+        converted.push(if flavor().windows_shell { '\\' } else { '/' });
+    }
     if flavor().mingw_make && converted.ends_with('\\') {
         // mingw32-make incorrectly interprets a trailing backslash as an
         // escape; upstream avoids it in the compile-PDB directory.
         converted.replace_range(converted.len() - 1.., "/");
-    }
-    if path.ends_with('/') && !converted.ends_with(['/', '\\']) {
-        converted.push(if flavor().windows_shell { '\\' } else { '/' });
     }
     converted
 }
