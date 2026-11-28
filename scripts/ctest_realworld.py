@@ -393,7 +393,18 @@ def run_side(steps, ctest, work, build, snapshot, home, env_base, nfn,
 
 
 def sorted_equal(a, b):
-    return a == b or sorted(a.splitlines()) == sorted(b.splitlines())
+    """Permutation-insensitive comparison for parallel output.
+
+    Besides exact line multisets, also compare with the `N/M` progress
+    counter stripped: in parallel runs the counter reflects completion
+    order, so the same test can appear under different numbers."""
+    if a == b:
+        return True
+    if sorted(a.splitlines()) == sorted(b.splitlines()):
+        return True
+    strip = lambda data: sorted(
+        re.sub(rb"(?m)^\s*\d+/\d+ ", b"", data).splitlines())
+    return strip(a) == strip(b)
 
 
 def process_project(name, spec, args):
@@ -462,21 +473,41 @@ def process_project(name, spec, args):
                                 snapshot, home, env_base, nfn,
                                 args.step_timeout, spec)
                        for _ in range(2 if unstable else 1)]
-        cand = run_side(steps, args.candidate_ctest, work, build, snapshot,
-                        home,
-                        env_base, nfn, args.step_timeout, spec)
+        cand_runs = [run_side(steps, args.candidate_ctest, work, build,
+                              snapshot, home, env_base, nfn,
+                              args.step_timeout, spec)
+                     for _ in range(2 if unstable else 1)]
 
-        keys = sorted(set().union(*[set(r) for r in oracle_runs], set(cand)),
+        keys = sorted(set().union(*[set(r) for r in oracle_runs + cand_runs]),
                       key=str)
         verdict = "PASS"
         unstable_flag = False
         diffs = []
         for key in keys:
             o1 = oracle_runs[0].get(key)
-            oc = cand.get(key)
+            oc = cand_runs[0].get(key)
             if unstable and len(oracle_runs) > 1 and \
                     oracle_runs[1].get(key) != o1:
                 unstable_flag = True
+            if unstable and len(cand_runs) > 1:
+                # Inherently nondeterministic scenarios (parallel
+                # scheduling, millisecond timeouts) let each side vary
+                # run to run.  A key only counts as a real difference
+                # when no oracle/candidate run pair agrees.
+                ovals = [r.get(key) for r in oracle_runs]
+                cvals = [r.get(key) for r in cand_runs]
+                if any(o == c for o in ovals for c in cvals):
+                    continue
+                if any(isinstance(o, bytes) and isinstance(c, bytes)
+                       and sorted_equal(o, c)
+                       for o in ovals for c in cvals):
+                    if verdict == "PASS":
+                        verdict = "ORDER"
+                    diffs.append({"key": str(key), "kind": "order"})
+                    continue
+                verdict = "DIFF"
+                diffs.append({"key": str(key), "kind": "diff"})
+                continue
             if o1 == oc:
                 continue
             if isinstance(o1, bytes) and isinstance(oc, bytes) and \
@@ -500,11 +531,12 @@ def process_project(name, spec, args):
         if verdict in ("DIFF", "ORDER", "UNSTABLE-ORDER") and args.v:
             outdir = work / "outputs" / sname
             outdir.mkdir(parents=True, exist_ok=True)
-            for tag, res in (("oracle", oracle_runs[0]),
-                             ("candidate", cand)):
+            runs = ([("oracle", i, r) for i, r in enumerate(oracle_runs)] +
+                    [("candidate", i, r) for i, r in enumerate(cand_runs)])
+            for tag, run_i, res in runs:
                 for key, val in res.items():
                     if isinstance(val, bytes):
-                        fname = (f"{tag}-{key[0]}-"
+                        fname = (f"{tag}{run_i}-{key[0]}-"
                                  f"{str(key[1]).replace('/', '_')}.bin")
                         (outdir / fname).write_bytes(val)
 
