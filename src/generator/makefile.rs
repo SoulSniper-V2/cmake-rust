@@ -837,7 +837,11 @@ impl<'a> MakefileGenerator<'a> {
             FLAVOR.with(|cell| cell.set(flavor));
         }
         SYMBOLIC_RULE.with(|rule| *rule.borrow_mut() = ctx.var(0, "CMAKE_MAKE_SYMBOLIC_RULE"));
-        super::flags::set_rule_shell_flags(shell_flags(false), flavor().windows_shell);
+        super::flags::set_rule_shell_flags(
+            shell_flags(false),
+            flavor().windows_shell,
+            flavor().msys_shell,
+        );
         Self {
             ctx,
             progress: Vec::new(),

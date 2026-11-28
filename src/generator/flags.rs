@@ -40,13 +40,15 @@ use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_UNIX, escape_for_shell};
 thread_local! {
     static RULE_SHELL_FLAGS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
     static RULE_WINDOWS_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RULE_MSYS_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Install the Makefile flavor's cmOutputConverter shell flags while a
 /// Makefile generator expands its rules. Ninja keeps the NINJA_UNIX default.
-pub(crate) fn set_rule_shell_flags(flags: u32, windows_shell: bool) {
+pub(crate) fn set_rule_shell_flags(flags: u32, windows_shell: bool, msys_shell: bool) {
     RULE_SHELL_FLAGS.with(|cell| cell.set(Some(flags)));
     RULE_WINDOWS_SHELL.with(|cell| cell.set(windows_shell));
+    RULE_MSYS_SHELL.with(|cell| cell.set(msys_shell));
 }
 
 fn rule_shell_flags() -> u32 {
@@ -57,6 +59,10 @@ fn rule_shell_flags() -> u32 {
 
 fn rule_windows_shell() -> bool {
     RULE_WINDOWS_SHELL.with(|cell| cell.get())
+}
+
+fn rule_msys_shell() -> bool {
+    RULE_MSYS_SHELL.with(|cell| cell.get())
 }
 use crate::policy::PolicyStatus;
 use crate::state::Target;
@@ -1075,11 +1081,14 @@ fn shell_with_make_vars(text: &str) -> String {
 /// not rewrite directory separators; cmOutputConverter performs that step
 /// only when converting a path to the shell output format.
 pub(super) fn shell_path_with_make_vars(text: &str) -> String {
-    let mut converted = if rule_windows_shell() {
-        text.replace('/', "\\")
-    } else {
-        text.to_owned()
-    };
+    let mut converted = text.to_owned();
+    if rule_msys_shell() && converted.len() > 2 && converted.as_bytes()[1] == b':' {
+        let drive = converted[..1].to_owned();
+        converted.replace_range(..2, &format!("/{drive}"));
+    }
+    if rule_windows_shell() {
+        converted = converted.replace('/', "\\");
+    }
     if rule_windows_shell()
         && converted.contains([' ', '#'])
         && crate::platform::file_exists(&converted)
