@@ -629,7 +629,9 @@ impl Invocation {
         let mut output = ProcessOutput::new(test, send, self.alternate);
         let mut status = None;
         let mut measurement_start = started;
-        let mut timeout_start = started;
+        // Upstream starts the user timeout clock at the first wait, after
+        // the child has been spawned (kwsysProcess_WaitForData).
+        let mut timeout_start = Instant::now();
         let mut timeout = if self.timeout > 0.0 {
             self.timeout
         } else {
@@ -653,7 +655,10 @@ impl Invocation {
                         }
                     }
                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(2));
+                        // Wake in time to enforce the timeout at its deadline,
+                        // like upstream's select() on the remaining interval.
+                        let remaining = timeout - timeout_start.elapsed().as_secs_f64();
+                        std::thread::sleep(Duration::from_secs_f64(remaining.clamp(0.0, 0.002)));
                     }
                     Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                     Err(_) => eof = true,
@@ -664,7 +669,10 @@ impl Invocation {
             if status.is_none() {
                 status = child.try_wait().ok().flatten();
             }
-            if timeout_start.elapsed().as_secs_f64() >= timeout {
+            // Upstream only enforces the timeout while pipes remain open;
+            // once output is drained and the child has exited the wait
+            // loop returns success without another timeout check.
+            if !(eof && status.is_some()) && timeout_start.elapsed().as_secs_f64() >= timeout {
                 let pid = child.id() as i32;
                 if !expired
                     && status.is_none()
