@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -1145,11 +1145,22 @@ pub(super) fn test_xml(
             property_measurements,
             instrumentation_measurements(binary, &test.name),
         );
-        let labels: BTreeSet<_> = test.list("LABELS").iter().chain(&result.labels).collect();
+        // Static labels retain their property order.  A dynamic
+        // <CTestLabel> insertion sorts the whole upstream vector, but does
+        // not deduplicate labels already present in it.
+        let mut labels = test.list("LABELS").to_vec();
+        if !result.labels.is_empty() {
+            for label in &result.labels {
+                if !labels.iter().any(|item| item == label) {
+                    labels.push(label.clone());
+                }
+            }
+            labels.sort();
+        }
         if !labels.is_empty() {
             xml.push_str("\t\t\t<Labels>\n");
             for label in labels {
-                let _ = writeln!(xml, "\t\t\t\t<Label>{}</Label>", xml_content(label));
+                let _ = writeln!(xml, "\t\t\t\t<Label>{}</Label>", xml_content(&label));
             }
             xml.push_str("\t\t\t</Labels>\n");
         }

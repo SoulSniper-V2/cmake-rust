@@ -62,7 +62,7 @@ def cases():
                  "skipped-regex", "skipped-code", "disabled", "environment", "work-dir",
                  "missing-file", "missing-executable", "timeout", "timeout-partial",
                  "timeout-after-match", "timeout-signal", "no-timeout", "with-properties",
-                 "depender", "large-output", "xml-chars", "xml-invalid"):
+                 "depender", "large-output", "xml-chars", "xml-invalid", "xml-labels"):
         for mode, flags in (("regular", []), ("verbose", ["-V", "--output-on-failure"]),
                             ("junit", ["--output-junit", "junit.xml"]), ("json", ["--show-only=json-v1"])):
             yield "properties", f"{name}/{mode}", [["-R", f"^{name}$", *flags]], {}
