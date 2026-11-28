@@ -80,6 +80,7 @@ def cases():
         ("output-on-failure-env", ["-R", "^fail$"]),
     ):
         yield "properties", name, [flags], {"CTEST_OUTPUT_ON_FAILURE": "ON"} if name.endswith("-env") else {}
+    yield "properties", "stop-time-kathmandu", [["-R", "^pass$", "-V", "--stop-time", "00:00"]], {"TZ": "Asia/Kathmandu"}
     yield "properties", "rerun-failed", [["-R", "^(fail|pass)$"], ["--rerun-failed"]], {}
     for name, flags in (
         ("present", ["-R", "^allocated$"]),

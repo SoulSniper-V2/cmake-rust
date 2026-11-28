@@ -845,7 +845,8 @@ impl Options {
     }
 }
 
-/// Match cmCTest::SetStopTime: interpret the value as a local HH:MM[:SS]
+/// Match cmCTest::SetStopTime, including its upstream whole-hour
+/// local/UTC timezone approximation.  The input is a local HH:MM[:SS]
 /// time today, rolling forward one day when it is already past. An
 /// unparseable value leaves the stop time unset.
 pub(super) fn stop_time(text: &str) -> Option<SystemTime> {
@@ -864,17 +865,38 @@ pub(super) fn stop_time(text: &str) -> Option<SystemTime> {
         return None;
     }
     let now = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: now is a valid time_t and tm is a writable tm.
+    let mut gm_tm: libc::tm = unsafe { std::mem::zeroed() };
+    let mut local_tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: now is a valid time_t and both tm values are writable.
     unsafe {
-        libc::localtime_r(&now, &mut tm);
+        libc::gmtime_r(&now, &mut gm_tm);
+        libc::localtime_r(&now, &mut local_tm);
     }
-    tm.tm_hour = hour;
-    tm.tm_min = minute;
-    tm.tm_sec = second;
-    tm.tm_isdst = -1;
-    // SAFETY: tm is a valid tm with all fields initialized.
-    let stop = unsafe { libc::mktime(&mut tm) };
+    let gm_hour = gm_tm.tm_hour;
+    // SAFETY: gm_tm is a valid tm.  As upstream does, mktime interprets
+    // the UTC broken-down time in the local timezone to infer date wrap.
+    let gm_time = unsafe { libc::mktime(&mut gm_tm) };
+    let local_hour = local_tm.tm_hour;
+    let mut offset_hours = local_hour - gm_hour;
+    if gm_time > now && gm_hour < local_hour {
+        offset_hours -= 24;
+    } else if gm_time < now && gm_hour > local_hour {
+        offset_hours += 24;
+    }
+
+    local_tm.tm_hour = hour;
+    local_tm.tm_min = minute;
+    local_tm.tm_sec = second;
+    local_tm.tm_isdst = 0;
+    // cm_get_date treats a numeric +HH00 zone as seconds west of UTC.
+    // Since upstream formats the signed whole-hour offset in the input,
+    // the UTC conversion adds the negated offset to the local civil time.
+    // SAFETY: local_tm is a valid tm for timegm.
+    let civil = unsafe { libc::timegm(&mut local_tm) };
+    if civil < 0 {
+        return None;
+    }
+    let stop = civil - i64::from(offset_hours) * 3600;
     if stop < 0 {
         return None;
     }
