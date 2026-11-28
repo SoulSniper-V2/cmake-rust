@@ -24,13 +24,10 @@ pub fn main() -> i32 {
         return 1;
     };
     #[cfg(not(windows))]
-    let cwd = std::env::var_os("PWD")
-        .map(|value| crate::bytes::decode_os(&value))
-        .filter(|pwd| {
-            Path::new(pwd).is_absolute()
-                && std::fs::canonicalize(pwd).ok().as_ref() == Some(&current_dir)
-        })
-        .unwrap_or_else(|| current_dir.to_string_lossy().into_owned());
+    let cwd = crate::pathresolver::logical_from_pwd(
+        std::env::var_os("PWD").map(|value| crate::bytes::decode_os(&value)),
+        &current_dir,
+    );
     // InitLogicalWorkingDirectory: kwsys GetCurrentWorkingDirectory
     // (upper-case drive letter, forward slashes), replaced by $PWD when
     // that full path's real path is the same directory.

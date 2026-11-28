@@ -13,6 +13,10 @@ name = "cmake"
 path = "src/main.rs"
 
 [[bin]]
+name = "ctest"
+path = "src/ctest_main.rs"
+
+[[bin]]
 name = "cpack"
 path = "src/bin/cpack.rs"
 

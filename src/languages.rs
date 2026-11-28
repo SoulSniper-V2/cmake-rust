@@ -116,9 +116,8 @@ fn set_language_enabled_maps(interp: &mut Interp, lang: &str) {
 /// `cmGlobalNinjaGenerator::FindMakeProgram`.
 fn find_make_program(interp: &mut Interp) -> bool {
     let current = interp.get_def("CMAKE_MAKE_PROGRAM").map(str::to_owned);
-    let flavor = crate::generator::make_flavor::flavor(
-        interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja"),
-    );
+    let flavor =
+        crate::generator::make_flavor::flavor(interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja"));
     if current.as_deref().is_none_or(util::is_off) {
         // The generator's FindMakeProgramFile.
         let module = flavor.map_or("CMakeNinjaFindMake.cmake", |f| f.find_make_program_file);
@@ -146,8 +145,9 @@ fn find_make_program(interp: &mut Interp) -> bool {
         match output {
             Ok(output) => {
                 let err = String::from_utf8_lossy(&output.stderr).into_owned();
-                let pattern = regex::Regex::new("Program Maintenance Utility Version ([1-9][0-9.]+)")
-                    .expect("valid regex");
+                let pattern =
+                    regex::Regex::new("Program Maintenance Utility Version ([1-9][0-9.]+)")
+                        .expect("valid regex");
                 if let Some(captures) = pattern.captures(&err) {
                     interp.langs.nmake_version = Some(captures[1].to_owned());
                 }

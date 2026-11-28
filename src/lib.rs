@@ -48,3 +48,16 @@ mod timeutil;
 mod util;
 
 pub mod cpack;
+mod ctest;
+
+pub fn cmake_main() -> i32 {
+    stdio::init();
+    let code = cli::main();
+    profiling::finish();
+    code
+}
+
+pub fn ctest_main() -> i32 {
+    stdio::init();
+    ctest::main()
+}

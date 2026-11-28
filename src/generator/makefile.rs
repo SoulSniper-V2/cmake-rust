@@ -2020,7 +2020,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 continue;
             }
             let mut line = shell_path(self.ctx, &argv[0]);
-            evaluated.append_arguments(self.ctx, index, &mut line);
+            evaluated.append_arguments(self.ctx, index, crate::outconv::MAKE_UNIX, &mut line);
             content.push_str(&line);
         }
         content
@@ -2097,7 +2097,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
             let program = shell_path(self.ctx, &program);
             let mut line = format!("{launcher}{program}");
-            evaluated.append_arguments(self.ctx, index, &mut line);
+            evaluated.append_arguments(self.ctx, index, crate::outconv::MAKE_UNIX, &mut line);
             lines.push(line);
         }
         if working_directory != relative_dir {
@@ -4454,7 +4454,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if let Some(extra) = self.ctx.interp.ext.misc.get("cmake-depend-files") {
             lfiles.extend(crate::util::expand_list(extra, false));
         }
-        lfiles.extend(self.ctx.cmake_depend_files.borrow().iter().cloned());
+        lfiles.extend(
+            self.ctx
+                .cmake_depend_files
+                .borrow()
+                .iter()
+                .map(|(_, file)| file.clone()),
+        );
         if let Some((script, stamp)) = &self.ctx.interp.ext.glob_verify {
             lfiles.push(script.clone());
             lfiles.push(stamp.clone());
