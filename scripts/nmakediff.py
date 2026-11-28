@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Differential comparison of two Makefile-generator build trees.
+"""Differential comparison of Makefile-generator build trees.
 
-The trees are normally produced on Windows with the Kitware oracle and the
-Rust candidate.  Paths are normalized in both slash spellings so the trees can
-be copied off the VM before comparison.
+Can compare two existing trees, or configure a selected set of
+tests/projects cases with an oracle and candidate.  Windows paths are
+normalized in both slash spellings, so trees can also be copied off the VM
+before comparison.
 """
 
 import argparse
 import difflib
 import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 BINARY_SUFFIXES = {
@@ -21,6 +25,15 @@ SKIP_NAMES = {
     "embed.manifest",
 }
 SKIP_DIRS = {"CMakeScratch"}
+DEFAULT_CASES = [
+    "basic/c_libs",
+    "makefiles/custom_command_program_relative",
+    "makefiles/custom_command_newline",
+    "makefiles/subdir_shared_codemodel",
+    "install/subdir_dest",
+    "install/dll",
+    "try_compile/static_lib",
+]
 
 
 def variants(path: str) -> list[str]:
@@ -28,24 +41,24 @@ def variants(path: str) -> list[str]:
         return []
     norm = os.path.normpath(path)
     values = {path, norm, norm.replace("\\", "/"), norm.replace("/", "\\")}
-    if norm and norm[1:2] == ":":
+    if len(norm) > 1 and norm[1] == ":":
         values.update({v.lower() for v in list(values)})
     return sorted(values, key=len, reverse=True)
 
 
 def normalize(data: bytes, replacements: list[tuple[str, str]]) -> bytes:
-    # Generated files are UTF-8/ANSI text. Preserve BOMs naturally by decoding
-    # with utf-8-sig and re-emitting one when present.
     bom = data.startswith(b"\xef\xbb\xbf")
     text = data.decode("utf-8-sig", "replace")
     for old, new in replacements:
         for form in variants(old):
             if form:
                 text = text.replace(form, new)
-    # Configure/build-dependent compiler temporary directory names.
-    import re
-    text = re.sub(r"CMakeFiles[/\\]CMakeScratch[/\\]TryCompile-[A-Za-z0-9_.-]+", "CMakeFiles/CMakeScratch/TryCompile", text)
-    # Normalize line endings for comparison only.
+    text = re.sub(
+        r"CMakeFiles[/\\]CMakeScratch[/\\]TryCompile-[A-Za-z0-9_.-]+",
+        "CMakeFiles/CMakeScratch/TryCompile",
+        text,
+    )
+    text = re.sub(r"cmTC_[0-9a-fA-F]+", "cmTC_<RAND>", text)
     text = text.replace("\r\n", "\n")
     encoded = text.encode()
     return (b"\xef\xbb\xbf" if bom else b"") + encoded
@@ -61,45 +74,33 @@ def files(root: Path):
             yield path.relative_to(root)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("oracle", type=Path)
-    parser.add_argument("candidate", type=Path)
-    parser.add_argument("--oracle-tree", default="", help="original VM oracle build path")
-    parser.add_argument("--candidate-tree", default="", help="original VM candidate build path")
-    parser.add_argument("--source-tree", default="", help="original VM source path")
-    parser.add_argument("--oracle-cmake", default="", help="oracle cmake executable path")
-    parser.add_argument("--candidate-cmake", default="", help="candidate cmake executable path")
-    parser.add_argument("--max-files", type=int, default=8)
-    parser.add_argument("--max-lines", type=int, default=180)
-    args = parser.parse_args()
-
+def cmake_replacements(oracle_cmake: str, candidate_cmake: str) -> list[tuple[str, str]]:
     replacements = []
-    if args.oracle_tree:
-        replacements.append((args.oracle_tree, "<BUILD>"))
-    if args.candidate_tree:
-        replacements.append((args.candidate_tree, "<BUILD>"))
-    if args.source_tree:
-        replacements.append((args.source_tree, "<SOURCE>"))
-    for cmake in (args.oracle_cmake, args.candidate_cmake):
+    for cmake in (oracle_cmake, candidate_cmake):
         if cmake:
             replacements.append((cmake, "<CMAKE>"))
-            normalized = os.path.normpath(cmake)
-            parent = os.path.dirname(normalized)
+            parent = os.path.dirname(os.path.normpath(cmake))
             if parent:
                 replacements.append((parent, "<BIN>"))
-    # Replace longer paths first so build-tree executables normalize before
-    # the build-tree prefix or executable basename prefixes can interfere.
-    replacements.sort(key=lambda item: len(item[0]), reverse=True)
+    return replacements
 
-    oracle_files = set(files(args.oracle))
-    candidate_files = set(files(args.candidate))
+
+def compare_trees(
+    oracle: Path,
+    candidate: Path,
+    replacements: list[tuple[str, str]],
+    max_files: int,
+    max_lines: int,
+) -> tuple[bool, str]:
+    replacements = sorted((x for x in replacements if x[0]), key=lambda item: len(item[0]), reverse=True)
+    oracle_files = set(files(oracle))
+    candidate_files = set(files(candidate))
     all_files = sorted(oracle_files | candidate_files, key=str)
     differing = []
     missing = []
     for rel in all_files:
-        left = args.oracle / rel
-        right = args.candidate / rel
+        left = oracle / rel
+        right = candidate / rel
         if rel not in oracle_files or rel not in candidate_files:
             missing.append(rel)
             continue
@@ -108,25 +109,167 @@ def main() -> int:
         if a != b:
             differing.append((rel, a, b))
 
+    out = []
     if not differing and not missing:
-        print(f"PASS {len(all_files)} files identical ({args.oracle} vs {args.candidate})")
-        return 0
-    print(f"FAIL {len(differing)} differing, {len(missing)} missing/extra of {len(all_files)} files")
-    for rel in missing[: args.max_files]:
+        out.append(f"PASS {len(all_files)} files identical ({oracle} vs {candidate})")
+        return True, "\n".join(out)
+    out.append(f"FAIL {len(differing)} differing, {len(missing)} missing/extra of {len(all_files)} files")
+    for rel in missing[:max_files]:
         side = "oracle-only" if rel in oracle_files else "candidate-only"
-        print(f"  {side}: {rel}")
+        out.append(f"  {side}: {rel}")
     shown_lines = 0
-    for rel, a, b in differing[: args.max_files]:
-        print(f"--- {rel}")
+    for rel, a, b in differing[:max_files]:
+        out.append(f"--- {rel}")
         alines = a.decode("utf-8-sig", "replace").splitlines()
         blines = b.decode("utf-8-sig", "replace").splitlines()
         diff = list(difflib.unified_diff(alines, blines, "oracle", "candidate", lineterm=""))
-        for line in diff[: max(0, args.max_lines - shown_lines)]:
-            print(line)
+        remaining = max(0, max_lines - shown_lines)
+        out.extend(diff[:remaining])
         shown_lines += len(diff)
-        if shown_lines >= args.max_lines:
+        if shown_lines >= max_lines:
             break
-    return 1
+    return False, "\n".join(out)
+
+
+def read_args(case: Path) -> list[str]:
+    args_file = case / "args.txt"
+    if not args_file.exists():
+        return []
+    return [line for line in args_file.read_text().splitlines() if line.strip()]
+
+
+def run_capture(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
+    proc = subprocess.run(command, cwd=cwd, env=env, capture_output=True, timeout=600)
+    return proc.returncode, proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace")
+
+
+def configure_case(
+    case: Path,
+    cmake: str,
+    source: Path,
+    build: Path,
+    generator: str,
+    build_too: bool,
+) -> tuple[int, int | None, str]:
+    shutil.copytree(case, source, symlinks=True)
+    build.mkdir(parents=True)
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    command = [cmake, "-S", str(source), "-B", str(build), "-G", generator, *read_args(case)]
+    code, stdout, stderr = run_capture(command, source.parent, env)
+    log = f"$ {' '.join(command)}\nexit={code}\n{stdout}{stderr}\n"
+    build_code = None
+    if build_too and code == 0:
+        make = "nmake" if "NMake" in generator else "make"
+        code2, stdout2, stderr2 = run_capture([make, "/nologo"] if make == "nmake" else [make], build, env)
+        build_code = code2
+        log += f"$ {make}\nexit={code2}\n{stdout2}{stderr2}\n"
+    return code, build_code, log
+
+
+def project_mode(args) -> int:
+    case_root = Path(args.case_root)
+    work_root = Path(args.work_root)
+    passed = 0
+    failed = 0
+    reports = []
+    for case_name in args.cases:
+        case = case_root / case_name
+        if not (case / "CMakeLists.txt").is_file():
+            print(f"FAIL {case_name}: missing {case / 'CMakeLists.txt'}")
+            failed += 1
+            continue
+        root = work_root / case_name
+        if root.exists():
+            shutil.rmtree(root)
+        oracle_build = root / "oracle" / "build"
+        candidate_build = root / "candidate" / "build"
+        oracle_source = root / "oracle" / "src"
+        candidate_source = root / "candidate" / "src"
+        oracle_code, oracle_build_code, oracle_log = configure_case(
+            case, args.oracle_cmake, oracle_source, oracle_build, args.generator, args.build
+        )
+        candidate_code, candidate_build_code, candidate_log = configure_case(
+            case, args.candidate_cmake, candidate_source, candidate_build, args.generator, args.build
+        )
+        replacements = cmake_replacements(args.oracle_cmake, args.candidate_cmake)
+        replacements.extend(
+            [
+                (str(oracle_build), "<BUILD>"),
+                (str(candidate_build), "<BUILD>"),
+                (str(oracle_source), "<SOURCE>"),
+                (str(candidate_source), "<SOURCE>"),
+                (str(root / "oracle"), "<SIDE>"),
+                (str(root / "candidate"), "<SIDE>"),
+            ]
+        )
+        ok, report = compare_trees(
+            oracle_build,
+            candidate_build,
+            replacements,
+            args.max_files,
+            args.max_lines,
+        )
+        if oracle_code != candidate_code:
+            ok = False
+            report += f"\nconfigure exit differs: oracle={oracle_code} candidate={candidate_code}"
+        if args.build and oracle_build_code != candidate_build_code:
+            ok = False
+            report += f"\nbuild exit differs: oracle={oracle_build_code} candidate={candidate_build_code}"
+        if ok:
+            passed += 1
+            print(f"PASS {case_name} (configure={candidate_code}" + (f", build={candidate_build_code}" if args.build else "") + ")")
+        else:
+            failed += 1
+            print(f"FAIL {case_name}")
+            reports.append(f"===== {case_name} =====\n{report}")
+        (root / "oracle-configure.log").write_text(oracle_log, errors="replace")
+        (root / "candidate-configure.log").write_text(candidate_log, errors="replace")
+    print(f"{passed}/{passed + failed} project cases passed")
+    if reports:
+        print("\n" + "\n".join(reports))
+    return 1 if failed else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("oracle", type=Path, nargs="?")
+    parser.add_argument("candidate", type=Path, nargs="?")
+    parser.add_argument("--oracle-tree", default="", help="original VM oracle build path")
+    parser.add_argument("--candidate-tree", default="", help="original VM candidate build path")
+    parser.add_argument("--source-tree", default="", help="original VM source path")
+    parser.add_argument("--oracle-cmake", default="", help="oracle cmake executable path")
+    parser.add_argument("--candidate-cmake", default="", help="candidate cmake executable path")
+    parser.add_argument("--case-root", default="", help="tests/projects root for project mode")
+    parser.add_argument("--work-root", default="", help="scratch root for project mode")
+    parser.add_argument("--cases", nargs="+", default=[], help="project case paths relative to --case-root")
+    parser.add_argument("--default-cases", action="store_true", help="use the representative NMake case set")
+    parser.add_argument("--generator", default="NMake Makefiles")
+    parser.add_argument("--build", action="store_true", help="also build generated project trees")
+    parser.add_argument("--max-files", type=int, default=8)
+    parser.add_argument("--max-lines", type=int, default=180)
+    args = parser.parse_args()
+
+    if args.default_cases:
+        args.cases.extend(case for case in DEFAULT_CASES if case not in args.cases)
+    if args.cases:
+        if not args.case_root or not args.work_root or not args.oracle_cmake or not args.candidate_cmake:
+            parser.error("project mode needs --case-root, --work-root, --oracle-cmake and --candidate-cmake")
+        return project_mode(args)
+
+    if args.oracle is None or args.candidate is None:
+        parser.error("existing-tree mode needs oracle and candidate directories")
+    replacements = cmake_replacements(args.oracle_cmake, args.candidate_cmake)
+    replacements.extend(
+        [
+            (args.oracle_tree, "<BUILD>"),
+            (args.candidate_tree, "<BUILD>"),
+            (args.source_tree, "<SOURCE>"),
+        ]
+    )
+    ok, report = compare_trees(args.oracle, args.candidate, replacements, args.max_files, args.max_lines)
+    print(report)
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
