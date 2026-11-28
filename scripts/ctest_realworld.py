@@ -42,16 +42,25 @@ SRC_ROOTS = [Path("/tmp/rw2-src"), Path("/tmp/cmake-corpus-sweep/src")]
 # args, "gen": generator override, "build_config": --config for build,
 # "ctest_config": -C value marking a multi-config project, "full_run": bool,
 # "ignore_files": fnmatch patterns for test-generated side-effect files that
-# are inherently variable (git repos, scratch build trees), "skip": reason}
+# are inherently variable (git repos, scratch build trees), "all_unstable":
+# bool marking every scenario run-to-run variable, "normalize": extra
+# (bytes-regex, replacement) pairs for project-specific variable output,
+# "skip": reason}
 PROJECTS = {
-    "doctest": {"args": ["-DDOCTEST_WITH_TESTS=ON"]},
+    "doctest": {"args": ["-DDOCTEST_WITH_TESTS=ON"], "all_unstable": True},
     "frozen": {},
     "utfcpp": {"args": ["-DUTF8CPP_ENABLE_TESTS=ON"]},
     "tinygltf": {},
     "jansson": {},
     "libzip": {},
     "minizip-ng": {"args": ["-DMZ_BUILD_TESTS=ON"]},
-    "quill": {"args": ["-DQUILL_BUILD_TESTS=ON"]},
+    "quill": {"args": ["-DQUILL_BUILD_TESTS=ON"], "all_unstable": True,
+              # quill's threaded backend logs wall-clock-dependent thread
+              # ids and backpressure counts that vary every run.
+              "normalize": [
+                  (rb"\bthread \d+\b", b"thread <T>"),
+                  (rb"(?m)^[^\n]*Quill INFO: Experienced \d+ blocking "
+                   rb"occurrences[^\n]*\n?", b"")]},
     "catch2-v2": {},
     "csv-parser": {},
     "cpp-httplib": {"args": ["-DHTTPLIB_TEST=ON"]},
@@ -438,8 +447,14 @@ def process_project(name, spec, args):
     env_base = dict(os.environ)
     env_base.update({"HOME": str(home), "TZ": "UTC"})
 
+    extra_norm = [(re.compile(p), r)
+                  for p, r in spec.get("normalize", [])]
+
     def nfn(data, path):
-        return normalize(data, work, path, src, args.cmake)
+        data = normalize(data, work, path, src, args.cmake)
+        for pattern, replacement in extra_norm:
+            data = pattern.sub(replacement, data)
+        return data
 
     probe_file = work / "probe.json"
     if args.reprobe or not probe_file.exists():
@@ -465,6 +480,11 @@ def process_project(name, spec, args):
     ensure_snapshot(build, snapshot, work)
 
     scenarios = build_scenarios(names, labels, spec)
+    if spec.get("all_unstable"):
+        # Some projects contain tests whose own output is nondeterministic
+        # (e.g. doctest's threaded test case); treat every scenario as
+        # run-to-run variable.
+        scenarios = [(n, s, True) for n, s, _u in scenarios]
     report = {"project": name, "status": "OK", "tests": len(names),
               "labels": labels[:20], "scenarios": {}}
 
@@ -504,6 +524,19 @@ def process_project(name, spec, args):
                     if verdict == "PASS":
                         verdict = "ORDER"
                     diffs.append({"key": str(key), "kind": "order"})
+                    continue
+                o0 = ovals[0]
+                oracle_consistent = all(
+                    o == o0 or (isinstance(o, bytes)
+                                and isinstance(o0, bytes)
+                                and sorted_equal(o, o0))
+                    for o in ovals)
+                if not oracle_consistent:
+                    # The oracle cannot reproduce this key itself (e.g.
+                    # which tests hit a 1 ms timeout), so candidate
+                    # variance here is inherent noise, not a divergence.
+                    unstable_flag = True
+                    diffs.append({"key": str(key), "kind": "noise"})
                     continue
                 verdict = "DIFF"
                 diffs.append({"key": str(key), "kind": "diff"})

@@ -757,11 +757,11 @@ impl Invocation {
                         unsafe {
                             libc::kill(-pid, libc::SIGKILL);
                         }
-                    } else {
-                        // The direct child is gone but a descendant still holds the
-                        // output pipe open.  cmProcess drops the pipe at timeout.
-                        eof = true;
                     }
+                    // cmProcess::OnTimeout resets the pipe reader when the
+                    // timeout expires, discarding output still buffered in
+                    // the pipe; only already-consumed output is kept.
+                    eof = true;
                     timeout_signal = None;
                     timeout = f64::INFINITY;
                 }
