@@ -188,7 +188,10 @@ def normalize(data, work, path):
     data = data.replace(os.fsencode(ORACLE), b"<CMAKE>")
     data = data.replace(os.fsencode(ORACLE.resolve()), b"<CMAKE>")
     data = data.replace(os.fsencode(ROOT / "target/release/cmake"), b"<CMAKE>")
-    data = re.sub(rb"(?<= )\d+\.\d+(?= sec\b)", b"<SECONDS>", data)
+    # Wall-clock durations print with %6.2f-style padding whose width
+    # depends on the magnitude, so consume the padding as well.
+    data = re.sub(rb" +\d+\.\d+(?= sec\b)", b" <SECONDS>", data)
+    data = re.sub(rb"(?<=Test timeout computed to be: )\d+", b"<MS>", data)
     data = re.sub(rb"(?m)(?<=: )\w{3} \d{2} \d{2}:\d{2} UTC$", b"<DATETIME>", data)
     data = re.sub(rb"(?m)(?<=time elapsed: )\d\d:\d\d:\d\d$", b"<DURATION>", data)
     data = re.sub(rb"(?<=\()\d+\.\d+(?=s\))", b"<SECONDS>", data)
