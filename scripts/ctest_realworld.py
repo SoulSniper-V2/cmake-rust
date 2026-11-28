@@ -76,7 +76,9 @@ PROJECTS = {
     "cJSON": {},
     "yaml-cpp": {"args": ["-DYAML_CPP_BUILD_TESTS=ON"]},
     "fmt": {"args": ["-DFMT_TEST=ON"]},
-    "spdlog": {"args": ["-DSPDLOG_BUILD_TESTS=ON"]},
+    # spdlog's tests log wall-clock timestamps and run-varying seeds;
+    # variable-length fields also shift the 1 KiB JUnit truncation point.
+    "spdlog": {"args": ["-DSPDLOG_BUILD_TESTS=ON"], "all_unstable": True},
     "nlohmann-json": {"ignore_files": ["json_test_data/.git/*", "tests/cmake_*"]},
     "zstd": {"src": "zstd/build/cmake"},
     "libpng": {},
