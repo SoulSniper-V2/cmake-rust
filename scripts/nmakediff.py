@@ -9,6 +9,7 @@ before comparison.
 
 import argparse
 import difflib
+import ntpath
 import os
 import re
 import shutil
@@ -39,7 +40,7 @@ DEFAULT_CASES = [
 def variants(path: str) -> list[str]:
     if not path:
         return []
-    norm = os.path.normpath(path)
+    norm = ntpath.normpath(path)
     values = {path, norm, norm.replace("\\", "/"), norm.replace("/", "\\")}
     if len(norm) > 1 and norm[1] == ":":
         values.update({v.lower() for v in list(values)})
