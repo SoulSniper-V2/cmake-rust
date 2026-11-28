@@ -138,7 +138,8 @@ pub fn find_cmake_root() -> Option<String> {
         return Some(crate::cache::convert_to_unix_slashes(&root));
     }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let bin = exe.parent()?;
+    let exe = crate::platform::executable_path_string(&exe);
+    let bin = std::path::Path::new(&exe).parent()?;
     let prefix = bin.parent()?;
     let candidate = prefix.join(format!(
         "share/cmake-{}.{}",
