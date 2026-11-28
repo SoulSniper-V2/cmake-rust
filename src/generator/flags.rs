@@ -1075,11 +1075,17 @@ fn shell_with_make_vars(text: &str) -> String {
 /// not rewrite directory separators; cmOutputConverter performs that step
 /// only when converting a path to the shell output format.
 fn shell_path_with_make_vars(text: &str) -> String {
-    let converted = if rule_windows_shell() {
+    let mut converted = if rule_windows_shell() {
         text.replace('/', "\\")
     } else {
         text.to_owned()
     };
+    if rule_windows_shell()
+        && converted.contains([' ', '#'])
+        && crate::platform::file_exists(&converted)
+    {
+        converted = crate::platform::short_path(&converted);
+    }
     shell_with_make_vars(&converted)
 }
 

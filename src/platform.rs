@@ -8,6 +8,8 @@ use std::io;
 
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
+#[cfg(windows)]
+use std::os::windows::ffi::OsStringExt;
 
 pub const ACCESS_READ: i32 = 4;
 pub const ACCESS_WRITE: i32 = 2;
@@ -37,6 +39,40 @@ pub fn executable_path_string(path: &std::path::Path) -> String {
     #[cfg(not(windows))]
     {
         text.into_owned()
+    }
+}
+
+/// `cmsys::SystemTools::GetShortPath`: resolve an existing Windows path to
+/// its 8.3 form when the volume provides one. Other platforms return input.
+pub fn short_path(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Storage::FileSystem::GetShortPathNameW;
+        let unquoted = if path.len() > 1 && path.starts_with('"') && path.ends_with('"') {
+            &path[1..path.len() - 1]
+        } else {
+            path
+        };
+        let wide = wide_os(unquoted, true);
+        // SAFETY: null output queries the required buffer length.
+        let needed = unsafe { GetShortPathNameW(wide.as_ptr(), std::ptr::null_mut(), 0) } as usize;
+        if needed != 0 {
+            let mut buffer = vec![0u16; needed];
+            // SAFETY: buffer is writable for `needed` UTF-16 code units and
+            // wide is a valid NUL-terminated input string.
+            let written =
+                unsafe { GetShortPathNameW(wide.as_ptr(), buffer.as_mut_ptr(), needed as u32) }
+                    as usize;
+            if written != 0 && written < buffer.len() {
+                buffer.truncate(written);
+                return crate::bytes::decode_os(std::ffi::OsString::from_wide(&buffer).as_os_str());
+            }
+        }
+        unquoted.to_owned()
+    }
+    #[cfg(not(windows))]
+    {
+        path.to_owned()
     }
 }
 

@@ -4092,13 +4092,12 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             TargetKind::ObjectLibrary | TargetKind::InterfaceLibrary
         ) {
             artifacts.push(format!("{directory}/{}", names.pdb));
-            artifacts.push(gt::full_path(
-                self.ctx,
-                target,
-                &config,
-                ArtifactType::Runtime,
-                false,
-            ));
+            let runtime_path =
+                gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, false);
+            artifacts.push(runtime_path.clone());
+            if cfg!(windows) {
+                artifacts.push(format!("{runtime_path}.manifest"));
+            }
             if !names.shared_object.is_empty() {
                 artifacts.push(format!("{directory}/{}", names.shared_object));
             }
@@ -5160,12 +5159,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         apply_instrumentation_variable(self.ctx, &mut out);
         out.push_str("#=============================================================================\n# Targets provided globally by CMake.\n\n");
         let cmake = shell_path(self.ctx, &self.ctx.interp.cmake_command);
-        let tool_dir = self
-            .ctx
-            .interp
-            .cmake_command
-            .rsplit_once('/')
-            .map_or("", |(d, _)| d);
+        let tool_dir = crate::util::filename_path(&self.ctx.interp.cmake_command);
         let exe_suffix = crate::configure::host_executable_suffix();
         let ctest = format!("{tool_dir}/ctest{exe_suffix}");
         let cpack = format!("{tool_dir}/cpack{exe_suffix}");

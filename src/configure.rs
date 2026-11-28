@@ -187,6 +187,15 @@ pub fn add_cmake_paths(interp: &mut Interp) {
             .cache
             .add(name, Some(&value), Some(help), CacheType::Internal);
     }
+    let cmake_gui = format!("{directory}/cmake-gui{exe_suffix}");
+    if crate::platform::file_exists(&cmake_gui) {
+        interp.cache.add(
+            "CMAKE_EDIT_COMMAND",
+            Some(&cmake_gui),
+            Some("Path to cache edit program executable."),
+            CacheType::Internal,
+        );
+    }
 }
 
 pub fn add_default_definitions(interp: &mut Interp) {
