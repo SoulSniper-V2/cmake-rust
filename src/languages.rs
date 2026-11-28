@@ -307,6 +307,11 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
         }
     }
     if interp.get_def("CMAKE_SYSTEM").is_none() {
+        #[cfg(windows)]
+        interp.set_def(
+            "CMAKE_HOST_SYSTEM_VERSION",
+            crate::platform::windows_version_string(),
+        );
         if let Some(path) = modules_file(interp, "CMakeDetermineSystem.cmake") {
             read(interp, &path);
         }

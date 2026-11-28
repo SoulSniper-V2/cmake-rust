@@ -25,6 +25,31 @@ pub(crate) fn wide_os(value: &str, nul: bool) -> Vec<u16> {
     wide
 }
 
+/// `cmSystemTools::GetSystemName` for the host platform.
+pub fn system_name() -> &'static str {
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "macos") {
+        "Darwin"
+    } else {
+        "Linux"
+    }
+}
+
+/// `cmSystemTools::GetWindowsVersion` formatted as `major.minor.build`.
+#[cfg(windows)]
+pub fn windows_version_string() -> String {
+    use windows_sys::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOEXW};
+    let mut info: OSVERSIONINFOEXW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+    // SAFETY: `info` is a valid version-info structure whose size field is set.
+    unsafe { GetVersionExW((&raw mut info).cast()) };
+    format!(
+        "{}.{}.{}",
+        info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber
+    )
+}
+
 /// `cmsys::Encoding::ToWindowsExtendedPath` as a NUL-terminated wide string.
 #[cfg(windows)]
 pub(crate) fn wide_extended_path(value: &str) -> Vec<u16> {

@@ -192,24 +192,24 @@ pub fn add_default_definitions(interp: &mut Interp) {
     interp.set_def("CMAKE_TWEAK_VERSION", "0");
     interp.set_def("CMAKE_VERSION", crate::interp::VERSION_STRING);
     interp.set_def("CMAKE_FILES_DIRECTORY", "/CMakeFiles");
-    interp.set_def("CMAKE_HOST_EXECUTABLE_SUFFIX", "");
+    let host_system_name = crate::platform::system_name();
+    interp.set_def("CMAKE_HOST_SYSTEM_NAME", host_system_name);
+    if host_system_name == "Windows" {
+        interp.set_def("WIN32", "1");
+        interp.set_def("CMAKE_HOST_WIN32", "1");
+        interp.set_def("CMAKE_HOST_EXECUTABLE_SUFFIX", ".exe");
+    } else {
+        interp.set_def("UNIX", "1");
+        interp.set_def("CMAKE_HOST_UNIX", "1");
+        interp.set_def("CMAKE_HOST_EXECUTABLE_SUFFIX", "");
+    }
     if cfg!(target_os = "macos") {
         interp.set_def("CMAKE_HOST_APPLE", "1");
         interp.set_def("APPLE", "1");
-    } else {
+    } else if cfg!(unix) {
         interp.set_def("CMAKE_HOST_LINUX", "1");
         interp.set_def("LINUX", "1");
     }
-    interp.set_def("CMAKE_HOST_UNIX", "1");
-    interp.set_def("UNIX", "1");
-    interp.set_def(
-        "CMAKE_HOST_SYSTEM_NAME",
-        if cfg!(target_os = "macos") {
-            "Darwin"
-        } else {
-            "Linux"
-        },
-    );
 }
 
 /// `cmake::ProcessCacheArg`.
