@@ -3501,17 +3501,17 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         out: &mut String,
     ) {
         let clean = format!("{support_rel_top}/clean");
-        let mut command = format!("$(CMAKE_COMMAND) -P {support_rel_cur}/cmake_clean.cmake");
-        if target.makefile != 0 {
-            command = format!(
-                "cd {} && {command}",
-                shell_path(
-                    self.ctx,
-                    &self.ctx.interp.makefiles[target.makefile].binary_dir
-                )
-            );
-        }
-        write_make_rule(out, None, &clean, &[], &[command], true);
+        let command = format!("$(CMAKE_COMMAND) -P {support_rel_cur}/cmake_clean.cmake");
+        let commands = create_cd_commands(
+            self.ctx,
+            vec![command],
+            &self.ctx.interp.makefiles[target.makefile]
+                .binary_dir
+                .clone(),
+            &self.ctx.interp.home_binary,
+            0,
+        );
+        write_make_rule(out, None, &clean, &[], &commands, true);
         let dep_target = format!("{support_rel_top}/depend");
         let mut depend_inputs: Vec<String> = custom_outputs
             .iter()
@@ -3521,6 +3521,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         depend_inputs.dedup();
         let mf = &self.ctx.interp.makefiles[target.makefile];
         let mut command = String::new();
+        #[cfg(not(windows))]
         command.push_str(&format!(
             "cd {} && ",
             shell_path(self.ctx, &self.ctx.interp.home_binary)
