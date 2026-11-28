@@ -110,6 +110,13 @@ def compare_trees(
             continue
         a = normalize(left.read_bytes(), replacements)
         b = normalize(right.read_bytes(), replacements)
+        if str(rel).replace("\\", "/") == "CMakeFiles/CMakeRuleHashes.txt":
+            # Rule hashes cover absolute build and tool paths before
+            # normalization. Their rows, order, and count remain compared;
+            # digest bytes are inherently installation dependent when two
+            # separate prefixes are compared.
+            a = re.sub(rb"(?m)^[0-9a-f]{32}(?= )", b"<RULE-HASH>", a)
+            b = re.sub(rb"(?m)^[0-9a-f]{32}(?= )", b"<RULE-HASH>", b)
         if a != b:
             differing.append((rel, a, b))
 
