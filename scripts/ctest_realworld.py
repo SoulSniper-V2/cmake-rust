@@ -123,8 +123,10 @@ def normalize(data, work, path, src, oracle_prefix):
 
 
 def normalize_key(rel):
-    """Normalize inherently variable file names (random tmp suffixes)."""
-    return re.sub(r"tmp[0-9a-f]{5}\b", "tmp<RAND>", rel)
+    """Normalize inherently variable file names (random tmp suffixes,
+    dashboard run timestamps)."""
+    rel = re.sub(r"tmp[0-9a-f]{5}\b", "tmp<RAND>", rel)
+    return re.sub(r"\d{8}-\d{4}", "<STAMP>", rel)
 
 
 def reset_tree(snapshot, build):
@@ -288,8 +290,11 @@ def build_scenarios(names, labels, spec):
             ("run-mc-error", [step(["-C", "Release", "-N"])]),
         ]
         for sname, steps in run_steps:
-            unstable = any("-j" in st["args"] or "--parallel" in st["args"]
-                           for st in steps)
+            unstable = any(
+                "-j" in st["args"] or "--parallel" in st["args"]
+                or "CTEST_PARALLEL_LEVEL" in st["env"]
+                or ("--timeout" in st["args"] and "0.001" in st["args"])
+                for st in steps)
             scenarios.append((sname, steps, unstable))
 
         scenarios.append(("rerun-failed", [

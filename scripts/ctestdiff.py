@@ -194,6 +194,9 @@ def normalize(data, work, path):
     data = re.sub(rb"\d{8}-\d{4}", b"<STAMP>", data)
     data = re.sub(rb"(?<=Performing coverage: )\d+", b"<CLOCK>", data)
     data = re.sub(rb"(?<=after )\d+(?= ms: Could not connect)", b"<MS>", data)
+    data = re.sub(
+        rb"\(\d+(?:\.\d+)? ?(?:ms|s|us|\xc2\xb5s|ns|min)\b[^)]*\)",
+        b"(<DUR>)", data)
     if path.name == "CTestCostData.txt":
         values, found, rest = data.partition(b"---\n")
         # A zero cost with zero runs is part of the scheduling state.
