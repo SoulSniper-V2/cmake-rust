@@ -5384,32 +5384,34 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 format!("{dir_rel}/{rule}")
             }
         };
-        let cdroot = if dir == 0 {
-            String::new()
-        } else {
-            format!(
-                "cd {} && ",
-                shell_path(self.ctx, &self.ctx.interp.home_binary)
+        let cd_to_root = |commands: Vec<String>| {
+            create_cd_commands(
+                self.ctx,
+                commands,
+                &self.ctx.interp.home_binary,
+                &cur_binary,
+                0,
             )
         };
+        let mut all_commands = vec![
+            format!(
+                "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
+                quote_output_path(&shell_separators(&format!(
+                    "{cur_binary}//CMakeFiles/progress.marks"
+                )))
+            ),
+            recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("all")),
+        ];
+        all_commands = cd_to_root(all_commands);
+        all_commands.push(format!(
+            "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"
+        ));
         write_make_rule(
             &mut out,
             Some("The main all target"),
             "all",
             &regenerate_dep,
-            &[
-                format!(
-                    "{cdroot}$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
-                    quote_output_path(&shell_separators(&format!(
-                        "{cur_binary}//CMakeFiles/progress.marks"
-                    )))
-                ),
-                format!(
-                    "{cdroot}{}",
-                    recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("all"))
-                ),
-                format!("$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"),
-            ],
+            &all_commands,
             true,
         );
         let codegen_enabled = self
@@ -5424,19 +5426,22 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 Some("The main codegen target"),
                 "codegen",
                 &regenerate_dep,
-                &[
-                    format!(
-                        "{cdroot}$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
-                        quote_output_path(&shell_separators(&format!(
-                            "{cur_binary}//CMakeFiles/progress.marks"
-                        )))
-                    ),
-                    format!(
-                        "{cdroot}{}",
-                        recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("codegen"))
-                    ),
-                    format!("$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"),
-                ],
+                &{
+                    let mut commands = vec![
+                        format!(
+                            "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
+                            quote_output_path(&shell_separators(&format!(
+                                "{cur_binary}//CMakeFiles/progress.marks"
+                            )))
+                        ),
+                        recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("codegen")),
+                    ];
+                    commands = cd_to_root(commands);
+                    commands.push(format!(
+                        "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"
+                    ));
+                    commands
+                },
                 true,
             );
         }
@@ -5445,10 +5450,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             Some("The main clean target"),
             "clean",
             &[],
-            &[format!(
-                "{cdroot}{}",
-                recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("clean"))
-            )],
+            &cd_to_root(vec![recursive_make_call(
+                self.ctx,
+                "CMakeFiles/Makefile2",
+                &recurse("clean"),
+            )]),
             true,
         );
         write_make_rule(
@@ -5464,10 +5470,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             Some("Prepare targets for installation."),
             "preinstall",
             &["all".into()],
-            &[format!(
-                "{cdroot}{}",
-                recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("preinstall"))
-            )],
+            &cd_to_root(vec![recursive_make_call(
+                self.ctx,
+                "CMakeFiles/Makefile2",
+                &recurse("preinstall"),
+            )]),
             true,
         );
         write_make_rule(
@@ -5475,16 +5482,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             Some("Prepare targets for installation."),
             "preinstall/fast",
             &[],
-            &[format!(
-                "{cdroot}{}",
-                recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("preinstall"))
-            )],
+            &cd_to_root(vec![recursive_make_call(
+                self.ctx,
+                "CMakeFiles/Makefile2",
+                &recurse("preinstall"),
+            )]),
             true,
         );
-        let depend_commands = check_build_system_commands(self.ctx, "CMakeFiles/Makefile.cmake", 1)
-            .into_iter()
-            .map(|command| format!("{cdroot}{command}"))
-            .collect::<Vec<_>>();
+        let depend_commands = cd_to_root(check_build_system_commands(
+            self.ctx,
+            "CMakeFiles/Makefile.cmake",
+            1,
+        ));
         if regenerate {
             write_make_rule(
                 &mut out,
@@ -5552,14 +5561,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                                 Some("Convenience name for target."),
                                 &format!("{r}/rule"),
                                 &[],
-                                &[format!(
-                                    "{cdroot}{}",
-                                    recursive_make_call(
-                                        self.ctx,
-                                        "CMakeFiles/Makefile2",
-                                        &format!("{r}/rule"),
-                                    )
-                                )],
+                                &cd_to_root(vec![recursive_make_call(
+                                    self.ctx,
+                                    "CMakeFiles/Makefile2",
+                                    &format!("{r}/rule"),
+                                )]),
                                 true,
                             );
                             write_make_rule(
@@ -5576,14 +5582,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                             Some("fast build rule for target."),
                             &format!("{}/fast", t.name),
                             &[],
-                            &[format!(
-                                "{cdroot}{}",
-                                recursive_make_call(
-                                    self.ctx,
-                                    &format!("{r}/build.make"),
-                                    &format!("{r}/build"),
-                                )
-                            )],
+                            &cd_to_root(vec![recursive_make_call(
+                                self.ctx,
+                                &format!("{r}/build.make"),
+                                &format!("{r}/build"),
+                            )]),
                             true,
                         );
                     }
@@ -5691,19 +5694,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             } else {
                 output.to_owned()
             };
-            let commands: Vec<String> = entries
-                .iter()
-                .map(|(target_dir, _)| {
-                    format!(
-                        "{cdroot}{}",
+            let commands: Vec<String> = cd_to_root(
+                entries
+                    .iter()
+                    .map(|(target_dir, _)| {
                         recursive_make_call(
                             self.ctx,
                             &format!("{target_dir}/build.make"),
                             &format!("{target_dir}/{output}"),
                         )
-                    )
-                })
-                .collect();
+                    })
+                    .collect(),
+            );
             write_make_rule(out, Some(comment), output, &[], &commands, true);
             help_target
         };
@@ -5818,10 +5820,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         for o in help_objects {
             let _ = writeln!(out, "\t@{}", self.echo(&format!("... {o}"), "", None));
         }
-        let check_commands = check_build_system_commands(self.ctx, "CMakeFiles/Makefile.cmake", 0)
-            .iter()
-            .map(|command| format!("\t{cdroot}{command}\n"))
-            .collect::<String>();
+        let check_commands = cd_to_root(check_build_system_commands(
+            self.ctx,
+            "CMakeFiles/Makefile.cmake",
+            0,
+        ))
+        .iter()
+        .map(|command| format!("\t{command}\n"))
+        .collect::<String>();
         out.push_str(".PHONY : help\n\n\n\n#=============================================================================\n# Special targets to cleanup operation of make.\n\n");
         if regenerate {
             out.push_str(&format!("# Special rule to run CMake to check the build system integrity.\n# No rule that depends on this can have commands that come from listfiles\n# because they might be regenerated.\ncmake_check_build_system:\n{check_commands}.PHONY : cmake_check_build_system\n\n"));
