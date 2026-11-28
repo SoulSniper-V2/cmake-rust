@@ -616,6 +616,43 @@ fn unix_output_path(path: &str) -> String {
     result
 }
 
+/// Whether this generator writes its makefiles as UTF-8 with a BOM
+/// (`cmGlobalNMakeMakefileGenerator::GetMakefileEncoding`; NMake 9+).
+fn makefile_utf8_bom(ctx: &GenCtx<'_>) -> bool {
+    flavor().name == "NMake Makefiles"
+        && ctx
+            .interp
+            .langs
+            .nmake_version
+            .as_deref()
+            .and_then(|version| version.split('.').next())
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 9)
+}
+
+fn encoded_makefile_bytes(ctx: &GenCtx<'_>, text: &str) -> Vec<u8> {
+    let encoded = crate::bytes::encode(text);
+    if makefile_utf8_bom(ctx) {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(encoded.as_ref());
+        bytes
+    } else {
+        encoded.into_owned()
+    }
+}
+
+fn write_encoded_makefile(ctx: &GenCtx<'_>, path: &Path, text: &str) -> std::io::Result<()> {
+    crate::fsutil::write_if_different_bytes(path, &encoded_makefile_bytes(ctx, text))
+}
+
+fn write_encoded_makefile_generated(
+    ctx: &GenCtx<'_>,
+    path: &Path,
+    text: &str,
+) -> std::io::Result<()> {
+    crate::fsutil::write_generated_bytes(path, &encoded_makefile_bytes(ctx, text))
+}
+
 /// Apply the makefile dialect's include and line-continuation directives
 /// to a completed rule file.  Unix make already uses `include` and `\`.
 fn flavor_makefile_text(text: &str) -> String {
@@ -1244,7 +1281,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &mut build,
         );
         let path = format!("{support}/build.make");
-        let _ = crate::fsutil::write_if_different(Path::new(&path), &flavor_makefile_text(&build));
+        let _ = write_encoded_makefile(self.ctx, Path::new(&path), &flavor_makefile_text(&build));
         self.write_flags(target);
         self.write_depend_info(target, &impl_depends);
         self.write_dependency_placeholders(&support, compiler_depends, &target.name);
@@ -3593,7 +3630,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
         }
         let path = format!("{}/flags.make", gt::support_directory(self.ctx, target));
-        let _ = crate::fsutil::write_if_different(Path::new(&path), &out);
+        let _ = write_encoded_makefile(self.ctx, Path::new(&path), &out);
     }
 
     fn have_fortran_sources(&self, target: &Target) -> bool {
@@ -3908,20 +3945,25 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let depend = &format!(
             "# Empty dependencies file for {target_name}.\n# This may be replaced when dependencies are built.\n"
         );
-        let _ =
-            crate::fsutil::write_if_different(Path::new(&format!("{support}/depend.make")), depend);
+        let _ = write_encoded_makefile(
+            self.ctx,
+            Path::new(&format!("{support}/depend.make")),
+            depend,
+        );
         if compiler {
             let compiler_make = &format!(
                 "# Empty compiler generated dependencies file for {target_name}.\n# This may be replaced when dependencies are built.\n"
             );
-            let _ = crate::fsutil::write_if_different(
+            let _ = write_encoded_makefile(
+                self.ctx,
                 Path::new(&format!("{support}/compiler_depend.make")),
                 compiler_make,
             );
             let ts = &format!(
                 "# CMAKE generated file: DO NOT EDIT!\n# Timestamp file for compiler generated dependencies management for {target_name}.\n"
             );
-            let _ = crate::fsutil::write_if_different(
+            let _ = write_encoded_makefile(
+                self.ctx,
                 Path::new(&format!("{support}/compiler_depend.ts")),
                 ts,
             );
@@ -4239,14 +4281,16 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let depend = "# Empty custom commands generated dependencies file for ".to_string()
             + &target.name
             + ".\n# This may be replaced when dependencies are built.\n";
-        let _ = crate::fsutil::write_if_different(
+        let _ = write_encoded_makefile(
+            self.ctx,
             Path::new(&format!("{support}/compiler_depend.make")),
             &depend,
         );
         let ts = "# CMAKE generated file: DO NOT EDIT!\n# Timestamp file for custom commands dependencies management for ".to_string()
             + &target.name
             + ".\n";
-        let _ = crate::fsutil::write_if_different(
+        let _ = write_encoded_makefile(
+            self.ctx,
             Path::new(&format!("{support}/compiler_depend.ts")),
             &ts,
         );
@@ -5054,7 +5098,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             ));
         }
         let path = format!("{}/CMakeFiles/Makefile2", self.ctx.interp.home_binary);
-        let _ = crate::fsutil::write_generated(Path::new(&path), &out);
+        let _ = write_encoded_makefile_generated(self.ctx, Path::new(&path), &out);
     }
 
     fn object_keeps_source_extension(&self, target: &Target, source: &gt::SourceInfo) -> bool {
@@ -5769,9 +5813,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
         let path = format!("{}/Makefile", self.ctx.interp.makefiles[dir].binary_dir);
         if dir == 0 {
-            let _ = crate::fsutil::write_generated(Path::new(&path), &out);
+            let _ = write_encoded_makefile_generated(self.ctx, Path::new(&path), &out);
         } else {
-            let _ = crate::fsutil::write_if_different(Path::new(&path), &out);
+            let _ = write_encoded_makefile(self.ctx, Path::new(&path), &out);
         }
     }
 
