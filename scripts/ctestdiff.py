@@ -6,6 +6,7 @@ copies of the same initial build tree at the same path. Multiple invocations in
 a case share their side's Testing/ state.
 """
 import argparse
+import base64
 import concurrent.futures
 import difflib
 import os
@@ -14,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -183,7 +185,27 @@ def cases():
         yield "empty", f"invalid/{arg}", [[arg]], {}
 
 
+def _inflate_compressed_values(data):
+    """Expand <Value encoding="base64" compression="gzip"> blobs in Test.xml.
+
+    The blob wraps the raw test output, which contains inherently variable
+    content (framework seeds, durations). Splice the decompressed text in
+    place so the normal rules below normalize it like any other output.
+    """
+    def repl(match):
+        try:
+            text = zlib.decompress(base64.b64decode(match.group(2)))
+        except Exception:
+            return match.group(0)
+        return match.group(1) + text + match.group(3)
+
+    return re.sub(
+        rb'(<Value encoding="base64" compression="gzip">)([^<]+)(</Value>)',
+        repl, data)
+
+
 def normalize(data, work, path):
+    data = _inflate_compressed_values(data)
     data = data.replace(os.fsencode(work), b"<WORK>").replace(os.fsencode(FIXTURES), b"<FIXTURES>")
     data = data.replace(os.fsencode(ORACLE), b"<CMAKE>")
     data = data.replace(os.fsencode(ORACLE.resolve()), b"<CMAKE>")
@@ -214,6 +236,7 @@ def normalize(data, work, path):
     if path.name in ("Test.xml", "Configure.xml", "Build.xml", "Done.xml"):
         data = re.sub(rb"(?<=Time>)\d+(?=</)", b"<EPOCH>", data)
         data = re.sub(rb"(?<=time>)\d+(?=</)", b"<EPOCH>", data)
+        data = re.sub(rb"(?<=ElapsedMinutes>)\d+", b"<MIN>", data)
         data = re.sub(rb"(?<=DateTime>)[^<]+", b"<DATETIME>", data)
         data = re.sub(rb'(?<=ProcessorClockFrequency=")[^"]*', b"<CLOCK>", data)
         data = re.sub(
