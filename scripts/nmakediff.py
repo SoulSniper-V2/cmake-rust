@@ -81,10 +81,13 @@ def main() -> int:
         replacements.append((args.candidate_tree, "<BUILD>"))
     if args.source_tree:
         replacements.append((args.source_tree, "<SOURCE>"))
-    if args.oracle_cmake:
-        replacements.append((args.oracle_cmake, "<CMAKE>"))
-    if args.candidate_cmake:
-        replacements.append((args.candidate_cmake, "<CMAKE>"))
+    for cmake in (args.oracle_cmake, args.candidate_cmake):
+        if cmake:
+            replacements.append((cmake, "<CMAKE>"))
+            normalized = os.path.normpath(cmake)
+            parent = os.path.dirname(normalized)
+            if parent:
+                replacements.append((parent, "<BIN>"))
     # Replace longer paths first so build-tree executables normalize before
     # the build-tree prefix or executable basename prefixes can interfere.
     replacements.sort(key=lambda item: len(item[0]), reverse=True)

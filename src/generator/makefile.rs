@@ -3566,11 +3566,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             let compiler = self
                 .ctx
                 .var_safe(target.makefile, &format!("CMAKE_{lang}_COMPILER"));
-            let _ = writeln!(
-                out,
-                "# compile {lang} with {}",
-                shell_path(self.ctx, &compiler)
-            );
+            let _ = writeln!(out, "# compile {lang} with {compiler}");
         }
         for lang in &languages {
             let vars = flags::compile_target_vars(self.ctx, target, &config, lang);
