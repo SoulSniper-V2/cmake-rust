@@ -191,6 +191,10 @@ fn set_tests_properties(interp: &mut Interp, args: &[String]) -> CmdResult {
                 }
                 key if LIST_PROPERTIES.contains(&key) => add_list(test, key, value),
                 "TIMEOUT_SIGNAL_NAME" => {
+                    #[cfg(windows)]
+                    test.property_errors
+                        .push("TIMEOUT_SIGNAL_NAME is not supported on Windows.".into());
+                    #[cfg(unix)]
                     if super::process::timeout_signal(value).is_none() {
                         test.property_errors.push(format!(
                             "TIMEOUT_SIGNAL_NAME \"{value}\" not supported on this platform."
@@ -199,15 +203,21 @@ fn set_tests_properties(interp: &mut Interp, args: &[String]) -> CmdResult {
                     test.properties.insert(key.clone(), value.clone());
                 }
                 "TIMEOUT_SIGNAL_GRACE_PERIOD" => {
-                    let seconds = number(value);
-                    if seconds <= 0.0 {
-                        test.property_errors.push(format!(
-                            "TIMEOUT_SIGNAL_GRACE_PERIOD \"{value}\" is not greater than \"0\" seconds."
-                        ));
-                    } else if seconds > 60.0 {
-                        test.property_errors.push(format!(
-                            "TIMEOUT_SIGNAL_GRACE_PERIOD \"{value}\" is not less than the maximum of \"60\" seconds."
-                        ));
+                    #[cfg(windows)]
+                    test.property_errors
+                        .push("TIMEOUT_SIGNAL_GRACE_PERIOD is not supported on Windows.".into());
+                    #[cfg(unix)]
+                    {
+                        let seconds = number(value);
+                        if seconds <= 0.0 {
+                            test.property_errors.push(format!(
+                                "TIMEOUT_SIGNAL_GRACE_PERIOD \"{value}\" is not greater than \"0\" seconds."
+                            ));
+                        } else if seconds > 60.0 {
+                            test.property_errors.push(format!(
+                                "TIMEOUT_SIGNAL_GRACE_PERIOD \"{value}\" is not less than the maximum of \"60\" seconds."
+                            ));
+                        }
                     }
                     test.properties.insert(key.clone(), value.clone());
                 }

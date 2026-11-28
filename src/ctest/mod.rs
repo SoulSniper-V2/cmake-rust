@@ -526,7 +526,7 @@ pub fn main() -> i32 {
         instrumentation.load();
         instrumentation.collect("preBuild");
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("ctest"));
-        let ppid = unsafe { libc::getppid() };
+        let ppid = crate::platform::parent_process_id();
         let _ = std::process::Command::new(exe)
             .arg("--wait-and-collect-instrumentation")
             .arg(&args[1])
@@ -539,7 +539,7 @@ pub fn main() -> i32 {
     }
     if args.len() == 3 && args[0] == "--wait-and-collect-instrumentation" {
         let ppid: i32 = args[2].parse().unwrap_or(0);
-        while ppid > 0 && unsafe { libc::kill(ppid, 0) } == 0 {
+        while ppid > 0 && crate::platform::process_alive(ppid) {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         let mut instrumentation = crate::instrumentation::Instrumentation::new(&args[1]);

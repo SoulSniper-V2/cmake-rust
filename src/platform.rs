@@ -1698,3 +1698,178 @@ pub fn copy_file_times(source: &str, dest: &str) -> io::Result<()> {
         set_file_times(dest, actime, modtime)
     }
 }
+
+/// `uv_os_getppid`: the current process's parent process id, or `-1` when
+/// the process entry cannot be found.
+pub fn parent_process_id() -> i32 {
+    #[cfg(unix)]
+    {
+        // SAFETY: getppid has no failure mode.
+        unsafe { libc::getppid() }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32, Process32First, Process32Next,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+        let current = unsafe { GetCurrentProcessId() };
+        // SAFETY: the snapshot API has no memory safety preconditions.
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        if snapshot == INVALID_HANDLE_VALUE {
+            return -1;
+        }
+        let mut entry: PROCESSENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32>() as u32;
+        let mut parent = -1;
+        // SAFETY: entry is a properly sized output object and snapshot is a
+        // valid toolhelp handle until CloseHandle.
+        unsafe {
+            if Process32First(snapshot, &mut entry) != 0 {
+                loop {
+                    if entry.th32ProcessID == current {
+                        parent = entry.th32ParentProcessID as i32;
+                        break;
+                    }
+                    if Process32Next(snapshot, &mut entry) == 0 {
+                        break;
+                    }
+                }
+            }
+            CloseHandle(snapshot);
+        }
+        parent
+    }
+}
+
+/// `uv_kill(pid, 0)`: whether a process id currently names a live process.
+pub fn process_alive(pid: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        // SAFETY: signal zero performs no action.
+        unsafe { libc::kill(pid, 0) == 0 }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
+        use windows_sys::Win32::System::Threading::{
+            GetExitCodeProcess, OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_TERMINATE,
+        };
+
+        // SAFETY: OpenProcess only queries the operating system.
+        let handle =
+            unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_INFORMATION, 0, pid as u32) };
+        if handle.is_null() {
+            return false;
+        }
+        let mut status = 0u32;
+        // SAFETY: handle is open and status is a valid output object.
+        let alive = unsafe {
+            GetExitCodeProcess(handle, &mut status) != 0 && status == STILL_ACTIVE as u32
+        };
+        unsafe { CloseHandle(handle) };
+        alive
+    }
+}
+
+#[cfg(windows)]
+fn terminate_process(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        INFINITE, OpenProcess, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+    };
+
+    // SAFETY: OpenProcess only queries the operating system.
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
+    if handle.is_null() {
+        return;
+    }
+    // kwsysProcessKill uses exit code 255 and waits for termination so a
+    // recursive tree walk does not miss children reparented at exit.
+    // SAFETY: handle is a live process handle closed before returning.
+    unsafe {
+        if TerminateProcess(handle, 255) != 0 {
+            WaitForSingleObject(handle, INFINITE);
+        }
+        CloseHandle(handle);
+    }
+}
+
+/// `kwsysProcess_KillPID` on Windows: terminate the process, then discover
+/// and recursively terminate the process tree through Toolhelp parent ids.
+#[cfg(windows)]
+pub fn terminate_process_tree(pid: u32) {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32, Process32First, Process32Next, TH32CS_SNAPPROCESS,
+    };
+
+    terminate_process(pid);
+    // SAFETY: the snapshot API has no memory safety preconditions.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return;
+    }
+    let mut entry: PROCESSENTRY32 = unsafe { std::mem::zeroed() };
+    entry.dwSize = std::mem::size_of::<PROCESSENTRY32>() as u32;
+    // SAFETY: entry is a properly sized output object and snapshot is valid
+    // until CloseHandle.
+    unsafe {
+        if Process32First(snapshot, &mut entry) != 0 {
+            loop {
+                if entry.th32ParentProcessID == pid {
+                    terminate_process_tree(entry.th32ProcessID);
+                }
+                if Process32Next(snapshot, &mut entry) == 0 {
+                    break;
+                }
+            }
+        }
+        CloseHandle(snapshot);
+    }
+}
+
+/// `kwsys::SystemInformation::GetHostname`. Windows uses Winsock's
+/// `gethostname`; Unix uses the POSIX call. Failure yields an empty string.
+pub fn hostname() -> String {
+    let mut bytes = [0u8; 256];
+    #[cfg(unix)]
+    {
+        // SAFETY: bytes is a valid writable buffer and len is its size.
+        if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
+            return String::new();
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Networking::WinSock::{WSACleanup, WSADATA, WSAStartup};
+        let mut data: WSADATA = unsafe { std::mem::zeroed() };
+        // MAKEWORD(2, 0), as in SystemInformation.cxx.
+        // SAFETY: data is a valid output object; gethostname receives the
+        // writable byte buffer and its length.
+        unsafe {
+            if WSAStartup(2, &mut data) != 0 {
+                return String::new();
+            }
+            let result = windows_sys::Win32::Networking::WinSock::gethostname(
+                bytes.as_mut_ptr(),
+                bytes.len() as i32,
+            );
+            WSACleanup();
+            if result != 0 {
+                return String::new();
+            }
+        }
+    }
+    let len = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    crate::bytes::decode(&bytes[..len])
+}

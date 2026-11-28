@@ -47,16 +47,7 @@ impl State {
 }
 
 fn hostname() -> String {
-    let mut bytes = [0; 256];
-    // SAFETY: bytes is a valid writable buffer and len is its size.
-    if unsafe { libc::gethostname(bytes.as_mut_ptr().cast(), bytes.len()) } != 0 {
-        return String::new();
-    }
-    let len = bytes
-        .iter()
-        .position(|byte| *byte == 0)
-        .unwrap_or(bytes.len());
-    String::from_utf8_lossy(&bytes[..len]).into_owned()
+    crate::platform::hostname()
 }
 
 fn append_output_log(path: Option<&Path>, text: &str) {

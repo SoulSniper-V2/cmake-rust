@@ -590,15 +590,7 @@ pub(super) fn run(
                 } else if std::env::var("__CTEST_FAKE_LOAD_AVERAGE_FOR_TESTING").is_ok() {
                     1
                 } else {
-                    let mut load = [0.0];
-                    // SAFETY: getloadavg writes one element into load.
-                    unsafe {
-                        if libc::getloadavg(load.as_mut_ptr(), 1) == 1 {
-                            load[0].ceil() as u64
-                        } else {
-                            0
-                        }
-                    }
+                    system_load_average().ceil() as u64
                 };
                 load_slots = session.test_load.saturating_sub(system_load);
             }
@@ -920,4 +912,24 @@ pub(super) fn summarize(
         let _ = std::fs::write(temporary.join(name), failed_log);
     }
     failed == 0
+}
+
+#[cfg(unix)]
+fn system_load_average() -> f64 {
+    let mut load = [0.0];
+    // SAFETY: getloadavg writes one element into load.
+    unsafe {
+        if libc::getloadavg(load.as_mut_ptr(), 1) == 1 {
+            load[0]
+        } else {
+            0.0
+        }
+    }
+}
+
+/// libuv/kwsys report no Unix-style load average on Windows; the zeroed
+/// uv_loadavg result is zero.
+#[cfg(windows)]
+fn system_load_average() -> f64 {
+    0.0
 }
