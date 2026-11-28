@@ -161,6 +161,11 @@ fn shell_path(ctx: &GenCtx<'_>, path: &str) -> String {
 
 fn shell_path_keep_trailing_slash(ctx: &GenCtx<'_>, path: &str) -> String {
     let mut converted = shell_path(ctx, path);
+    if flavor().mingw_make && converted.ends_with('\\') {
+        // mingw32-make incorrectly interprets a trailing backslash as an
+        // escape; upstream avoids it in the compile-PDB directory.
+        converted.replace_range(converted.len() - 1.., "/");
+    }
     if path.ends_with('/') && !converted.ends_with(['/', '\\']) {
         converted.push(if flavor().windows_shell { '\\' } else { '/' });
     }
@@ -2755,7 +2760,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     out,
                     " \\
 \"{}\"",
-                    quote_output_path(&shell_separators(object))
+                    quote_output_path(&if flavor().force_unix_paths {
+                        object.clone()
+                    } else {
+                        shell_separators(object)
+                    })
                 );
             }
             out.push_str("\n\n");
@@ -2952,7 +2961,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
         if flavor().use_link_script {
             commands.push(format!(
-                "$(CMAKE_COMMAND) -E cmake_link_script {link_script} --verbose=$(VERBOSE)"
+                "$(CMAKE_COMMAND) -E cmake_link_script {} --verbose=$(VERBOSE)",
+                shell_path(self.ctx, &link_script)
             ));
         } else {
             commands.extend(link_commands);
