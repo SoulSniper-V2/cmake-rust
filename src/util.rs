@@ -426,6 +426,53 @@ pub fn relative_if_under(top: &str, path: &str) -> String {
 
 /// cmSystemTools::ParseUnixCommandLine (kwsysSystem__ParseUnixCommand).
 /// Bytes are kept as-is, and C-locale `isspace` (including `\v`) separates.
+/// `cmSystemTools::ParseWindowsCommandLine`: the MSVC command-line
+/// parsing rules, where backslashes are literal except before a quote.
+#[allow(dead_code)]
+pub(crate) fn parse_windows_command_line(command: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut arg = Vec::new();
+    let mut in_argument = false;
+    let mut in_quotes = false;
+    let mut backslashes = 0usize;
+    for &c in crate::bytes::encode(command).iter() {
+        if c == b'\\' {
+            backslashes += 1;
+            in_argument = true;
+        } else if c == b'"' {
+            let pairs = backslashes / 2;
+            let escaped = !backslashes.is_multiple_of(2);
+            arg.extend(std::iter::repeat_n(b'\\', pairs));
+            backslashes = 0;
+            if escaped {
+                arg.push(b'"');
+            } else {
+                in_quotes = !in_quotes;
+            }
+            in_argument = true;
+        } else {
+            arg.extend(std::iter::repeat_n(b'\\', backslashes));
+            backslashes = 0;
+            if c.is_ascii_whitespace() {
+                if in_quotes {
+                    arg.push(c);
+                } else if in_argument {
+                    args.push(crate::bytes::decode(&std::mem::take(&mut arg)));
+                    in_argument = false;
+                }
+            } else {
+                in_argument = true;
+                arg.push(c);
+            }
+        }
+    }
+    arg.extend(std::iter::repeat_n(b'\\', backslashes));
+    if in_argument {
+        args.push(crate::bytes::decode(&arg));
+    }
+    args
+}
+
 pub(crate) fn parse_unix_command_line(command: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut arg = Vec::new();
@@ -473,6 +520,18 @@ pub(crate) fn parse_unix_command_line(command: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_command_lines_preserve_path_backslashes() {
+        assert_eq!(
+            parse_windows_command_line(r"C:\tools\cmake.exe -E echo a\b"),
+            ["C:\\tools\\cmake.exe", "-E", "echo", "a\\b"]
+        );
+        assert_eq!(
+            parse_windows_command_line(r#"\\server\share\tool.exe "quoted value" x"#),
+            ["\\\\server\\share\\tool.exe", "quoted value", "x"]
+        );
+    }
 
     #[test]
     fn lists() {

@@ -1100,6 +1100,9 @@ fn link_script(args: &[String]) -> i32 {
         if command.trim_matches([' ', '\t']).is_empty() {
             continue;
         }
+        #[cfg(windows)]
+        let argv = crate::util::parse_windows_command_line(command);
+        #[cfg(not(windows))]
         let argv = crate::util::parse_unix_command_line(command);
         if verbose {
             echo.write(&format!("{command}\n"));
