@@ -135,7 +135,7 @@ pub fn find_cmake_root() -> Option<String> {
     if let Ok(root) = std::env::var("CMAKE_RUST_DATA_ROOT")
         && std::path::Path::new(&root).join("Modules").is_dir()
     {
-        return Some(root);
+        return Some(crate::cache::convert_to_unix_slashes(&root));
     }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
     let bin = exe.parent()?;
@@ -146,7 +146,9 @@ pub fn find_cmake_root() -> Option<String> {
         crate::interp::VERSION.1
     ));
     if candidate.join("Modules").is_dir() {
-        return Some(candidate.to_string_lossy().into_owned());
+        return Some(crate::cache::convert_to_unix_slashes(
+            &candidate.to_string_lossy(),
+        ));
     }
     None
 }
