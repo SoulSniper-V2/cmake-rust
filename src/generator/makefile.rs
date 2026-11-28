@@ -41,7 +41,7 @@ fn flavor() -> &'static MakeFlavor {
 }
 
 /// `cmOutputConverter::EscapeForShell` flags for the Makefile generators.
-fn shell_flags(make_vars: bool) -> u32 {
+pub(crate) fn shell_flags(make_vars: bool) -> u32 {
     let flavor = flavor();
     let mut flags = if LINK_SCRIPT_SHELL.with(std::cell::Cell::get) {
         0
@@ -833,6 +833,7 @@ impl<'a> MakefileGenerator<'a> {
             FLAVOR.with(|cell| cell.set(flavor));
         }
         SYMBOLIC_RULE.with(|rule| *rule.borrow_mut() = ctx.var(0, "CMAKE_MAKE_SYMBOLIC_RULE"));
+        super::flags::set_rule_shell_flags(shell_flags(false), flavor().windows_shell);
         Self {
             ctx,
             progress: Vec::new(),

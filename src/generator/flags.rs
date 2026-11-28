@@ -36,6 +36,28 @@ pub use rule::{RuleStep, expand_rule_for_step};
 use super::ctx::GenCtx;
 use crate::messages::MessageType;
 use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_UNIX, escape_for_shell};
+
+thread_local! {
+    static RULE_SHELL_FLAGS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+    static RULE_WINDOWS_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Install the Makefile flavor's cmOutputConverter shell flags while a
+/// Makefile generator expands its rules. Ninja keeps the NINJA_UNIX default.
+pub(crate) fn set_rule_shell_flags(flags: u32, windows_shell: bool) {
+    RULE_SHELL_FLAGS.with(|cell| cell.set(Some(flags)));
+    RULE_WINDOWS_SHELL.with(|cell| cell.set(windows_shell));
+}
+
+fn rule_shell_flags() -> u32 {
+    RULE_SHELL_FLAGS
+        .with(|cell| cell.get())
+        .unwrap_or(NINJA_UNIX)
+}
+
+fn rule_windows_shell() -> bool {
+    RULE_WINDOWS_SHELL.with(|cell| cell.get())
+}
 use crate::policy::PolicyStatus;
 use crate::state::Target;
 use crate::util::expand_list;
@@ -1042,16 +1064,28 @@ pub(crate) fn append(flags: &mut String, text: &str) {
 }
 
 pub(crate) fn shell(text: &str) -> String {
-    escape_for_shell(text, NINJA_UNIX)
+    escape_for_shell(text, rule_shell_flags())
 }
 
 fn shell_with_make_vars(text: &str) -> String {
-    escape_for_shell(text, NINJA_UNIX | FLAG_ALLOW_MAKE_VARIABLES)
+    escape_for_shell(text, rule_shell_flags() | FLAG_ALLOW_MAKE_VARIABLES)
+}
+
+/// Shell conversion for a path-like rule replacement. Escaping alone does
+/// not rewrite directory separators; cmOutputConverter performs that step
+/// only when converting a path to the shell output format.
+fn shell_path_with_make_vars(text: &str) -> String {
+    let converted = if rule_windows_shell() {
+        text.replace('/', "\\")
+    } else {
+        text.to_owned()
+    };
+    shell_with_make_vars(&converted)
 }
 
 /// `cmLocalGenerator::AppendFlagEscape`'s escaping.
 fn shell_flag(text: &str) -> String {
-    escape_for_shell(text, NINJA_UNIX | unescape_configuration())
+    escape_for_shell(text, rule_shell_flags() | unescape_configuration())
 }
 
 /// `IsNinjaMulti`: a Multi-Config command line may refer to the
