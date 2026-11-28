@@ -1200,11 +1200,13 @@ fn truncate_test_output(output: &str, length: usize, mode: &str) -> String {
     let message = format!(
         "\n[This part of the test output was removed since it exceeds the threshold of {length} bytes.]\n"
     );
+    // cmCTestTestHandler::CleanTestOutput advances at most the requested
+    // number of bytes and backs off rather than splitting a UTF-8 character.
     let boundary = |mut index: usize| {
-        while index < output.len() && !output.is_char_boundary(index) {
-            index += 1;
+        while index > 0 && !output.is_char_boundary(index) {
+            index -= 1;
         }
-        index.min(output.len())
+        index
     };
     match mode {
         "head" => {

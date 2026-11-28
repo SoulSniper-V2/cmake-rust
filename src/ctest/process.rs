@@ -694,8 +694,8 @@ impl Invocation {
         let mut output = ProcessOutput::new(test, send, self.alternate);
         let mut status = None;
         let mut measurement_start = started;
-        // Upstream starts the user timeout clock at the first wait, after
-        // the child has been spawned (kwsysProcess_WaitForData).
+        // cmProcess starts its libuv timer immediately after uv_spawn
+        // succeeds and before entering the event loop.
         let mut timeout_start = Instant::now();
         let mut timeout = if self.timeout > 0.0 {
             self.timeout
