@@ -22,6 +22,59 @@ use crate::state::CustomCommandKind;
 use crate::state::{Target, TargetKind};
 use crate::util::{self, is_on};
 
+use super::make_flavor::MakeFlavor;
+
+thread_local! {
+    /// The generating Makefile-family generator (`cmGlobalUnixMakefileGenerator3`
+    /// or a subclass) and `CMAKE_MAKE_SYMBOLIC_RULE`, set when generation
+    /// starts. Generation is single-threaded.
+    static FLAVOR: std::cell::Cell<&'static MakeFlavor> =
+        std::cell::Cell::new(super::make_flavor::flavor("Unix Makefiles").expect("Unix Makefiles flavor"));
+    static SYMBOLIC_RULE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+fn flavor() -> &'static MakeFlavor {
+    FLAVOR.with(std::cell::Cell::get)
+}
+
+/// `cmOutputConverter::EscapeForShell` flags for the Makefile generators.
+fn shell_flags(make_vars: bool) -> u32 {
+    let flavor = flavor();
+    let mut flags = crate::outconv::FLAG_MAKE;
+    if make_vars {
+        flags |= crate::outconv::FLAG_ALLOW_MAKE_VARIABLES;
+    }
+    if flavor.watcom_wmake {
+        flags |= crate::outconv::FLAG_WATCOM_WMAKE;
+    }
+    if flavor.mingw_make {
+        flags |= crate::outconv::FLAG_MINGW_MAKE;
+    }
+    if flavor.nmake {
+        flags |= crate::outconv::FLAG_NMAKE;
+    }
+    if !flavor.windows_shell {
+        flags |= crate::outconv::FLAG_IS_UNIX;
+    }
+    flags
+}
+
+/// `cmOutputConverter::ConvertDirectorySeparatorsForShell` (outside link
+/// scripts): MSYS drive letters become `/c/...`; a Windows shell gets
+/// backslashes.
+fn shell_separators(path: &str) -> String {
+    let flavor = flavor();
+    let mut result = path.to_owned();
+    if flavor.msys_shell && result.len() > 2 && result.as_bytes()[1] == b':' {
+        let drive = result[..1].to_owned();
+        result.replace_range(..2, &format!("/{drive}"));
+    }
+    if flavor.windows_shell {
+        result = result.replace('/', "\\");
+    }
+    result
+}
+
 fn dir_support(ctx: &GenCtx<'_>, dir: usize) -> String {
     format!(
         "{}/CMakeFiles/CMakeDirectoryInformation.cmake",
@@ -30,16 +83,16 @@ fn dir_support(ctx: &GenCtx<'_>, dir: usize) -> String {
 }
 
 fn shell_escape(_ctx: &GenCtx<'_>, text: &str, _is_source: bool) -> String {
-    crate::outconv::escape_for_shell(
-        text,
-        crate::outconv::FLAG_MAKE
-            | crate::outconv::FLAG_IS_UNIX
-            | crate::outconv::FLAG_ALLOW_MAKE_VARIABLES,
-    )
+    crate::outconv::escape_for_shell(text, shell_flags(true))
 }
 
+/// `ConvertToOutputFormat(path, SHELL)`.
 fn shell_path(ctx: &GenCtx<'_>, path: &str) -> String {
-    shell_escape(ctx, &crate::cache::convert_to_unix_slashes(path), false)
+    shell_escape(
+        ctx,
+        &shell_separators(&crate::cache::convert_to_unix_slashes(path)),
+        false,
+    )
 }
 
 fn shell_path_keep_trailing_slash(ctx: &GenCtx<'_>, path: &str) -> String {
@@ -495,6 +548,9 @@ fn write_make_rule(
     }
     let target = makefile_path(target);
     let space = if target.len() == 1 { " " } else { "" };
+    if symbolic && let Some(mark) = SYMBOLIC_RULE.with(|rule| rule.borrow().clone()) {
+        let _ = writeln!(out, "{target}{space}: {mark}");
+    }
     if depends.is_empty() {
         let _ = writeln!(out, "{target}{space}:");
     } else {
@@ -507,7 +563,7 @@ fn write_make_rule(
             let _ = writeln!(out, "	{command}");
         }
     }
-    if symbolic {
+    if symbolic && !flavor().watcom_wmake {
         let _ = writeln!(out, ".PHONY : {target}");
     }
     out.push('\n');
@@ -568,6 +624,14 @@ pub struct MakefileGenerator<'a> {
 
 impl<'a> MakefileGenerator<'a> {
     pub fn new(ctx: &'a GenCtx<'a>) -> Self {
+        if let Some(flavor) = ctx
+            .interp
+            .get_def("CMAKE_GENERATOR")
+            .and_then(super::make_flavor::flavor)
+        {
+            FLAVOR.with(|cell| cell.set(flavor));
+        }
+        SYMBOLIC_RULE.with(|rule| *rule.borrow_mut() = ctx.var(0, "CMAKE_MAKE_SYMBOLIC_RULE"));
         Self {
             ctx,
             progress: Vec::new(),
