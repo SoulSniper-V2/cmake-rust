@@ -496,7 +496,9 @@ fn creation_flags(inputs: &Flags<'_, '_>) -> String {
 }
 
 fn unix_makefiles_link_script(ctx: &GenCtx) -> bool {
-    ctx.interp.get_def("CMAKE_GENERATOR") == Some("Unix Makefiles")
+    crate::generator::make_flavor::is_makefile_generator(
+        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+    )
 }
 
 /// `cmGlobalGenerator::GetEncodedLiteral`: Ninja encodes `$` and newlines;
@@ -770,7 +772,9 @@ pub fn link_dependency_file(ctx: &GenCtx, target: &Target, language: &str) -> Op
         path = path.join(&ctx.config);
     }
     let path = path.join("link.d");
-    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Unix Makefiles") {
+    if crate::generator::make_flavor::is_makefile_generator(
+        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+    ) {
         return Some(
             path.strip_prefix(directory)
                 .unwrap_or(&path)

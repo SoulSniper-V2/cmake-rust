@@ -377,7 +377,9 @@ pub(crate) fn fortran_source_include(ctx: &GenCtx, target: &Target, directory: S
 
 pub(crate) fn fortran_module_dir(ctx: &GenCtx, target: &Target) -> Option<String> {
     let current = &ctx.interp.makefiles[target.makefile].binary_dir;
-    let ninja_generator = ctx.interp.get_def("CMAKE_GENERATOR") != Some("Unix Makefiles");
+    let ninja_generator = !crate::generator::make_flavor::is_makefile_generator(
+        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+    );
     let dir = target.props.get("Fortran_MODULE_DIRECTORY").or_else(|| {
         (ninja_generator && current != &ctx.interp.home_binary).then_some(current.as_str())
     })?;
