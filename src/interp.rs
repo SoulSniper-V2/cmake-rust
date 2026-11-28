@@ -359,7 +359,7 @@ impl Interp {
         let cmake_command = std::env::current_exe()
             .ok()
             .and_then(|path| path.canonicalize().ok())
-            .map(|path| path.to_string_lossy().into_owned())
+            .map(|path| crate::platform::executable_path_string(&path))
             .unwrap_or_else(|| "cmake".to_owned());
         let mut interp = Interp {
             mode,

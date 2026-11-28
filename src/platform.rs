@@ -25,6 +25,21 @@ pub(crate) fn wide_os(value: &str, nul: bool) -> Vec<u16> {
     wide
 }
 
+/// A canonical executable path in CMake's external form. Windows real paths
+/// are forward-slash DOS paths without the `\\?\` prefix; Unix paths are
+/// unchanged path strings.
+pub fn executable_path_string(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    #[cfg(windows)]
+    {
+        get_real_path(&text, crate::cache::convert_to_unix_slashes)
+    }
+    #[cfg(not(windows))]
+    {
+        text.into_owned()
+    }
+}
+
 /// `cmSystemTools::GetSystemName` for the host platform.
 pub fn system_name() -> &'static str {
     if cfg!(windows) {

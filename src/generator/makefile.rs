@@ -2831,7 +2831,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         } else {
             super::link::makefile_link_line(self.ctx, target, &config, &language)
         };
-        let link_text = self.write_link_script(
+        let link_commands = self.write_link_script(
             target,
             objects,
             externals,
@@ -2943,7 +2943,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 "$(CMAKE_COMMAND) -E cmake_link_script {link_script} --verbose=$(VERBOSE)"
             ));
         } else {
-            commands.extend(link_text.lines().map(str::to_owned));
+            commands.extend(link_commands);
         }
         if names.output != names.real && !target.is_framework_on_apple() {
             let symlink_rule = if target.kind == TargetKind::Executable {
@@ -3094,7 +3094,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         language: &str,
         _support_rel_cur: &str,
         line: &super::link::LinkLine,
-    ) -> String {
+    ) -> Vec<String> {
         LINK_SCRIPT_SHELL.with(|cell| cell.set(flavor().use_link_script));
         let config = self.ctx.config.clone();
         let dir = target.makefile;
@@ -3347,7 +3347,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 },
             ));
         }
-        let mut text = String::new();
+        let mut link_commands = Vec::new();
         let archive_create_var = feature_rule(format!("CMAKE_{language}_ARCHIVE_CREATE"));
         let archive_append_var = feature_rule(format!("CMAKE_{language}_ARCHIVE_APPEND"));
         let archive_finish_var = feature_rule(format!("CMAKE_{language}_ARCHIVE_FINISH"));
@@ -3376,8 +3376,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             if !nm.is_empty() {
                 command.push_str(&format!(" --nm={}", shell_path(self.ctx, &nm)));
             }
-            text.push_str(&command);
-            text.push('\n');
+            link_commands.push(command);
             let mut list = String::new();
             if mdi.windows_export_all_symbols {
                 for object in objects.iter().chain(externals.iter()) {
@@ -3396,39 +3395,39 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if use_archive_rules {
             let limit = (super::ninja::command_line_length_limit() / 2).max(1) as usize;
             let chunks = makefile_object_strings(&entries, limit);
-            let expand_part = |part: &str, objects_value: String, text: &mut String| {
-                let mut part_vars = vars.clone();
-                for (name, value) in part_vars.iter_mut() {
-                    if *name == "OBJECTS" {
-                        *value = objects_value.clone();
+            let expand_part =
+                |part: &str, objects_value: String, commands_out: &mut Vec<String>| {
+                    let mut part_vars = vars.clone();
+                    for (name, value) in part_vars.iter_mut() {
+                        if *name == "OBJECTS" {
+                            *value = objects_value.clone();
+                        }
                     }
-                }
-                let expanded = flags::expand_rule_for_step(
-                    self.ctx,
-                    target,
-                    language,
-                    flags::RuleStep::Link,
-                    &format!("{launcher}{part}"),
-                    &part_vars,
-                );
-                if !expanded.is_empty() && !expanded.starts_with(':') {
-                    text.push_str(&expanded);
-                    text.push('\n');
-                }
-            };
+                    let expanded = flags::expand_rule_for_step(
+                        self.ctx,
+                        target,
+                        language,
+                        flags::RuleStep::Link,
+                        &format!("{launcher}{part}"),
+                        &part_vars,
+                    );
+                    if !expanded.is_empty() && !expanded.starts_with(':') {
+                        commands_out.push(expanded);
+                    }
+                };
             let mut chunks_iter = chunks.into_iter();
             if let Some(first) = chunks_iter.next() {
                 for part in archive_create.split(';').filter(|part| !part.is_empty()) {
-                    expand_part(part, first.clone(), &mut text);
+                    expand_part(part, first.clone(), &mut link_commands);
                 }
                 for chunk in chunks_iter {
                     for part in archive_append.split(';').filter(|part| !part.is_empty()) {
-                        expand_part(part, chunk.clone(), &mut text);
+                        expand_part(part, chunk.clone(), &mut link_commands);
                     }
                 }
             }
             for part in archive_finish.split(';').filter(|part| !part.is_empty()) {
-                expand_part(part, String::new(), &mut text);
+                expand_part(part, String::new(), &mut link_commands);
             }
         } else {
             for part in template.split(';').filter(|s| !s.is_empty()) {
@@ -3441,8 +3440,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     &vars,
                 );
                 if !expanded.is_empty() && !expanded.starts_with(':') {
-                    text.push_str(&expanded);
-                    text.push('\n');
+                    link_commands.push(expanded);
                 }
             }
             let use_lwyu = matches!(
@@ -3476,17 +3474,21 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     &vars,
                 );
                 if !expanded.is_empty() && !expanded.starts_with(':') {
-                    text.push_str(&expanded);
-                    text.push('\n');
+                    link_commands.push(expanded);
                 }
             }
         }
         if flavor().use_link_script {
+            let mut text = String::new();
+            for command in &link_commands {
+                text.push_str(command);
+                text.push('\n');
+            }
             let path = format!("{}/link.txt", gt::support_directory(self.ctx, target));
             let _ = crate::fsutil::write_if_different(Path::new(&path), &text);
         }
         LINK_SCRIPT_SHELL.with(|cell| cell.set(false));
-        text
+        link_commands
     }
 
     fn write_clean_and_depend(
