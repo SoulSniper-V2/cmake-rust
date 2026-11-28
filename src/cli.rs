@@ -211,17 +211,15 @@ pub(crate) fn known_generator(name: &str) -> bool {
 /// Makefile-family subclasses before the cross-platform generators in
 /// `cmake::AddDefaultGenerators`.
 fn generator_documentation_entries() -> std::borrow::Cow<'static, str> {
-    #[cfg(windows)]
-    {
-        let text = GENERATORS.replacen(
+    if cfg!(windows) {
+        std::borrow::Cow::Owned(GENERATORS.replacen(
             "* Unix Makefiles               = Generates standard UNIX makefiles.",
             "  Borland Makefiles             = Generates Borland makefiles.\n  NMake Makefiles               = Generates NMake makefiles.\n  NMake Makefiles JOM           = Generates JOM makefiles.\n  MSYS Makefiles                = Generates MSYS makefiles.\n  MinGW Makefiles               = Generates MinGW makefiles.\n* Unix Makefiles               = Generates standard UNIX makefiles.",
             1,
-        );
-        return std::borrow::Cow::Owned(text);
+        ))
+    } else {
+        std::borrow::Cow::Borrowed(GENERATORS)
     }
-    #[cfg(not(windows))]
-    std::borrow::Cow::Borrowed(GENERATORS)
 }
 
 pub(crate) fn is_flag(arg: &str) -> bool {
