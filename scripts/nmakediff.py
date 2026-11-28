@@ -43,6 +43,15 @@ def variants(path: str) -> list[str]:
     norm = ntpath.normpath(path)
     values = {path, norm, norm.replace("\\", "/"), norm.replace("/", "\\")}
     if len(norm) > 1 and norm[1] == ":":
+        drive_swapped = {v[0].lower() + v[1:] for v in list(values)}
+        values.update(drive_swapped)
+        msys = set()
+        for value in list(values):
+            if len(value) > 2 and value[1] == ":":
+                tail = value[2:].replace("\\", "/").lstrip("/")
+                msys.add(f"/{value[0]}/{tail}")
+                msys.add(f"/{value[0].lower()}/{tail}")
+        values.update(msys)
         values.update({v.lower() for v in list(values)})
     return sorted(values, key=len, reverse=True)
 
@@ -161,12 +170,13 @@ def configure_case(
     build: Path,
     generator: str,
     build_too: bool,
+    cmake_args: list[str],
 ) -> tuple[int, int | None, str]:
     shutil.copytree(case, source, symlinks=True)
     build.mkdir(parents=True)
     env = os.environ.copy()
     env.setdefault("PYTHONUTF8", "1")
-    command = [cmake, "-S", str(source), "-B", str(build), "-G", generator, *read_args(case)]
+    command = [cmake, "-S", str(source), "-B", str(build), "-G", generator, *cmake_args, *read_args(case)]
     code, stdout, stderr = run_capture(command, source.parent, env)
     log = f"$ {' '.join(command)}\nexit={code}\n{stdout}{stderr}\n"
     build_code = None
@@ -198,10 +208,10 @@ def project_mode(args) -> int:
         oracle_source = root / "oracle" / "src"
         candidate_source = root / "candidate" / "src"
         oracle_code, oracle_build_code, oracle_log = configure_case(
-            case, args.oracle_cmake, oracle_source, oracle_build, args.generator, args.build
+            case, args.oracle_cmake, oracle_source, oracle_build, args.generator, args.build, args.cmake_arg
         )
         candidate_code, candidate_build_code, candidate_log = configure_case(
-            case, args.candidate_cmake, candidate_source, candidate_build, args.generator, args.build
+            case, args.candidate_cmake, candidate_source, candidate_build, args.generator, args.build, args.cmake_arg
         )
         replacements = cmake_replacements(args.oracle_cmake, args.candidate_cmake)
         replacements.extend(
@@ -256,6 +266,7 @@ def main() -> int:
     parser.add_argument("--cases", nargs="+", default=[], help="project case paths relative to --case-root")
     parser.add_argument("--default-cases", action="store_true", help="use the representative NMake case set")
     parser.add_argument("--generator", default="NMake Makefiles")
+    parser.add_argument("--cmake-arg", action="append", default=[], help="additional cmake configure argument")
     parser.add_argument("--build", action="store_true", help="also build generated project trees")
     parser.add_argument("--max-files", type=int, default=8)
     parser.add_argument("--max-lines", type=int, default=180)

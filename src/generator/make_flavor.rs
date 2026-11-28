@@ -153,3 +153,59 @@ pub fn flavor(generator: &str) -> Option<&'static MakeFlavor> {
 pub fn is_makefile_generator(generator: &str) -> bool {
     flavor(generator).is_some()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::flavor;
+
+    #[test]
+    fn constructor_settings_match_upstream_makefile_generators() {
+        let unix = flavor("Unix Makefiles").expect("Unix flavor");
+        assert!(unix.force_unix_paths);
+        assert!(unix.unix_cd);
+        assert_eq!(unix.include_directive, "include");
+
+        let nmake = flavor("NMake Makefiles").expect("NMake flavor");
+        assert!(!nmake.force_unix_paths);
+        assert!(nmake.windows_shell);
+        assert!(nmake.nmake);
+        assert!(nmake.define_windows_null);
+        assert!(nmake.pass_makeflags);
+        assert!(!nmake.unix_cd);
+        assert_eq!(nmake.make_silent_flag, "/nologo");
+        assert!(!nmake.tool_supports_long_line_dependencies);
+
+        let jom = flavor("NMake Makefiles JOM").expect("JOM flavor");
+        assert!(jom.nmake);
+        assert!(jom.tool_supports_long_line_dependencies);
+        assert_eq!(jom.find_make_program_file, "CMakeJOMFindMake.cmake");
+
+        let mingw = flavor("MinGW Makefiles").expect("MinGW flavor");
+        assert!(mingw.force_unix_paths);
+        assert!(mingw.use_link_script);
+        assert!(mingw.windows_shell);
+        assert!(mingw.mingw_make);
+
+        let msys = flavor("MSYS Makefiles").expect("MSYS flavor");
+        assert!(msys.force_unix_paths);
+        assert!(!msys.use_link_script);
+        assert!(!msys.windows_shell);
+        assert!(msys.msys_shell);
+
+        let borland = flavor("Borland Makefiles").expect("Borland flavor");
+        assert!(borland.windows_shell);
+        assert!(borland.borland_make);
+        assert_eq!(borland.include_directive, "!include");
+        assert_eq!(borland.empty_rule_hack_depends, "NUL");
+        assert!(borland.make_command_escape_target_twice);
+        assert!(borland.borland_make_curly_hack);
+
+        let watcom = flavor("Watcom WMake").expect("Watcom flavor");
+        assert!(watcom.watcom_wmake);
+        assert_eq!(watcom.include_directive, "!include");
+        assert_eq!(watcom.line_continue_directive, "&\n");
+        assert_eq!(watcom.make_silent_flag, "-h");
+        assert_eq!(watcom.empty_rule_hack_command, "@%null");
+        assert!(watcom.need_symbolic_mark);
+    }
+}
