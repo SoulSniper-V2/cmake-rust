@@ -96,7 +96,7 @@ fn create_cd_commands(
     relative_dir: &str,
     skip: usize,
 ) -> Vec<String> {
-    if target_dir == relative_dir {
+    if target_dir == relative_dir || commands.is_empty() {
         return commands;
     }
     let cd = if flavor().mingw_make { "cd /d " } else { "cd " };
@@ -2916,7 +2916,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         )];
         if target.kind == TargetKind::StaticLibrary {
             commands.push(format!(
-                "$(CMAKE_COMMAND) -P {support_rel_cur}/cmake_clean_target.cmake"
+                "$(CMAKE_COMMAND) -P {}",
+                shell_path(
+                    self.ctx,
+                    &format!("{support_rel_cur}/cmake_clean_target.cmake")
+                )
             ));
         }
         for stage in [CustomCommandKind::PreBuild, CustomCommandKind::PreLink] {
@@ -4093,7 +4097,12 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             let runtime_path =
                 gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, false);
             artifacts.push(runtime_path.clone());
-            if cfg!(windows) {
+            if cfg!(windows)
+                && matches!(
+                    target.kind,
+                    TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary
+                )
+            {
                 artifacts.push(format!("{runtime_path}.manifest"));
             }
             if !names.shared_object.is_empty() {
@@ -5760,17 +5769,23 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
         let _ = writeln!(out, "\t@{}", self.echo("... edit_cache", "", None));
         if install_enabled {
-            out.push_str("\t@echo \"... install\"\n\t@echo \"... install/local\"\n");
-            if install_strip_enabled(self.ctx) {
-                out.push_str("\t@echo \"... install/strip\"\n");
+            for line in ["... install", "... install/local"] {
+                let _ = writeln!(out, "\t@{}", self.echo(line, "", None));
             }
-            out.push_str("\t@echo \"... list_install_components\"\n");
+            if install_strip_enabled(self.ctx) {
+                let _ = writeln!(out, "\t@{}", self.echo("... install/strip", "", None));
+            }
+            let _ = writeln!(
+                out,
+                "\t@{}",
+                self.echo("... list_install_components", "", None)
+            );
         }
         if package {
-            out.push_str("\t@echo \"... package\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... package", "", None));
         }
         if package_source {
-            out.push_str("\t@echo \"... package_source\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... package_source", "", None));
         }
         let _ = writeln!(out, "\t@{}", self.echo("... rebuild_cache", "", None));
         if testing {
@@ -5902,7 +5917,11 @@ fn makefile_link_libraries(line: &super::link::LinkLine) -> String {
             if result.is_empty() {
                 result.push(' ');
             }
-            result.push_str(value);
+            if flavor().windows_shell && !value.starts_with(['/', '-']) {
+                result.push_str(&value.replace('/', "\\"));
+            } else {
+                result.push_str(value);
+            }
         }
         result
     }

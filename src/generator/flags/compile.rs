@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use super::{
-    Flags, append, append_options, cmake_space, shell, shell_flag, shell_with_make_vars,
-    unix_command_line,
+    Flags, append, append_options, cmake_space, shell, shell_flag, shell_path_with_make_vars,
+    shell_with_make_vars, unix_command_line,
 };
 use crate::cache::convert_to_unix_slashes as unix_slashes;
 use crate::generator::{ctx::GenCtx, target::SourceInfo};
@@ -972,7 +972,7 @@ fn include_flags(inputs: &Flags<'_, '_>, dirs: &[String], system: &HashSet<Strin
                 } else {
                     flags.push_str(fw_flag);
                 }
-                flags.push_str(&shell_with_make_vars(&fw_dir));
+                flags.push_str(&shell_path_with_make_vars(&fw_dir));
                 flags.push(' ');
             }
             continue;
@@ -986,7 +986,7 @@ fn include_flags(inputs: &Flags<'_, '_>, dirs: &[String], system: &HashSet<Strin
             }
             flag_used = true;
         }
-        let path = shell_with_make_vars(dir);
+        let path = shell_path_with_make_vars(dir);
         if quote_paths && !path.starts_with('"') {
             flags.push('"');
             flags.push_str(&path);

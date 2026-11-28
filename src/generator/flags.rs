@@ -1074,7 +1074,7 @@ fn shell_with_make_vars(text: &str) -> String {
 /// Shell conversion for a path-like rule replacement. Escaping alone does
 /// not rewrite directory separators; cmOutputConverter performs that step
 /// only when converting a path to the shell output format.
-fn shell_path_with_make_vars(text: &str) -> String {
+pub(super) fn shell_path_with_make_vars(text: &str) -> String {
     let mut converted = if rule_windows_shell() {
         text.replace('/', "\\")
     } else {
