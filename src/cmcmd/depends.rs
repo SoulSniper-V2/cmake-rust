@@ -249,15 +249,13 @@ fn makefile_global(name: &str) -> Option<Option<MakefileGlobal>> {
         Some((_, base)) => base,
         None => name.to_owned(),
     };
+    if let Some(flavor) = crate::generator::make_flavor::flavor(&base) {
+        return Some(Some(MakefileGlobal {
+            line_continue: flavor.line_continue_directive,
+            supports_long_line_deps: flavor.tool_supports_long_line_dependencies,
+        }));
+    }
     match base.as_str() {
-        "Unix Makefiles" => Some(Some(MakefileGlobal {
-            line_continue: "\\\n",
-            supports_long_line_deps: true,
-        })),
-        "Watcom WMake" => Some(Some(MakefileGlobal {
-            line_continue: "&\n",
-            supports_long_line_deps: true,
-        })),
         // Creatable generators whose UpdateDependencies trivially succeeds.
         "Ninja" | "Ninja Multi-Config" | "Green Hills MULTI" => Some(None),
         _ => None,
