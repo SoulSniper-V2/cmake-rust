@@ -237,13 +237,15 @@ fn replacement(
             return mapped_variable(inputs, name);
         }
     }
+    if name == "CMAKE_MT" {
+        return shell_path_with_make_vars(&inputs.var(name).unwrap_or_default());
+    }
     if matches!(
         name,
         "CMAKE_AR"
             | "CMAKE_CURRENT_SOURCE_DIR"
             | "CMAKE_CURRENT_BINARY_DIR"
             | "CMAKE_RANLIB"
-            | "CMAKE_MT"
             | "CMAKE_TAPI"
             | "CMAKE_CUDA_HOST_COMPILER"
             | "CMAKE_CUDA_HOST_LINK_LAUNCHER"

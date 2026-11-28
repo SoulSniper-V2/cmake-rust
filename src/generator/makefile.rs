@@ -161,8 +161,8 @@ fn shell_path(ctx: &GenCtx<'_>, path: &str) -> String {
 
 fn shell_path_keep_trailing_slash(ctx: &GenCtx<'_>, path: &str) -> String {
     let mut converted = shell_path(ctx, path);
-    if path.ends_with('/') && !converted.ends_with('/') {
-        converted.push('/');
+    if path.ends_with('/') && !converted.ends_with(['/', '\\']) {
+        converted.push(if flavor().windows_shell { '\\' } else { '/' });
     }
     converted
 }
@@ -324,7 +324,8 @@ fn check_build_system_command(ctx: &GenCtx<'_>, cmakefile: &str, rerun: usize) -
         ""
     };
     format!(
-        "$(CMAKE_COMMAND) -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR) {compile}{link}--check-build-system {cmakefile} {rerun}"
+        "$(CMAKE_COMMAND) -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR) {compile}{link}--check-build-system {} {rerun}",
+        shell_path(ctx, cmakefile)
     )
 }
 
@@ -2756,7 +2757,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     out,
                     " \\
 \"{}\"",
-                    quote_output_path(object)
+                    quote_output_path(&shell_separators(object))
                 );
             }
             out.push_str("\n\n");
@@ -3504,7 +3505,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         out: &mut String,
     ) {
         let clean = format!("{support_rel_top}/clean");
-        let command = format!("$(CMAKE_COMMAND) -P {support_rel_cur}/cmake_clean.cmake");
+        let command = format!(
+            "$(CMAKE_COMMAND) -P {}",
+            shell_path(self.ctx, &format!("{support_rel_cur}/cmake_clean.cmake"))
+        );
         let commands = create_cd_commands(
             self.ctx,
             vec![command],
