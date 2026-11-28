@@ -883,6 +883,40 @@ fn base64_mark_end(data: &[u8]) -> String {
     output
 }
 
+fn short_path_to_file(config: &BTreeMap<String, String>, binary: &Path, fname: &str) -> String {
+    let collapsed = crate::util::collapse_full_path(fname, "");
+    let build_dir = crate::util::collapse_full_path(&binary.to_string_lossy(), "");
+    let source = config.get("SourceDirectory").map_or("", String::as_str);
+    let source_dir = if source.is_empty() {
+        build_dir.clone()
+    } else {
+        crate::util::collapse_full_path(source, "")
+    };
+    let src_rel = crate::util::relative_path(&source_dir, &collapsed);
+    let bld_rel = crate::util::relative_path(&build_dir, &collapsed);
+    let in_src = !src_rel.contains("..");
+    let in_bld = !bld_rel.contains("..");
+    if !in_src && !in_bld {
+        return collapsed;
+    }
+    let res = if in_src && in_bld {
+        if src_rel.len() < bld_rel.len() {
+            src_rel
+        } else {
+            bld_rel
+        }
+    } else if in_src {
+        src_rel
+    } else {
+        bld_rel
+    };
+    let mut path = format!("./{}", res.replace('\\', "/"));
+    if path.ends_with('/') {
+        path.pop();
+    }
+    path
+}
+
 fn compress_test_output(text: &str) -> Option<String> {
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     encoder.write_all(text.as_bytes()).ok()?;
@@ -962,23 +996,13 @@ pub(super) fn test_xml(
         clock_at("%b %d %H:%M %Z", start_epoch),
         start_epoch
     );
-    let relative = |test: &Test| {
-        test.dir
-            .strip_prefix(binary)
-            .ok()
-            .filter(|path| !path.as_os_str().is_empty())
-            .map_or_else(
-                || ".".to_owned(),
-                |path| format!("./{}", path.to_string_lossy().replace('\\', "/")),
-            )
-    };
+    let short_path = |path: &Path| short_path_to_file(config, binary, &path.to_string_lossy());
     let full_name = |test: &Test| {
-        let path = relative(test);
-        if path == "." {
-            format!("./{}", test.name)
-        } else {
-            format!("{path}/{}", test.name)
-        }
+        short_path_to_file(
+            config,
+            binary,
+            &format!("{}/{}", test.dir.to_string_lossy(), test.name),
+        )
     };
     if results.iter().all(Option::is_none) {
         xml.push_str("\t\t<TestList/>\n");
@@ -1005,7 +1029,7 @@ pub(super) fn test_xml(
             xml,
             "\t\t<Test Status=\"{status}\">\n\t\t\t<Name>{}</Name>\n\t\t\t<Path>{}</Path>\n\t\t\t<FullName>{}</FullName>\n\t\t\t<FullCommandLine>{}</FullCommandLine>\n\t\t\t<Results>",
             xml_escape(&test.name),
-            xml_escape(&relative(test)),
+            xml_escape(&short_path(&test.dir)),
             xml_escape(&full_name(test)),
             xml_content(&command),
         );

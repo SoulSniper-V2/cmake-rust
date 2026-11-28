@@ -2047,17 +2047,13 @@ fn ctest_test(interp: &mut Interp, args: &[String]) -> CmdResult {
         .as_ref()
         .is_some_and(|state| state.options.extra_verbose)
     {
-        let state = interp.ext.ctest_script.as_ref().unwrap();
+        let source_dir = collapse_input(&interp.get_safe("CTEST_SOURCE_DIRECTORY"));
         handler_output(
             interp,
             &format!(
                 "SetCTestConfiguration:BuildDirectory:{}\nSetCTestConfiguration:SourceDirectory:{}\n",
                 binary.display(),
-                if state.source_dir.is_empty() {
-                    binary.display().to_string()
-                } else {
-                    state.source_dir.clone()
-                }
+                source_dir
             ),
             false,
         );
