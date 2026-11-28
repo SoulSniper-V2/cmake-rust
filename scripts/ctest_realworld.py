@@ -86,7 +86,11 @@ PROJECTS = {
     "benchmark": {},
     "flatbuffers": {},
     "brotli": {},
-    "Catch2": {"args": ["-DCATCH_DEVELOPMENT_BUILD=ON"]},
+    # Catch2's RunTests self-test binary shuffles its internal case order
+    # from a time-seeded RNG, so LastTest.log/JUnit content permutes
+    # run to run.
+    "Catch2": {"args": ["-DCATCH_DEVELOPMENT_BUILD=ON"],
+               "all_unstable": True},
     "frozen-mc": {"src": "frozen", "gen": "Ninja Multi-Config",
                   "build_config": "Release", "ctest_config": "Release"},
 }

@@ -376,11 +376,22 @@ pub(super) fn select(
             .filter_map(|line| line.split_once(':'))
             .map(|(index, _)| integer(index) as usize)
             .collect();
-        return Ok(all
+        // Upstream's ComputeTestListForRerunFailed still calls
+        // UpdateForFixtures on the failed-test list, so fixture
+        // dependencies are populated and missing setup/cleanup tests
+        // appended here as well.
+        let mut selected: Vec<_> = all
             .iter()
             .filter(|test| failed.is_empty() || failed.contains(&test.index))
             .cloned()
-            .collect());
+            .collect();
+        log.verbose("Updating test list for fixtures\n");
+        let added = include_fixtures(&mut selected, all, options, log);
+        log.verbose(&format!(
+            "Added {added} tests to meet fixture requirements\n"
+        ));
+        selected.sort_by_key(|test| test.index);
+        return Ok(selected);
     }
 
     let include = regex(&options.include);
@@ -443,6 +454,10 @@ pub(super) fn select(
     log.verbose(&format!(
         "Added {added} tests to meet fixture requirements\n"
     ));
+    // Upstream exposes the run list through index-keyed maps
+    // (PropertiesMap/TestMap), so listings, JSON output and cost data
+    // all appear in test-index order even though fixture-added tests
+    // are appended at the end of the list.
     selected.sort_by_key(|test| test.index);
     Ok(selected)
 }

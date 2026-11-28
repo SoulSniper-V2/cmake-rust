@@ -107,6 +107,7 @@ def cases():
         ("failed-setup-json", ["-R", "^broken-consumer$", "--show-only=json-v1"]),
     ):
         yield "fixtures", name, [flags], {}
+    yield "fixtures", "rerun-failed", [["-R", "^broken-"], ["--rerun-failed"]], {}
     for name, flags in (
         ("success", ["--build-and-test", "bt-src", "bt-build", "--build-generator", "Ninja", "--test-command", "bt"]),
         ("args-noclean", ["--build-and-test", "bt-src", "bt-build", "--build-generator", "Ninja", "--build-noclean", "--test-command", "bt", "one", "two words"]),
