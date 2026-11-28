@@ -62,7 +62,7 @@ def cases():
                  "skipped-regex", "skipped-code", "disabled", "environment", "work-dir",
                  "missing-file", "missing-executable", "timeout", "timeout-after-match",
                  "timeout-signal", "no-timeout", "with-properties", "depender",
-                 "large-output"):
+                 "large-output", "xml-chars"):
         for mode, flags in (("regular", []), ("verbose", ["-V", "--output-on-failure"]),
                             ("junit", ["--output-junit", "junit.xml"]), ("json", ["--show-only=json-v1"])):
             yield "properties", f"{name}/{mode}", [["-R", f"^{name}$", *flags]], {}
@@ -222,6 +222,9 @@ def normalize(data, work, path):
     data = re.sub(rb"(?m)(?<=time elapsed: )\d\d:\d\d:\d\d$", b"<DURATION>", data)
     data = re.sub(rb"(?<=\()\d+\.\d+(?=s\))", b"<SECONDS>", data)
     data = re.sub(rb"\d{8}-\d{4}", b"<STAMP>", data)
+    # Build-tool progress counters ([1/9], [23/41]) are renumbered by
+    # completion order, which is inherently variable.
+    data = re.sub(rb"\[\d+/\d+\]", b"[<STEP>]", data)
     data = re.sub(rb"(?<=Performing coverage: )\d+", b"<CLOCK>", data)
     data = re.sub(rb"(?<=after )\d+(?= ms: Could not connect)", b"<MS>", data)
     data = re.sub(

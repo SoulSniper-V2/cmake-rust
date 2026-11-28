@@ -19,6 +19,7 @@ differences are reported as ORDER rather than DIFF.
 import argparse
 import concurrent.futures
 import difflib
+import fnmatch
 import json
 import os
 import re
@@ -40,7 +41,8 @@ SRC_ROOTS = [Path("/tmp/rw2-src"), Path("/tmp/cmake-corpus-sweep/src")]
 # name -> {"src": path (or name resolved under SRC_ROOTS), "args": extra cmake
 # args, "gen": generator override, "build_config": --config for build,
 # "ctest_config": -C value marking a multi-config project, "full_run": bool,
-# "skip": reason}
+# "ignore_files": fnmatch patterns for test-generated side-effect files that
+# are inherently variable (git repos, scratch build trees), "skip": reason}
 PROJECTS = {
     "doctest": {"args": ["-DDOCTEST_WITH_TESTS=ON"]},
     "frozen": {},
@@ -66,7 +68,7 @@ PROJECTS = {
     "yaml-cpp": {"args": ["-DYAML_CPP_BUILD_TESTS=ON"]},
     "fmt": {"args": ["-DFMT_TEST=ON"]},
     "spdlog": {"args": ["-DSPDLOG_BUILD_TESTS=ON"]},
-    "nlohmann-json": {},
+    "nlohmann-json": {"ignore_files": ["json_test_data/.git/*", "tests/cmake_*"]},
     "zstd": {"src": "zstd/build/cmake"},
     "libpng": {},
     "libjpeg-turbo": {},
@@ -331,8 +333,20 @@ def build_scenarios(names, labels, spec):
     return scenarios
 
 
+# Build-tool state files are never written by ctest itself; tests that
+# invoke nested builds regenerate them with inherently variable content.
+IGNORED_FILES = {".ninja_log", ".ninja_deps"}
+
+
+def ignored_file(rel, spec):
+    if rel.rsplit("/", 1)[-1] in IGNORED_FILES:
+        return True
+    return any(fnmatch.fnmatch(rel, pat)
+               for pat in spec.get("ignore_files", []))
+
+
 def run_side(steps, ctest, work, build, snapshot, home, env_base, nfn,
-             step_timeout):
+             step_timeout, spec):
     """Run all steps for one side. Returns flattened result dict."""
     reset_tree(snapshot, build)
     if home.exists():
@@ -365,6 +379,8 @@ def run_side(steps, ctest, work, build, snapshot, home, env_base, nfn,
                 result[(i, f"tfile:{kind}:{key}")] = nfn(data, path)
     # end-of-scenario capture of the whole tree
     for rel, (kind, path, _st) in changed_files(build, snapshot).items():
+        if ignored_file(rel, spec):
+            continue
         try:
             data = path.read_bytes()
         except OSError:
@@ -444,11 +460,11 @@ def process_project(name, spec, args):
     for sname, steps, unstable in scenarios:
         oracle_runs = [run_side(steps, args.oracle_ctest, work, build,
                                 snapshot, home, env_base, nfn,
-                                args.step_timeout)
+                                args.step_timeout, spec)
                        for _ in range(2 if unstable else 1)]
         cand = run_side(steps, args.candidate_ctest, work, build, snapshot,
                         home,
-                        env_base, nfn, args.step_timeout)
+                        env_base, nfn, args.step_timeout, spec)
 
         keys = sorted(set().union(*[set(r) for r in oracle_runs], set(cand)),
                       key=str)

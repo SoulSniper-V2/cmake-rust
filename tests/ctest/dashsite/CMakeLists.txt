@@ -10,4 +10,5 @@ set_tests_properties(srcdir PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_
 add_test(NAME outside COMMAND ${CMAKE_COMMAND} -E echo out)
 set_tests_properties(outside PROPERTIES WORKING_DIRECTORY /tmp)
 add_test(NAME "odd::name test" COMMAND ${CMAKE_COMMAND} -E echo odd)
+add_test(NAME [==[quo"te]==] COMMAND ${CMAKE_COMMAND} -E echo quo)
 add_subdirectory(sub)
