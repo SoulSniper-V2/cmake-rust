@@ -21,7 +21,7 @@ name = "cpack"
 path = "src/bin/cpack.rs"
 
 [dependencies]
-flate2 = "1"
+flate2 = { version = "1", features = ["zlib-rs"] }
 libc = "0.2"
 md-5 = "0.10.6"
 regex = "1"

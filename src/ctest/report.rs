@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -861,9 +861,40 @@ fn instrumentation_measurements(binary: &Path, test_name: &str) -> String {
     xml
 }
 
+fn safe_build_id_field(value: &str) -> String {
+    let mut safe = value.to_owned();
+    for ch in [
+        '\\', ':', '*', '?', '"', '<', '>', '|', '\n', '\r', '\t', '\x0C', '\x0B',
+    ] {
+        safe = safe.replace(ch, "");
+    }
+    if safe.is_empty() {
+        "(empty)".into()
+    } else {
+        safe
+    }
+}
+
+fn base64_mark_end(data: &[u8]) -> String {
+    let mut output = base64(data);
+    if data.len().is_multiple_of(3) {
+        output.push_str("====");
+    }
+    output
+}
+
+fn compress_test_output(text: &str) -> Option<String> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(text.as_bytes()).ok()?;
+    let compressed = encoder.finish().ok()?;
+    let encoded = base64_mark_end(&compressed);
+    (encoded.len() < text.len()).then_some(encoded)
+}
+
 pub(super) fn test_xml(
     binary: &Path,
     options: &Options,
+    config: &BTreeMap<String, String>,
     tests: &[Test],
     results: &[Option<ResultData>],
     start_epoch: i64,
@@ -874,22 +905,30 @@ pub(super) fn test_xml(
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_secs() as i64);
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let config_value = |key: &str| config.get(key).map_or("", String::as_str);
+    let build_name = if options.dashboard_build_name.is_empty() {
+        config_value("BuildName")
+    } else {
+        &options.dashboard_build_name
+    };
+    let site = if options.dashboard_site.is_empty() {
+        config_value("Site")
+    } else {
+        &options.dashboard_site
+    };
+    let build_stamp = safe_build_id_field(&format!(
+        "{}-{}",
+        options.dashboard_tag, options.dashboard_model
+    ));
     let _ = writeln!(
         xml,
-        "<Site BuildName=\"{}\"\n\tBuildStamp=\"{}-{}\"\n\tName=\"{}\"\n\tGenerator=\"ctest-{}\"\n\tCompilerName=\"\"\n\tCompilerVersion=\"\"\n\tOSName=\"{}\"\n\tHostname=\"{}\"\n\tOSRelease=\"{}\"\n\tOSVersion=\"{}\"\n\tOSPlatform=\"{}\"\n\tIs64Bits=\"{}\"\n\tVendorString=\"{}\"\n\tVendorID=\"{}\"\n\tFamilyID=\"{}\"\n\tModelID=\"{}\"\n\tModelName=\"{}\"\n\tProcessorCacheSize=\"{}\"\n\tNumberOfLogicalCPU=\"{}\"\n\tNumberOfPhysicalCPU=\"{}\"\n\tTotalVirtualMemory=\"{}\"\n\tTotalPhysicalMemory=\"{}\"\n\tLogicalProcessorsPerPhysical=\"1\"\n\tProcessorClockFrequency=\"{}\"\n\t>",
-        xml_escape(if options.dashboard_build_name.is_empty() {
-            "(empty)"
-        } else {
-            &options.dashboard_build_name
-        }),
-        xml_escape(&options.dashboard_tag),
-        xml_escape(&options.dashboard_model),
-        xml_escape(if options.dashboard_site.is_empty() {
-            "(empty)"
-        } else {
-            &options.dashboard_site
-        }),
+        "<Site BuildName=\"{}\"\n\tBuildStamp=\"{}\"\n\tName=\"{}\"\n\tGenerator=\"ctest-{}\"\n\tCompilerName=\"{}\"\n\tCompilerVersion=\"{}\"\n\tOSName=\"{}\"\n\tHostname=\"{}\"\n\tOSRelease=\"{}\"\n\tOSVersion=\"{}\"\n\tOSPlatform=\"{}\"\n\tIs64Bits=\"{}\"\n\tVendorString=\"{}\"\n\tVendorID=\"{}\"\n\tFamilyID=\"{}\"\n\tModelID=\"{}\"\n\tModelName=\"{}\"\n\tProcessorCacheSize=\"{}\"\n\tNumberOfLogicalCPU=\"{}\"\n\tNumberOfPhysicalCPU=\"{}\"\n\tTotalVirtualMemory=\"{}\"\n\tTotalPhysicalMemory=\"{}\"\n\tLogicalProcessorsPerPhysical=\"1\"\n\tProcessorClockFrequency=\"{}\"\n\t>",
+        xml_escape(&safe_build_id_field(build_name)),
+        xml_escape(&build_stamp),
+        xml_escape(&safe_build_id_field(site)),
         crate::interp::VERSION_STRING,
+        xml_escape(config_value("Compiler")),
+        xml_escape(config_value("CompilerVersion")),
         value("OSName"),
         value("hostname"),
         value("OSRelease"),
@@ -1003,23 +1042,32 @@ pub(super) fn test_xml(
         } else {
             result.environment.clone()
         };
+        let output = truncate_test_output(
+            &result.output,
+            if result.status == Status::Passed {
+                options.output_size_passed.unwrap_or(1024)
+            } else {
+                options.output_size_failed.unwrap_or(300 * 1024)
+            },
+            &options.output_truncation,
+        );
+        let compress_output = !options.no_compress_output
+            && options.junit.is_none()
+            && options.memcheck_type.is_empty();
+        let (value_attrs, value_content) =
+            if compress_output && let Some(compressed) = compress_test_output(&output) {
+                (" encoding=\"base64\" compression=\"gzip\"", compressed)
+            } else {
+                ("", xml_content(&output))
+            };
         let _ = writeln!(
             xml,
-            "{}\t\t\t\t<NamedMeasurement type=\"numeric/double\" name=\"Processors\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Completion Status\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Command Line\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Environment\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<Measurement>\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</Measurement>\n{}\t\t\t</Results>",
+            "{}\t\t\t\t<NamedMeasurement type=\"numeric/double\" name=\"Processors\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Completion Status\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Command Line\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Environment\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<Measurement>\n\t\t\t\t\t<Value{value_attrs}>{value_content}</Value>\n\t\t\t\t</Measurement>\n{}\t\t\t</Results>",
             custom_measurements,
             test.processors(),
             xml_escape(&result.completion),
             xml_content(&command),
             xml_content(&environment),
-            xml_content(&truncate_test_output(
-                &result.output,
-                if result.status == Status::Passed {
-                    options.output_size_passed.unwrap_or(1024)
-                } else {
-                    options.output_size_failed.unwrap_or(300 * 1024)
-                },
-                &options.output_truncation,
-            )),
             instrumentation_measurements(binary, &test.name),
         );
         let labels: BTreeSet<_> = test.list("LABELS").iter().chain(&result.labels).collect();

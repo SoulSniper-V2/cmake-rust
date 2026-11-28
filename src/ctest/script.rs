@@ -3101,7 +3101,13 @@ fn update_dashboard_configuration(interp: &mut Interp, binary: &Path) {
                 && !line.starts_with('#')
                 && let Some((key, value)) = line.split_once(':')
             {
-                set_step_configuration(interp, key, value.trim());
+                interp
+                    .ext
+                    .ctest_script
+                    .as_mut()
+                    .unwrap()
+                    .configuration
+                    .insert(key.into(), value.trim().into());
             }
         }
     }

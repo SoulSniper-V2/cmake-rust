@@ -70,6 +70,7 @@ pub(super) struct Options {
     pub memcheck_dynamic_options: Vec<String>,
     pub memcheck_ignore: Vec<String>,
     pub junit: Option<PathBuf>,
+    pub no_compress_output: bool,
     pub include: String,
     pub exclude: String,
     pub include_labels: Vec<String>,
@@ -719,7 +720,7 @@ impl Options {
                         options.repeat = Some(repeat);
                     }
                 }
-                "--no-compress-output" => {}
+                "--no-compress-output" => options.no_compress_output = true,
                 "--debug" => options.debug = true,
                 "--schedule-random" => options.random = true,
                 "--schedule-random-seed" => {

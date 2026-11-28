@@ -1,0 +1,565 @@
+#!/usr/bin/env python3
+"""Compare Kitware ctest with the Rust ctest on real projects' test suites.
+
+For each project the script configures and builds once with --cmake (Ninja),
+snapshots the build tree, then runs a shared suite of ctest invocations with the
+oracle and candidate binaries.  The snapshot is restored between sides (rsync
+--delete) so both run against identical trees at the same path.
+
+Output is normalized for inherently variable data (timings, dates, paths,
+hostnames); everything else must match byte for byte.  CTest's own state under
+Testing/ is captured after every step; the whole build tree is diffed once per
+scenario to catch test side-effects.
+
+Scenarios containing parallel steps (-j/--parallel) are also run a second time
+with the oracle: scheduling order is inherently nondeterministic, so a scenario
+whose oracle runs already disagree is reported UNSTABLE and order-only
+differences are reported as ORDER rather than DIFF.
+"""
+import argparse
+import concurrent.futures
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+from ctestdiff import normalize as base_normalize  # noqa: E402
+
+REF = Path("/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin")
+DEFAULT_ORACLE_CTEST = REF / "ctest"
+DEFAULT_CMAKE = REF / "cmake"
+DEFAULT_CANDIDATE = Path(__file__).resolve().parents[1] / "target/release/ctest"
+
+SRC_ROOTS = [Path("/tmp/rw2-src"), Path("/tmp/cmake-corpus-sweep/src")]
+
+# name -> {"src": path (or name resolved under SRC_ROOTS), "args": extra cmake
+# args, "gen": generator override, "build_config": --config for build,
+# "ctest_config": -C value marking a multi-config project, "full_run": bool,
+# "skip": reason}
+PROJECTS = {
+    "doctest": {"args": ["-DDOCTEST_WITH_TESTS=ON"]},
+    "frozen": {},
+    "utfcpp": {"args": ["-DUTF8CPP_ENABLE_TESTS=ON"]},
+    "tinygltf": {},
+    "jansson": {},
+    "libzip": {},
+    "minizip-ng": {"args": ["-DMZ_BUILD_TESTS=ON"]},
+    "quill": {"args": ["-DQUILL_BUILD_TESTS=ON"]},
+    "catch2-v2": {},
+    "csv-parser": {},
+    "cpp-httplib": {"args": ["-DHTTPLIB_TEST=ON"]},
+    "cxxopts": {"args": ["-DCXXOPTS_BUILD_TESTS=ON"]},
+    "xsimd": {"args": ["-DBUILD_TESTS=ON", "-DDOWNLOAD_DOCTEST=ON"]},
+    "xtl": {"args": ["-DBUILD_TESTS=ON"]},
+    "fast_float": {"args": ["-DFASTFLOAT_TEST=ON",
+                           "-DFASTFLOAT_SUPPLEMENTAL_TESTS=OFF"]},
+    "crow": {"args": ["-DCROW_BUILD_TESTS=ON"]},
+    "rapidyaml": {},
+    "tinyxml2": {},
+    "pugixml": {"args": ["-DPUGIXML_BUILD_TESTS=ON"]},
+    "cJSON": {},
+    "yaml-cpp": {"args": ["-DYAML_CPP_BUILD_TESTS=ON"]},
+    "fmt": {"args": ["-DFMT_TEST=ON"]},
+    "spdlog": {"args": ["-DSPDLOG_BUILD_TESTS=ON"]},
+    "nlohmann-json": {},
+    "zstd": {"src": "zstd/build/cmake"},
+    "libpng": {},
+    "libjpeg-turbo": {},
+    "benchmark": {},
+    "flatbuffers": {},
+    "brotli": {},
+    "Catch2": {"args": ["-DCATCH_DEVELOPMENT_BUILD=ON"]},
+    "frozen-mc": {"src": "frozen", "gen": "Ninja Multi-Config",
+                  "build_config": "Release", "ctest_config": "Release"},
+}
+
+
+def resolve_src(spec, name):
+    src = spec.get("src", name)
+    p = Path(src)
+    if not p.is_absolute():
+        for root in SRC_ROOTS:
+            cand = root / src
+            if cand.is_dir():
+                return cand
+        raise SystemExit(f"no source dir for project {name} under {SRC_ROOTS}")
+    if not p.is_dir():
+        raise SystemExit(f"missing source dir {p}")
+    return p
+
+
+def run(argv, cwd, env, timeout):
+    try:
+        proc = subprocess.run([str(a) for a in argv], cwd=cwd, env=env,
+                              capture_output=True, timeout=timeout)
+        return proc.returncode, proc.stdout, proc.stderr, ""
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout or b""
+        err = exc.stderr or b""
+        if isinstance(out, str):
+            out = out.encode()
+        if isinstance(err, str):
+            err = err.encode()
+        return -9, out, err, f"TIMEOUT after {timeout}s"
+
+
+def normalize(data, work, path, src, oracle_prefix):
+    data = base_normalize(data, work, path)
+    data = data.replace(os.fsencode(work), b"<WORK>")
+    data = data.replace(os.fsencode(src), b"<SRC>")
+    data = data.replace(os.fsencode(oracle_prefix), b"<ORACLE>")
+    data = re.sub(rb"(?<=<HostName>)[^<]+", b"<HOST>", data)
+    data = re.sub(rb'(?<=hostname=")[^"]*', b"<HOST>", data)
+    data = re.sub(rb"(?m)(?<=hostname: )\S+", b"<HOST>", data)
+    data = re.sub(rb"(?m)(?<=HostName: )\S+", b"<HOST>", data)
+    data = re.sub(rb"(?<=process )\d+(?= )", b"<PID>", data)
+    data = re.sub(rb"(?<=PID )\d+", b"<PID>", data)
+    return data
+
+
+def normalize_key(rel):
+    """Normalize inherently variable file names (random tmp suffixes)."""
+    return re.sub(r"tmp[0-9a-f]{5}\b", "tmp<RAND>", rel)
+
+
+def reset_tree(snapshot, build):
+    """Restore build to snapshot state (fast incremental rsync)."""
+    if not snapshot.exists():
+        shutil.copytree(build, snapshot, symlinks=True)
+        return
+    subprocess.run(["rsync", "-a", "--delete", str(snapshot) + "/",
+                    str(build) + "/"], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+SNAPSHOT_DONE = ".snapshot-done"
+
+
+def ensure_snapshot(build, snapshot, work):
+    marker = work / SNAPSHOT_DONE
+    if marker.exists() and snapshot.exists():
+        return
+    if snapshot.exists():
+        shutil.rmtree(snapshot)
+    shutil.copytree(build, snapshot, symlinks=True)
+    marker.write_text("ok")
+
+
+def changed_files(root, base):
+    """Files under root that are new vs base or differ in size/mtime."""
+    found = {}
+    if not root.exists():
+        return found
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        rel = path.relative_to(root)
+        ref = base / rel
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        if not ref.exists():
+            found[str(rel)] = ("new", path, st)
+        else:
+            try:
+                rst = ref.stat()
+            except OSError:
+                found[str(rel)] = ("changed", path, st)
+                continue
+            if rst.st_size != st.st_size or rst.st_mtime_ns != st.st_mtime_ns:
+                found[str(rel)] = ("changed", path, st)
+    return found
+
+
+def parse_test_names(output):
+    names = []
+    for line in output.decode(errors="replace").splitlines():
+        m = re.match(r"\s*Test\s+#\d+:\s+(.*)$", line)
+        if m:
+            names.append(m.group(1).strip())
+    return names
+
+
+def parse_labels(output):
+    labels = []
+    in_labels = False
+    for line in output.decode(errors="replace").splitlines():
+        s = line.strip()
+        if s.startswith("Labels:"):
+            in_labels = True
+            rest = s.split(":", 1)[1].strip()
+            if rest:
+                labels.extend(rest.split())
+            continue
+        if in_labels:
+            if not s or s.startswith(("Total Test", "Test #", "The following")):
+                break
+            labels.extend(s.split())
+    seen = set()
+    out = []
+    for lab in labels:
+        if lab not in seen:
+            seen.add(lab)
+            out.append(lab)
+    return out
+
+
+def build_scenarios(names, labels, spec):
+    esc = re.escape
+    re_subset = ""
+    if names:
+        picks = list(dict.fromkeys(
+            [names[0], names[len(names) // 2], names[-1]]))[:3]
+        re_subset = "^(" + "|".join(esc(n) for n in picks) + ")$"
+    scenarios = []
+
+    def step(args, env=None, cwd="build"):
+        return {"args": list(args), "env": env or {}, "cwd": cwd}
+
+    scenarios.append(("list", [
+        step(["-N"]),
+        step(["-N", "-V"]),
+        step(["--show-only=json-v1"]),
+        step(["--show-only"]),
+        step(["--print-labels"]),
+        step(["-N", "-I", "1,2"]),
+        step(["-N", "--tests-from-file", "names.txt"]),
+        step(["-N", "--exclude-from-file", "exclude.txt"]),
+        step(["-N", "--no-tests=error", "-R", "zzz-no-such-test-zzz"]),
+    ], False))
+
+    if re_subset:
+        scenarios.append(("select", [
+            step(["-N", "-R", re_subset]),
+            step(["-N", "-V", "-R", re_subset]),
+            step(["-N", "-E", re_subset]),
+            step(["-N", "-I", "1,2", "-R", re_subset]),
+            step(["--show-only=json-v1", "-R", re_subset]),
+            step(["--print-labels", "-R", re_subset]),
+        ], False))
+        if labels:
+            lab = labels[0]
+            lab2 = labels[1] if len(labels) > 1 else lab
+            scenarios.append(("labels", [
+                step(["-N", "-L", lab]),
+                step(["-N", "-L", lab, "-L", lab2]),
+                step(["-N", "-LE", lab]),
+                step(["-N", "-L", "no-such-label-zzz"]),
+            ], False))
+        else:
+            scenarios.append(("labels", [
+                step(["-N", "-L", "no-such-label-zzz"]),
+            ], False))
+
+        run_steps = [
+            ("run-plain", [step(["-R", re_subset])]),
+            ("run-verbose", [step(["-V", "--output-on-failure",
+                                   "-R", re_subset])]),
+            ("run-quiet", [step(["-Q", "-R", re_subset])]),
+            ("run-junit", [step(["--output-junit", "junit.xml",
+                                 "-R", re_subset])]),
+            ("run-log", [step(["-V", "--output-log", "run.log",
+                               "-R", re_subset])]),
+            ("run-tags", [step(["-T", "Test", "-R", re_subset]),
+                          step(["-T", "Nightly", "-R", re_subset])]),
+            ("run-repeat", [step(["--repeat", "until-fail:2",
+                                  "-R", re_subset]),
+                            step(["--repeat", "until-pass:2",
+                                  "-R", re_subset])]),
+            ("run-repeat-timeout", [step(["--repeat", "after-timeout:2",
+                                          "--timeout", "0.001",
+                                          "-R", re_subset])]),
+            ("run-stop", [step(["--stop-on-failure", "-R", re_subset,
+                                "--timeout", "0.001"])]),
+            ("run-timeout", [step(["--timeout", "30", "-R", re_subset])]),
+            ("run-env", [step(["-R", re_subset],
+                              {"CTEST_OUTPUT_ON_FAILURE": "1"}),
+                         step(["-R", re_subset],
+                              {"CTEST_PARALLEL_LEVEL": "4"})]),
+            ("run-resources", [step(["--resource-spec-file",
+                                     "resources.json", "-j2",
+                                     "-R", re_subset])]),
+            ("run-mc-error", [step(["-C", "Release", "-N"])]),
+        ]
+        for sname, steps in run_steps:
+            unstable = any("-j" in st["args"] or "--parallel" in st["args"]
+                           for st in steps)
+            scenarios.append((sname, steps, unstable))
+
+        scenarios.append(("rerun-failed", [
+            step(["-R", re_subset, "--timeout", "0.001"]),
+            step(["--rerun-failed"]),
+            step(["--rerun-failed", "--timeout", "0.001"]),
+        ], True))
+        scenarios.append(("rerun-clean", [step(["--rerun-failed"])], False))
+
+        scenarios.append(("parallel-subset", [
+            step(["-j4", "-R", re_subset]),
+            step(["--parallel", "2", "-V", "-R", re_subset]),
+        ], True))
+
+    scenarios.append(("test-dir", [
+        step(["--test-dir", "build"], cwd="work"),
+        step(["--test-dir", "build", "-N"], cwd="work"),
+        step(["--test-dir", "BUILD_ABS", "-R", re_subset], cwd="work"),
+    ], False))
+
+    if spec.get("full_run", True) and names and re_subset:
+        scenarios.append(("run-full", [step([])], False))
+        scenarios.append(("parallel-full", [step(["-j4"])], True))
+
+    if spec.get("ctest_config"):
+        cfg = spec["ctest_config"]
+        scenarios.append(("config-run", [
+            step(["-C", cfg, "-N"]),
+            step(["-C", cfg, "-R", re_subset]),
+            step(["-C", "Debug", "-N"]),
+            step(["-C", "Debug", "-R", re_subset]),
+        ], False))
+
+    return scenarios
+
+
+def run_side(steps, ctest, work, build, snapshot, home, env_base, nfn,
+             step_timeout):
+    """Run all steps for one side. Returns flattened result dict."""
+    reset_tree(snapshot, build)
+    if home.exists():
+        shutil.rmtree(home)
+    home.mkdir(parents=True, exist_ok=True)
+    result = {}
+    testing = build / "Testing"
+    testing_snap = snapshot / "Testing"
+    for i, st in enumerate(steps):
+        args = [a.replace("BUILD_ABS", str(build)) for a in st["args"]]
+        argv = [str(ctest), *args]
+        cwd = build if st["cwd"] == "build" else work
+        env = dict(env_base)
+        env.update(st["env"])
+        rc, out, err, note = run(argv, cwd, env, step_timeout)
+        result[(i, "exit")] = str(rc).encode()
+        result[(i, "stdout")] = nfn(out, Path("stdout"))
+        result[(i, "stderr")] = nfn(err, Path("stderr"))
+        if note:
+            result[(i, "note")] = note.encode()
+        # per-step capture of CTest's own state
+        if testing.exists():
+            for rel, (kind, path, _st) in changed_files(
+                    testing, testing_snap).items():
+                try:
+                    data = path.read_bytes()
+                except OSError:
+                    continue
+                key = normalize_key(f"Testing/{rel}")
+                result[(i, f"tfile:{kind}:{key}")] = nfn(data, path)
+    # end-of-scenario capture of the whole tree
+    for rel, (kind, path, _st) in changed_files(build, snapshot).items():
+        try:
+            data = path.read_bytes()
+        except OSError:
+            continue
+        if len(data) > 4_000_000:
+            data = data[:4_000_000] + b"<TRUNCATED>"
+        key = normalize_key(rel)
+        result[(-1, f"file:{kind}:{key}")] = nfn(data, path)
+    return result
+
+
+def sorted_equal(a, b):
+    return a == b or sorted(a.splitlines()) == sorted(b.splitlines())
+
+
+def process_project(name, spec, args):
+    work = args.workdir / name
+    src = resolve_src(spec, name)
+    build = work / "build"
+    snapshot = work / "snapshot"
+    home = work / "home"
+    build.mkdir(parents=True, exist_ok=True)
+    home.mkdir(parents=True, exist_ok=True)
+
+    gen = spec.get("gen", "Ninja")
+    cmake_args = spec.get("args", [])
+    if not (args.skip_build and (build / "CMakeCache.txt").exists()):
+        cfg = [str(args.cmake), "-S", str(src), "-B", str(build), "-G", gen,
+               *cmake_args]
+        rc, out, err, _ = run(cfg, work, dict(os.environ), 900)
+        (work / "configure.log").write_bytes(out + b"\n--- stderr ---\n" + err)
+        if rc != 0:
+            return {"project": name, "status": "CONFIGURE-FAIL",
+                    "log": str(work / "configure.log")}
+        bld = [str(args.cmake), "--build", str(build), "--parallel", "4"]
+        if spec.get("build_config"):
+            bld += ["--config", spec["build_config"]]
+        rc, out, err, _ = run(bld, work, dict(os.environ), 10800)
+        (work / "build.log").write_bytes(out + b"\n--- stderr ---\n" + err)
+        if rc != 0:
+            return {"project": name, "status": "BUILD-FAIL",
+                    "log": str(work / "build.log")}
+
+    env_base = dict(os.environ)
+    env_base.update({"HOME": str(home), "TZ": "UTC"})
+
+    def nfn(data, path):
+        return normalize(data, work, path, src, args.cmake)
+
+    probe_file = work / "probe.json"
+    if args.reprobe or not probe_file.exists():
+        rc, out, err, _ = run([str(args.oracle_ctest), "-N"], build, env_base,
+                              args.step_timeout)
+        names = parse_test_names(out)
+        _rc, out2, _e, _n = run([str(args.oracle_ctest), "--print-labels"],
+                                build, env_base, args.step_timeout)
+        labels = parse_labels(out2)
+        probe_file.write_text(json.dumps({"names": names, "labels": labels}))
+    else:
+        probe = json.loads(probe_file.read_text())
+        names, labels = probe["names"], probe["labels"]
+
+    if not names:
+        return {"project": name, "status": "NO-TESTS", "tests": 0}
+
+    (build / "names.txt").write_text("\n".join(names[:3]) + "\n")
+    (build / "exclude.txt").write_text(names[0] + "\n")
+    (build / "resources.json").write_text(json.dumps({
+        "version": {"major": 1, "minor": 0},
+        "local": [{"gpus": [{"id": "0", "slots": 2}]}]}))
+    ensure_snapshot(build, snapshot, work)
+
+    scenarios = build_scenarios(names, labels, spec)
+    report = {"project": name, "status": "OK", "tests": len(names),
+              "labels": labels[:20], "scenarios": {}}
+
+    for sname, steps, unstable in scenarios:
+        oracle_runs = [run_side(steps, args.oracle_ctest, work, build,
+                                snapshot, home, env_base, nfn,
+                                args.step_timeout)
+                       for _ in range(2 if unstable else 1)]
+        cand = run_side(steps, args.candidate_ctest, work, build, snapshot,
+                        home,
+                        env_base, nfn, args.step_timeout)
+
+        keys = sorted(set().union(*[set(r) for r in oracle_runs], set(cand)),
+                      key=str)
+        verdict = "PASS"
+        unstable_flag = False
+        diffs = []
+        for key in keys:
+            o1 = oracle_runs[0].get(key)
+            oc = cand.get(key)
+            if unstable and len(oracle_runs) > 1 and \
+                    oracle_runs[1].get(key) != o1:
+                unstable_flag = True
+            if o1 == oc:
+                continue
+            if isinstance(o1, bytes) and isinstance(oc, bytes) and \
+                    sorted_equal(o1, oc):
+                if verdict == "PASS":
+                    verdict = "ORDER"
+                diffs.append({"key": str(key), "kind": "order"})
+                continue
+            verdict = "DIFF"
+            diffs.append({"key": str(key), "kind": "diff"})
+        if unstable_flag:
+            if verdict == "PASS":
+                verdict = "UNSTABLE"
+            elif verdict == "ORDER":
+                verdict = "UNSTABLE-ORDER"
+        report["scenarios"][sname] = {
+            "verdict": verdict, "steps": len(steps),
+            "diffs": diffs[:100],
+            "diff_count": len(diffs),
+        }
+        if verdict in ("DIFF", "ORDER", "UNSTABLE-ORDER") and args.v:
+            outdir = work / "outputs" / sname
+            outdir.mkdir(parents=True, exist_ok=True)
+            for tag, res in (("oracle", oracle_runs[0]),
+                             ("candidate", cand)):
+                for key, val in res.items():
+                    if isinstance(val, bytes):
+                        fname = (f"{tag}-{key[0]}-"
+                                 f"{str(key[1]).replace('/', '_')}.bin")
+                        (outdir / fname).write_bytes(val)
+
+    if not args.keep_trees:
+        shutil.rmtree(build, ignore_errors=True)
+        shutil.rmtree(snapshot, ignore_errors=True)
+    (work / "report.json").write_text(json.dumps(report, indent=2,
+                                               default=str))
+    return report
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--oracle-ctest", type=Path, default=DEFAULT_ORACLE_CTEST)
+    ap.add_argument("--candidate-ctest", type=Path, default=DEFAULT_CANDIDATE)
+    ap.add_argument("--cmake", type=Path, default=DEFAULT_CMAKE)
+    ap.add_argument("--workdir", type=Path, default=Path("/tmp/ctest-realworld"))
+    ap.add_argument("-j", type=int, default=2)
+    ap.add_argument("--step-timeout", type=int, default=900)
+    ap.add_argument("--skip-build", action="store_true")
+    ap.add_argument("--reprobe", action="store_true")
+    ap.add_argument("--keep-trees", action="store_true")
+    ap.add_argument("-v", action="store_true")
+    ap.add_argument("projects", nargs="*", help="project names (default: all)")
+    args = ap.parse_args()
+
+    args.workdir.mkdir(parents=True, exist_ok=True)
+    names = args.projects or list(PROJECTS)
+    unknown = [n for n in names if n not in PROJECTS]
+    if unknown:
+        raise SystemExit(f"unknown projects: {unknown}")
+
+    results = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.j) as pool:
+        for rep in pool.map(lambda n: _safe(n, args), names):
+            results[rep["project"]] = rep
+            (args.workdir / f"{rep['project']}.json").write_text(
+                json.dumps(rep, indent=2, default=str))
+            status = rep.get("status")
+            if status != "OK":
+                print(f"{rep['project']}: {status} "
+                      f"{rep.get('log', rep.get('error', ''))}")
+                continue
+            parts = [f"{rep['project']} ({rep['tests']} tests):"]
+            bad = 0
+            for sname, srep in rep["scenarios"].items():
+                v = srep["verdict"]
+                mark = {"PASS": ".", "ORDER": "o", "UNSTABLE": "u",
+                        "UNSTABLE-ORDER": "u", "DIFF": "X"}.get(v, "?")
+                parts.append(f"{sname}={mark}")
+                if v == "DIFF":
+                    bad += 1
+            print(" ".join(parts), flush=True)
+            if bad and args.v:
+                for sname, srep in rep["scenarios"].items():
+                    if srep["verdict"] == "DIFF":
+                        print(f"  DIFF {sname}: {srep['diffs'][:8]}")
+
+    (args.workdir / "summary.json").write_text(
+        json.dumps(results, indent=2, default=str))
+    total_diff = sum(
+        1 for r in results.values() if r.get("status") == "OK"
+        for s in r["scenarios"].values() if s["verdict"] == "DIFF")
+    print(f"\n{len(results)} projects, {total_diff} DIFF scenarios "
+          f"(see {args.workdir}/summary.json)")
+    return 0
+
+
+def _safe(name, args):
+    try:
+        return process_project(name, PROJECTS[name], args)
+    except Exception as exc:
+        import traceback
+        return {"project": name, "status": "ERROR",
+                "error": f"{exc}\n{traceback.format_exc()}"}
+
+
+if __name__ == "__main__":
+    sys.exit(main())

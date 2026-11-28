@@ -158,6 +158,13 @@ def cases():
     ):
         yield "dashboard", name, [["-S", script, "-V"] for script in scripts], {}
     for name, flags in (
+        ("site-attrs", ["-T", "test"]),
+        ("site-attrs-v", ["-T", "test", "-V"]),
+        ("site-attrs-nocompress", ["-T", "test", "--no-compress-output"]),
+        ("site-attrs-submit", ["-D", "ExperimentalTest"]),
+    ):
+        yield "dashsite", name, [flags], {}
+    for name, flags in (
         ("smoke", ["--preset", "smoke"]),
         ("smoke-attached", ["--preset=smoke"]),
         ("json", ["--preset", "json"]),

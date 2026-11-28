@@ -634,7 +634,9 @@ fn read_configuration(dir: &Path, log: &mut Log, verbose_config: bool) -> BTreeM
     let Ok(contents) = std::fs::read_to_string(&file) else {
         return BTreeMap::new();
     };
-    log.verbose(&format!("Parse Config file:{}\n", file.display()));
+    if verbose_config {
+        log.verbose(&format!("Parse Config file:{}\n", file.display()));
+    }
     let mut config = BTreeMap::new();
     let mut lines = contents.lines();
     while let Some(line) = lines.next() {
@@ -816,7 +818,7 @@ pub(in crate::ctest) fn execute_detailed(
             if instrument_tests {
                 instrumentation.collect("prepareForCDash");
             }
-            let _ = report::test_xml(&binary, &options, &tests, results, start_epoch);
+            let _ = report::test_xml(&binary, &options, &config, &tests, results, start_epoch);
         }
         let _ = writeln!(last_log, "End testing: {}", report::clock("%b %d %H:%M %Z"));
         if let Some(results) = &results {
