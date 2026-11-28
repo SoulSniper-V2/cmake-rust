@@ -1930,7 +1930,8 @@ fn test_options(interp: &Interp, binary: &Path) -> Options {
         options.config = config.to_owned();
     }
     options.dashboard_tag = state.tag.clone();
-    options.dashboard_model = state.model.clone();
+    // cmCTest::GetTestGroupString prefers the group over the model.
+    options.dashboard_model = state.group.clone();
     options.dashboard_site = state.site.clone();
     options.dashboard_build_name = state.build_name.clone();
     options.change_id = interp.get_safe("CTEST_CHANGE_ID");
@@ -2373,7 +2374,8 @@ fn dashboard_options(interp: &Interp, binary: &Path) -> Options {
     let state = interp.ext.ctest_script.as_ref().unwrap();
     let mut options = state.options.clone();
     options.dashboard_tag = state.tag.clone();
-    options.dashboard_model = state.model.clone();
+    // cmCTest::GetTestGroupString prefers the group over the model.
+    options.dashboard_model = state.group.clone();
     options.dashboard_site = state.site.clone();
     options.dashboard_build_name = state.build_name.clone();
     options.change_id = interp.get_safe("CTEST_CHANGE_ID");

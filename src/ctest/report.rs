@@ -508,6 +508,10 @@ pub(super) fn show_json(tests: &[Test], options: &Options, log: &mut Log) {
 fn xml_escape_mode(value: &str, quotes: bool) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
+        if let Some(byte) = crate::bytes::encoded_byte(c) {
+            let _ = write!(out, "[NON-UTF-8-BYTE-0x{byte:X}]");
+            continue;
+        }
         let code = c as u32;
         if !matches!(
             code,
@@ -1096,6 +1100,15 @@ pub(super) fn test_xml(
             }
         }
         let custom_measurements = custom_measurements(&result.measurements);
+        let mut property_measurements = String::new();
+        for (name, value) in &test.measurements {
+            let _ = writeln!(
+                property_measurements,
+                "\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"{}\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>",
+                xml_escape(name),
+                xml_content(value),
+            );
+        }
         let environment = if never_ran {
             String::new()
         } else if result.environment.is_empty() {
@@ -1123,12 +1136,13 @@ pub(super) fn test_xml(
             };
         let _ = writeln!(
             xml,
-            "{}\t\t\t\t<NamedMeasurement type=\"numeric/double\" name=\"Processors\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Completion Status\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Command Line\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Environment\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<Measurement>\n\t\t\t\t\t<Value{value_attrs}>{value_content}</Value>\n\t\t\t\t</Measurement>\n{}\t\t\t</Results>",
+            "{}\t\t\t\t<NamedMeasurement type=\"numeric/double\" name=\"Processors\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Completion Status\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Command Line\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n\t\t\t\t<NamedMeasurement type=\"text/string\" name=\"Environment\">\n\t\t\t\t\t<Value>{}</Value>\n\t\t\t\t</NamedMeasurement>\n{}\t\t\t\t<Measurement>\n\t\t\t\t\t<Value{value_attrs}>{value_content}</Value>\n\t\t\t\t</Measurement>\n{}\t\t\t</Results>",
             custom_measurements,
             test.processors(),
             xml_content(&result.completion),
             xml_content(&command),
             xml_content(&environment),
+            property_measurements,
             instrumentation_measurements(binary, &test.name),
         );
         let labels: BTreeSet<_> = test.list("LABELS").iter().chain(&result.labels).collect();

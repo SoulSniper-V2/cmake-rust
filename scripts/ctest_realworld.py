@@ -518,34 +518,37 @@ def process_project(name, spec, args):
             if unstable and len(cand_runs) > 1:
                 # Inherently nondeterministic scenarios (parallel
                 # scheduling, millisecond timeouts) let each side vary
-                # run to run.  A key only counts as a real difference
-                # when no oracle/candidate run pair agrees.
+                # run to run.  Keys the oracle reproduces must match in
+                # every candidate run; keys it cannot reproduce are noise.
                 ovals = [r.get(key) for r in oracle_runs]
                 cvals = [r.get(key) for r in cand_runs]
-                if any(o == c for o in ovals for c in cvals):
-                    continue
-                if any(isinstance(o, bytes) and isinstance(c, bytes)
-                       and sorted_equal(o, c)
-                       for o in ovals for c in cvals):
-                    if verdict == "PASS":
-                        verdict = "ORDER"
-                    diffs.append({"key": str(key), "kind": "order"})
-                    continue
                 o0 = ovals[0]
                 oracle_consistent = all(
                     o == o0 or (isinstance(o, bytes)
                                 and isinstance(o0, bytes)
                                 and sorted_equal(o, o0))
                     for o in ovals)
-                if not oracle_consistent:
-                    # The oracle cannot reproduce this key itself (e.g.
-                    # which tests hit a 1 ms timeout), so candidate
-                    # variance here is inherent noise, not a divergence.
-                    unstable_flag = True
-                    diffs.append({"key": str(key), "kind": "noise"})
+                if oracle_consistent:
+                    # When the oracle reproduces a key exactly (modulo
+                    # parallel line order), the candidate must do so in
+                    # every run.  Accepting a single matching pair would
+                    # hide candidate-only flakiness.
+                    if all(c == o0 for c in cvals):
+                        continue
+                    if all(isinstance(c, bytes) and isinstance(o0, bytes)
+                           and sorted_equal(o0, c) for c in cvals):
+                        if verdict == "PASS":
+                            verdict = "ORDER"
+                        diffs.append({"key": str(key), "kind": "order"})
+                        continue
+                    verdict = "DIFF"
+                    diffs.append({"key": str(key), "kind": "diff"})
                     continue
-                verdict = "DIFF"
-                diffs.append({"key": str(key), "kind": "diff"})
+                # The oracle cannot reproduce this key itself (e.g.
+                # which tests hit a 1 ms timeout), so candidate variance
+                # here is inherent noise, not a divergence.
+                unstable_flag = True
+                diffs.append({"key": str(key), "kind": "noise"})
                 continue
             if o1 == oc:
                 continue

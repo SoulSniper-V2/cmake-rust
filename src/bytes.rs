@@ -23,7 +23,7 @@ fn byte_char(byte: u8) -> char {
     char::from_u32(BYTE_CHAR_BASE + u32::from(byte)).unwrap()
 }
 
-fn encoded_byte(ch: char) -> Option<u8> {
+pub(crate) fn encoded_byte(ch: char) -> Option<u8> {
     let code = ch as u32;
     (BYTE_CHAR_FIRST..=BYTE_CHAR_LAST)
         .contains(&code)

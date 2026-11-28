@@ -5,6 +5,7 @@ file(WRITE "${CMAKE_BINARY_DIR}/CTestConfiguration.ini"
   "Site: dashsite.example.org\nBuildName: Dash*Build?\nCompiler: /usr/bin/cc\nCompilerVersion: 13.3.0\nSourceDirectory: ${CMAKE_SOURCE_DIR}\nBuildDirectory: ${CMAKE_BINARY_DIR}\n")
 add_test(NAME noisy COMMAND ${CMAKE_COMMAND} -E echo "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 add_test(NAME quiet COMMAND ${CMAKE_COMMAND} -E true)
+set_tests_properties(quiet PROPERTIES MEASUREMENT "score=three")
 add_test(NAME srcdir COMMAND ${CMAKE_COMMAND} -E echo src)
 set_tests_properties(srcdir PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME outside COMMAND ${CMAKE_COMMAND} -E echo out)

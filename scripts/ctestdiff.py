@@ -60,9 +60,9 @@ def cases():
         yield "selection", name, [["-R", "^nested$"]], env
     for name in ("pass", "fail", "will-fail", "required-regex", "missing-regex", "forbidden-regex",
                  "skipped-regex", "skipped-code", "disabled", "environment", "work-dir",
-                 "missing-file", "missing-executable", "timeout", "timeout-after-match",
-                 "timeout-signal", "no-timeout", "with-properties", "depender",
-                 "large-output", "xml-chars"):
+                 "missing-file", "missing-executable", "timeout", "timeout-partial",
+                 "timeout-after-match", "timeout-signal", "no-timeout", "with-properties",
+                 "depender", "large-output", "xml-chars", "xml-invalid"):
         for mode, flags in (("regular", []), ("verbose", ["-V", "--output-on-failure"]),
                             ("junit", ["--output-junit", "junit.xml"]), ("json", ["--show-only=json-v1"])):
             yield "properties", f"{name}/{mode}", [["-R", f"^{name}$", *flags]], {}
@@ -165,6 +165,7 @@ def cases():
         yield "dashboard", name, [["-S", script, "-V"] for script in scripts], {}
     for name, flags in (
         ("site-attrs", ["-T", "test"]),
+        ("site-attrs-group", ["-T", "test", "--group", "Custom Group"]),
         ("site-attrs-v", ["-T", "test", "-V"]),
         ("site-attrs-nocompress", ["-T", "test", "--no-compress-output"]),
         ("site-attrs-submit", ["-D", "ExperimentalTest"]),
@@ -207,8 +208,9 @@ def _inflate_compressed_values(data):
         repl, data)
 
 
-def normalize(data, work, path):
-    data = _inflate_compressed_values(data)
+def normalize(data, work, path, inflate_compressed=True):
+    if inflate_compressed:
+        data = _inflate_compressed_values(data)
     data = data.replace(os.fsencode(work), b"<WORK>").replace(os.fsencode(FIXTURES), b"<FIXTURES>")
     data = data.replace(os.fsencode(ORACLE), b"<CMAKE>")
     data = data.replace(os.fsencode(ORACLE.resolve()), b"<CMAKE>")
@@ -288,7 +290,8 @@ def run_case(case, binaries, configure):
                 proc = subprocess.run([str(side), *argv], cwd=where, env=env, capture_output=True, timeout=15)
                 result[(number, "exit")] = proc.returncode
                 for key in ("stdout", "stderr"):
-                    result[(number, key)] = normalize(getattr(proc, key), root, Path(key))
+                    result[(number, key)] = normalize(
+                        getattr(proc, key), root, Path(key), inflate_compressed=False)
                 for path in sorted(build.rglob("*")):
                     if path.is_file() and not (snapshot / path.relative_to(build)).exists():
                         relative = path.relative_to(build)
@@ -297,7 +300,8 @@ def run_case(case, binaries, configure):
                         if (fixture == "dashboard" and relative.parts[0] == "scriptbin"
                                 and (len(relative.parts) < 2 or relative.parts[1] != "Testing")):
                             continue
-                        result[(number, str(relative))] = normalize(path.read_bytes(), root, path)
+                        result[(number, str(relative))] = normalize(
+                            path.read_bytes(), root, path, inflate_compressed=False)
             results.append(result)
             shutil.rmtree(build)
             shutil.copytree(snapshot, build)

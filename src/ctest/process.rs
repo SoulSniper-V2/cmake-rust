@@ -703,6 +703,7 @@ impl Invocation {
             f64::INFINITY
         };
         let mut expired = false;
+        let mut discard_partial = false;
         let mut timeout_signal = None;
         let mut alternate_used = false;
         let mut eof = false;
@@ -760,15 +761,16 @@ impl Invocation {
                     }
                     // cmProcess::OnTimeout resets the pipe reader when the
                     // timeout expires, discarding output still buffered in
-                    // the pipe; only already-consumed output is kept.
+                    // the pipe and any partial line already read from it.
                     eof = true;
+                    discard_partial = true;
                     timeout_signal = None;
                     timeout = f64::INFINITY;
                 }
                 expired = true;
             }
         }
-        if !output.partial.is_empty() {
+        if !discard_partial && !output.partial.is_empty() {
             let partial = std::mem::take(&mut output.partial);
             output.line(&partial);
         }
