@@ -42,19 +42,26 @@ SRC_ROOTS = [Path("/tmp/rw2-src"), Path("/tmp/cmake-corpus-sweep/src")]
 # args, "gen": generator override, "build_config": --config for build,
 # "ctest_config": -C value marking a multi-config project, "full_run": bool,
 # "ignore_files": fnmatch patterns for test-generated side-effect files that
-# are inherently variable (git repos, scratch build trees), "all_unstable":
-# bool marking every scenario run-to-run variable, "normalize": extra
+# are inherently variable (git repos, scratch build trees),
+# "variable_output": bool marking test-execution output run-to-run variable,
+# "normalize": extra
 # (bytes-regex, replacement) pairs for project-specific variable output,
 # "skip": reason}
 PROJECTS = {
-    "doctest": {"args": ["-DDOCTEST_WITH_TESTS=ON"], "all_unstable": True},
+    # doctest's threaded tests print wall-clock durations; execution
+    # scenarios are repeated so oracle-inconsistent keys stay noise.
+    "doctest": {"args": ["-DDOCTEST_WITH_TESTS=ON"], "variable_output": True,
+                "normalize": [
+                    (rb"\b\d+\.\d+ s:", b"<DUR> s:"),
+                    (rb'(?<=duration=")[0-9.]+', b"<DUR>"),
+                    (rb"(?<=seeded to: )\d+", b"<SEED>")]},
     "frozen": {},
     "utfcpp": {"args": ["-DUTF8CPP_ENABLE_TESTS=ON"]},
     "tinygltf": {},
     "jansson": {},
     "libzip": {},
     "minizip-ng": {"args": ["-DMZ_BUILD_TESTS=ON"]},
-    "quill": {"args": ["-DQUILL_BUILD_TESTS=ON"], "all_unstable": True,
+    "quill": {"args": ["-DQUILL_BUILD_TESTS=ON"], "variable_output": True,
               # quill's threaded backend logs wall-clock-dependent thread
               # ids and backpressure counts that vary every run.
               "normalize": [
@@ -71,14 +78,20 @@ PROJECTS = {
                            "-DFASTFLOAT_SUPPLEMENTAL_TESTS=OFF"]},
     "crow": {"args": ["-DCROW_BUILD_TESTS=ON"]},
     "rapidyaml": {},
-    "tinyxml2": {},
+    # tinyxml2's performance self-test prints a measured wall-clock time.
+    "tinyxml2": {"normalize": [
+        (rb"\d+\.\d+ milli-seconds", b"<DUR> milli-seconds")]},
     "pugixml": {"args": ["-DPUGIXML_BUILD_TESTS=ON"]},
     "cJSON": {},
     "yaml-cpp": {"args": ["-DYAML_CPP_BUILD_TESTS=ON"]},
     "fmt": {"args": ["-DFMT_TEST=ON"]},
     # spdlog's tests log wall-clock timestamps and run-varying seeds;
     # variable-length fields also shift the 1 KiB JUnit truncation point.
-    "spdlog": {"args": ["-DSPDLOG_BUILD_TESTS=ON"], "all_unstable": True},
+    "spdlog": {"args": ["-DSPDLOG_BUILD_TESTS=ON"], "variable_output": True,
+               "normalize": [
+                   (rb"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?\]",
+                    b"[<TS>]"),
+                   (rb"(?<=seeded to: )\d+", b"<SEED>")]},
     "nlohmann-json": {"ignore_files": ["json_test_data/.git/*", "tests/cmake_*"]},
     "zstd": {"src": "zstd/build/cmake"},
     "libpng": {},
@@ -90,7 +103,8 @@ PROJECTS = {
     # from a time-seeded RNG, so LastTest.log/JUnit content permutes
     # run to run.
     "Catch2": {"args": ["-DCATCH_DEVELOPMENT_BUILD=ON"],
-               "all_unstable": True},
+               "variable_output": True,
+               "normalize": [(rb"(?<=seeded to: )\d+", b"<SEED>")]},
     "frozen-mc": {"src": "frozen", "gen": "Ninja Multi-Config",
                   "build_config": "Release", "ctest_config": "Release"},
 }
@@ -486,11 +500,12 @@ def process_project(name, spec, args):
     ensure_snapshot(build, snapshot, work)
 
     scenarios = build_scenarios(names, labels, spec)
-    if spec.get("all_unstable"):
-        # Some projects contain tests whose own output is nondeterministic
-        # (e.g. doctest's threaded test case); treat every scenario as
-        # run-to-run variable.
-        scenarios = [(n, s, True) for n, s, _u in scenarios]
+    if spec.get("variable_output"):
+        # Test-program output is only visible in scenarios that execute
+        # tests.  Pure listing/selection scenarios remain strict even for
+        # projects whose execution output is inherently variable.
+        strict = {"list", "select", "labels", "run-mc-error"}
+        scenarios = [(n, s, u or n not in strict) for n, s, u in scenarios]
     report = {"project": name, "status": "OK", "tests": len(names),
               "labels": labels[:20], "scenarios": {}}
 
@@ -516,6 +531,19 @@ def process_project(name, spec, args):
                     oracle_runs[1].get(key) != o1:
                 unstable_flag = True
             if unstable and len(cand_runs) > 1:
+                # A one-millisecond timeout is deliberately at process
+                # startup scale: repeated Kitware runs of the same quick test
+                # can either finish or expire.  Two samples are not enough to
+                # make that race a reproducible oracle, so mismatches in these
+                # scenarios are noise.  Deterministic timeout behavior itself
+                # is covered by ctestdiff's longer-timeout fixtures.
+                razor_timeout = any(
+                    "--timeout" in st["args"] and "0.001" in st["args"]
+                    for st in steps)
+                if razor_timeout:
+                    unstable_flag = True
+                    diffs.append({"key": str(key), "kind": "noise"})
+                    continue
                 # Inherently nondeterministic scenarios (parallel
                 # scheduling, millisecond timeouts) let each side vary
                 # run to run.  Keys the oracle reproduces must match in

@@ -164,6 +164,13 @@ def cases():
     ):
         yield "dashboard", name, [["-S", script, "-V"] for script in scripts], {}
     for name, flags in (
+        ("list", ["-N"]),
+        ("json", ["--show-only=json-v1"]),
+        ("junit", ["--output-junit", "junit.xml"]),
+        ("xml", ["-T", "test"]),
+    ):
+        yield "quotefile", name, [flags], {}
+    for name, flags in (
         ("site-attrs", ["-T", "test"]),
         ("site-attrs-group", ["-T", "test", "--group", "Custom Group"]),
         ("site-attrs-v", ["-T", "test", "-V"]),
@@ -219,23 +226,6 @@ def normalize(data, work, path, inflate_compressed=True):
     # depends on the magnitude, so consume the padding as well.
     data = re.sub(rb" +\d+\.\d+(?= sec\b)", b" <SECONDS>", data)
     data = re.sub(rb"(?<=Test timeout computed to be: )\d+", b"<MS>", data)
-    data = re.sub(rb"(?<=seeded to: )\d+", b"<SEED>", data)
-    data = re.sub(rb"\d+\.\d+ s:", b"<DUR> s:", data)
-    # Test-harness timing prints (e.g. tinyxml2's "N.NNN milli-seconds",
-    # doctest's duration="..." reporter attributes).
-    data = re.sub(rb"\d+\.\d+ milli-seconds", b"<DUR> milli-seconds", data)
-    data = re.sub(rb'(?<=duration=")[0-9.]+', b"<DUR>", data)
-    # Wall-clock timestamps emitted by test programs (spdlog's bracketed
-    # [YYYY-MM-DD HH:MM:SS(.mmm)] log prefix, quill's HH:MM:SS prefix).
-    data = re.sub(
-        rb"\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}(?:\.\d+)?\]",
-        b"[<TS>]", data)
-    data = re.sub(rb"(?m)^\d{2}:\d{2}:\d{2} ", b"<TS> ", data)
-    # doctest's run summary counts assertions executed, which varies with
-    # timing-dependent test loops.
-    data = re.sub(
-        rb"(\[doctest\] assertions: )\d+( \| )\d+( passed)",
-        rb"\1<N>\2<N>\3", data)
     data = re.sub(rb"(?m)(?<=: )\w{3} \d{2} \d{2}:\d{2} UTC$", b"<DATETIME>", data)
     data = re.sub(rb"(?m)(?<=time elapsed: )\d\d:\d\d:\d\d$", b"<DURATION>", data)
     data = re.sub(rb"(?<=\()\d+\.\d+(?=s\))", b"<SECONDS>", data)
@@ -279,6 +269,14 @@ def run_case(case, binaries, configure):
         command = [str(configure), "-S", str(FIXTURES / fixture), "-B", str(build),
                    "-G", "Ninja Multi-Config" if fixture == "config" else "Ninja"]
         subprocess.run(command, check=True, capture_output=True, env=env, timeout=30)
+        if fixture == "quotefile":
+            # CMake's generator emits legacy unquoted add_test commands, so
+            # names containing spaces or quotes need a hand-written file to
+            # exercise the CTestTestfile parser itself.
+            cmake = str(configure).replace("\\", "\\\\").replace('"', '\\"')
+            (build / "CTestTestfile.cmake").write_text(
+                f'add_test("odd name" "{cmake}" "-E" "echo" "odd")\n'
+                f'add_test("quo\\"te" "{cmake}" "-E" "echo" "quo")\n')
         snapshot = root / "snapshot"
         shutil.copytree(build, snapshot)
         results = []
