@@ -1464,8 +1464,18 @@ impl<'a> ProjectWriter<'a> {
             ));
             xml.push_str(&tag(6, "Project", &format!("{{{}}}", reference.guid)));
             xml.push_str(&tag(6, "Name", &reference.name));
-            if reference.target.is_none() {
-                xml.push_str("      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>\n      <CopyToOutputDirectory>Never</CopyToOutputDirectory>\n");
+            let undefined_managed_output = reference.target.is_none_or(|target| {
+                !matches!(
+                    target.kind,
+                    TargetKind::Executable | TargetKind::StaticLibrary | TargetKind::SharedLibrary
+                )
+            });
+            if undefined_managed_output {
+                xml.push_str(
+                    "      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+",
+                );
             }
             xml.push_str("    </ProjectReference>\n");
         }
