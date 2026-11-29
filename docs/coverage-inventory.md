@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 19937 files.
+Case inputs scanned: 19946 files.
 
 ## Summary
 
@@ -1501,7 +1501,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CUDA_SEPARABLE_COMPILATION` | tests/projects/cuda/device_link_options/CMakeLists.txt |
 | `CUDA_STANDARD` | tests/projects/cuda/standard17/CMakeLists.txt |
 | `CUDA_STANDARD_REQUIRED` | tests/projects/cuda/standard17/CMakeLists.txt |
-| `CXX_EXTENSIONS` | tests/projects/targets/defaults/CMakeLists.txt |
+| `CXX_EXTENSIONS` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CXX_MODULE_DIRS` | **UNCOVERED** |
 | `CXX_MODULE_DIRS_NAME` | **UNCOVERED** |
 | `CXX_MODULE_SET` | <upstream>/Tests/RunCMake/CMP0160/CMP0160-NEW-stderr.txt |
@@ -1509,11 +1509,11 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CXX_MODULE_SET_NAME` | **UNCOVERED** |
 | `CXX_MODULE_STD` | <upstream>/Tests/RunCMake/CXXModules/CXXImportStdConfig-stderr.txt |
 | `CXX_SCAN_FOR_MODULES` | tests/projects/export/modules_map/CMakeLists.txt |
-| `CXX_STANDARD` | tests/projects/pch_unity/modules_scan/CMakeLists.txt |
-| `CXX_STANDARD_REQUIRED` | <upstream>/Tests/RunCMake/CXXModules/CMP0155-NEW-with-rule.cmake |
-| `C_EXTENSIONS` | <upstream>/Tests/RunCMake/try_compile/CStandardGNU.cmake |
+| `CXX_STANDARD` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
+| `CXX_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
+| `C_EXTENSIONS` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `C_STANDARD` | tests/projects/basic/compiler_include_paths/CMakeLists.txt |
-| `C_STANDARD_REQUIRED` | <upstream>/Tests/RunCMake/try_compile/CStandardGNU.cmake |
+| `C_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `DEBUGGER_WORKING_DIRECTORY` | <upstream>/Tests/RunCMake/FileAPI/codemodel-v2.cmake |
 | `DEBUG_POSTFIX` | tests/projects/coverage_gap/postfix_config/CMakeLists.txt |
 | `DEFINE_SYMBOL` | <upstream>/Tests/RunCMake/GenerateExportHeader/lib_shared_and_static/CMakeLists.txt |
@@ -1643,7 +1643,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `LIBRARY_OUTPUT_NAME` | <upstream>/Tests/RunCMake/GenEx-TARGET_FILE/TARGET_FILE_BASE_NAME-imported-target.cmake |
 | `LIBRARY_OUTPUT_NAME_CONFIG` | **UNCOVERED** |
 | `LINKER_LANGUAGE` | tests/projects/languages/asm_mixed_linker_language/CMakeLists.txt |
-| `LINKER_TYPE` | <upstream>/Tests/RunCMake/LinkerSelection/AppleClassic.cmake |
+| `LINKER_TYPE` | tests/projects/coverage_gap/linker_type_and_rule/CMakeLists.txt |
 | `LINK_DEPENDS` | tests/projects/makefiles/link_depends/CMakeLists.txt |
 | `LINK_DEPENDS_NO_SHARED` | <upstream>/Tests/RunCMake/NinjaMultiConfig/FrameworkDependencyAutogen.cmake |
 | `LINK_DIRECTORIES` | tests/cli/directories.json |
@@ -1961,15 +1961,15 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_CURRENT_SOURCE_DIR` | tests/scripts/file/glob-filename-bytes.cmake |
 | `CMAKE_CXX_COMPILER_IMPORT_STD` | <upstream>/Tests/RunCMake/CXXModules/Inspect.cmake |
 | `CMAKE_CXX_COMPILE_FEATURES` | tests/projects/targets/features/CMakeLists.txt |
-| `CMAKE_CXX_EXTENSIONS` | tests/projects/targets/defaults/CMakeLists.txt |
+| `CMAKE_CXX_EXTENSIONS` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CMAKE_CXX_MODULE_STD` | <upstream>/Tests/RunCMake/CXXModules/CXXImportStdConfig.cmake |
 | `CMAKE_CXX_SCAN_FOR_MODULES` | <upstream>/Tests/RunCMake/CXXModules/NoCXX-stderr.txt |
-| `CMAKE_CXX_STANDARD` | tests/projects/targets/defaults/CMakeLists.txt |
-| `CMAKE_CXX_STANDARD_REQUIRED` | <upstream>/Tests/RunCMake/CXXModules/NoScanningVariable.cmake |
+| `CMAKE_CXX_STANDARD` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
+| `CMAKE_CXX_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CMAKE_C_COMPILE_FEATURES` | <upstream>/Tests/RunCMake/target_compile_features/no_matching_c_feature.cmake |
-| `CMAKE_C_EXTENSIONS` | <upstream>/Tests/RunCMake/try_compile/CStandardGNU.cmake |
+| `CMAKE_C_EXTENSIONS` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CMAKE_C_STANDARD` | tests/projects/basic/compiler_include_paths/CMakeLists.txt |
-| `CMAKE_C_STANDARD_REQUIRED` | <upstream>/Tests/RunCMake/try_compile/CStandardGNU.cmake |
+| `CMAKE_C_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CMAKE_DEBUGGER_WORKING_DIRECTORY` | **UNCOVERED** |
 | `CMAKE_DEBUG_POSTFIX` | tests/projects/targets/defaults/CMakeLists.txt |
 | `CMAKE_DEBUG_TARGET_PROPERTIES` | <upstream>/Tests/RunCMake/CompatibleInterface/AutoUic.cmake |
@@ -2214,7 +2214,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_LIBRARY_OUTPUT_DIRECTORY_CONFIG` | **UNCOVERED** |
 | `CMAKE_LIBRARY_PATH` | tests/scripts/find/library-cmake-environment.cmake |
 | `CMAKE_LIBRARY_PATH_FLAG` | **UNCOVERED** |
-| `CMAKE_LINKER_TYPE` | <upstream>/Tests/RunCMake/LinkerSelection/AppleClassic.cmake |
+| `CMAKE_LINKER_TYPE` | tests/projects/coverage_gap/linker_type_and_rule/CMakeLists.txt |
 | `CMAKE_LINK_DEF_FILE_FLAG` | **UNCOVERED** |
 | `CMAKE_LINK_DEPENDS_NO_SHARED` | <upstream>/Tests/RunCMake/NinjaMultiConfig/FrameworkDependencyAutogen.cmake |
 | `CMAKE_LINK_DEPENDS_USE_LINKER` | <upstream>/Tests/RunCMake/BuildDepends/LinkDependsCheck.cmake |

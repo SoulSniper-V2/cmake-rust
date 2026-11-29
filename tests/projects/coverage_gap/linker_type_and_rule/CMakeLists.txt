@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(LinkerTypeAndRule C)
+set(CMAKE_LINKER_TYPE BFD)
+add_executable(app main.c)
+add_library(shared SHARED lib.c)
