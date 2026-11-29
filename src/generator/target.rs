@@ -885,6 +885,19 @@ pub fn object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
     }
 }
 
+/// The object directory embedded in `cmGeneratorTarget::ObjectDirectory` when
+/// `$<TARGET_OBJECTS>` is evaluated for buildsystem generation.  Visual
+/// Studio keeps its buildsystem configuration placeholder; generators without
+/// cross-config object locations otherwise expand to the same directory as
+/// [`object_directory`].
+pub fn object_directory_for_buildsystem(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    if super::visualstudio::is_visual_studio(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+        format!("{}/$(Configuration)/", support_directory(ctx, target))
+    } else {
+        object_directory(ctx, target, config)
+    }
+}
+
 /// `cmGeneratorTarget::HasSOName`.
 pub fn has_soname(ctx: &GenCtx, target: &Target, config: &str) -> bool {
     if target.kind != TargetKind::SharedLibrary || is_on_opt(target.props.get("NO_SONAME")) {
@@ -2258,8 +2271,10 @@ fn collect_sources(
                     let list = mapped_import_config(library, config).and_then(|info| info.location);
                     expand_list(list.unwrap_or_default(), false)
                 } else {
-                    let object_dir =
-                        collapse_full_path(&object_directory(ctx, library, config), "");
+                    let object_dir = collapse_full_path(
+                        &object_directory_for_buildsystem(ctx, library, config),
+                        "",
+                    );
                     sources(ctx, library, config)
                         .iter()
                         .filter(|source| source.kind == SourceKind::ObjectSource)

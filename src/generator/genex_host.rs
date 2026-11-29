@@ -358,7 +358,7 @@ impl GenexHost for CtxHost<'_, '_> {
                 .map(|list| crate::util::expand_list(list, false))
                 .unwrap_or_default()
         } else {
-            let dir = gt::object_directory(self.ctx, target, config);
+            let dir = gt::object_directory_for_buildsystem(self.ctx, target, config);
             gt::sources(self.ctx, target, config)
                 .iter()
                 .filter(|source| source.kind == SourceKind::ObjectSource)

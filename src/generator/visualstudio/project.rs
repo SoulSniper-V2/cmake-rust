@@ -2249,7 +2249,7 @@ fn visual_studio_object_path(
     let object_dir = target::object_directory(ctx, library, config);
     let config_suffix = format!("{config}/");
     let prefix = object_dir.strip_suffix(&config_suffix)?;
-    let wanted = collapse_full_path(path, "");
+    let wanted = collapse_full_path(&path.replace("$(Configuration)", config), "");
     let sources = target::sources(ctx, library, config);
     let mut counts = std::collections::HashMap::new();
     for source in sources
