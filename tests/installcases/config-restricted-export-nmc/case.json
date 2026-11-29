@@ -1,0 +1,23 @@
+{
+  "generator": "Ninja Multi-Config",
+  "config_args": [
+    "-DCMAKE_CONFIGURATION_TYPES=Debug;Release"
+  ],
+  "build_configs": [
+    "Debug",
+    "Release"
+  ],
+  "install_runs": [
+    {}
+  ],
+  "consumer": {
+    "test_install_tree": true,
+    "test_build_tree": false,
+    "uses_user_registry": false,
+    "pkg_name": "cfgexp",
+    "dep_pkg_name": null,
+    "config": "Release",
+    "cps_mode": false,
+    "producer_install_config": "Debug"
+  }
+}

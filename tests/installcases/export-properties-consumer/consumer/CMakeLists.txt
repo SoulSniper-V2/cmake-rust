@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(consumer C)
+find_package(prop CONFIG REQUIRED)
+get_property(mp TARGET pp::dep PROPERTY MY_PROP)
+message(STATUS "myprop=${mp}")
+add_executable(app main.c)
+target_link_libraries(app PRIVATE pp::use)
