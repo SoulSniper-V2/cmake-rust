@@ -35,11 +35,11 @@ pub use rule::{RuleStep, expand_rule_for_step};
 
 use super::ctx::GenCtx;
 use crate::messages::MessageType;
-use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_UNIX, escape_for_shell};
+use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_HOST, escape_for_shell};
 
 thread_local! {
     static RULE_SHELL_FLAGS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
-    static RULE_WINDOWS_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RULE_WINDOWS_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(cfg!(windows)) };
     static RULE_MSYS_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -54,7 +54,7 @@ pub(crate) fn set_rule_shell_flags(flags: u32, windows_shell: bool, msys_shell: 
 fn rule_shell_flags() -> u32 {
     RULE_SHELL_FLAGS
         .with(|cell| cell.get())
-        .unwrap_or(NINJA_UNIX)
+        .unwrap_or(NINJA_HOST)
 }
 
 fn rule_windows_shell() -> bool {

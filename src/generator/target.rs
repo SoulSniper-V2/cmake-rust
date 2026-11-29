@@ -3344,6 +3344,8 @@ mod corpus_tests {
         failures
     }
 
+    // Linux-host oracle recording: skipped on Windows because upstream selects shell syntax at compile time.
+    #[cfg_attr(windows, ignore)]
     #[test]
     fn oracle_corpus() {
         let fixtures = fixtures();

@@ -892,7 +892,12 @@ pub(in crate::ctest) fn execute_detailed(
         if !options.script {
             log.error("Errors while running CTest\n");
             if !options.output_on_failure {
-                log.error(&format!("Output from these tests are in: {}\nUse \"--rerun-failed --output-on-failure\" to re-run the failed cases verbosely.\n", last_path.display()));
+                let last_path_display = if cfg!(windows) {
+                    last_path.display().to_string().replace('\\', "/")
+                } else {
+                    last_path.display().to_string()
+                };
+                log.error(&format!("Output from these tests are in: {}\nUse \"--rerun-failed --output-on-failure\" to re-run the failed cases verbosely.\n", last_path_display));
             }
         }
         (8, no_tests)
