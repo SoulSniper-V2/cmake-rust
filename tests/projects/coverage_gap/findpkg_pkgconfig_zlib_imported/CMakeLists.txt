@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_pkgconfig_zlib_imported C)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(ZLIBPC REQUIRED IMPORTED_TARGET zlib)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE PkgConfig::ZLIBPC)

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_pkgconfig_versioned C)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(ZLIBV REQUIRED IMPORTED_TARGET zlib>=1.2)
+message(STATUS "version=${ZLIBV_VERSION}")
