@@ -1,0 +1,7 @@
+cmake_policy(SET CMP0140 NEW)
+function(f)
+  return(unexpected)
+  message("not reached")
+endfunction()
+f()
+message("done")
