@@ -1,0 +1,416 @@
+[
+ {
+  "name": "ps-schema-version-1",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":1,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-2",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":2,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-3",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-4",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-5",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-6",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-7",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":7,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-8",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":8,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-9",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-schema-version-10",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-v1-buildpresets-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":1,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[]}\n"
+  }
+ },
+ {
+  "name": "ps-v5-packagepresets-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"packagePresets\":[]}\n"
+  }
+ },
+ {
+  "name": "ps-v5-workflowpresets-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"workflowPresets\":[]}\n"
+  }
+ },
+ {
+  "name": "ps-v3-include-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"include\":[]}\n"
+  }
+ },
+ {
+  "name": "ps-v2-condition-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":2,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"condition\":true}]}\n"
+  }
+ },
+ {
+  "name": "ps-v2-toolchain-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":2,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"toolchainFile\":\"x\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-v6-trace-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"trace\":{\"mode\":\"on\"}}]}\n"
+  }
+ },
+ {
+  "name": "ps-v9-graphviz-unsupported",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"graphviz\":\"x\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-configurepresets-not-array",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":{}}\n"
+  }
+ },
+ {
+  "name": "ps-preset-missing-name",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"generator\":\"Ninja\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-preset-empty-name",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"\",\"generator\":\"Ninja\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-duplicate-configure-preset",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"},{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  }
+ },
+ {
+  "name": "ps-environment-wrong-type",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"A\":3}}]}\n"
+  }
+ },
+ {
+  "name": "ps-inherits-wrong-type",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"inherits\":3}]}\n"
+  }
+ },
+ {
+  "name": "ps-build-configurepreset-wrong-type",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":3}]}\n"
+  }
+ },
+ {
+  "name": "ps-test-output-bad-verbosity",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"testPresets\":[{\"name\":\"t\",\"output\":{\"verbosity\":\"loud\"}}]}\n"
+  }
+ },
+ {
+  "name": "ps-test-execution-bad-showonly",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"testPresets\":[{\"name\":\"t\",\"execution\":{\"showOnly\":\"xml\"}}]}\n"
+  }
+ },
+ {
+  "name": "ps-package-output-wrong-type",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"packagePresets\":[{\"name\":\"p\",\"output\":true}]}\n"
+  }
+ },
+ {
+  "name": "ps-workflow-step-missing-name",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"workflowPresets\":[{\"name\":\"w\",\"steps\":[{\"type\":\"configure\"}]}]}\n"
+  }
+ },
+ {
+  "name": "ps-workflow-step-invalid-type",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"workflowPresets\":[{\"name\":\"w\",\"steps\":[{\"type\":\"install\",\"name\":\"x\"}]}]}\n"
+  }
+ },
+ {
+  "name": "ps-include-missing-file",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"include\":[\"missing.json\"]}\n"
+  }
+ },
+ {
+  "name": "ps-cmake-minimum-incomplete",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,\"cmakeMinimumRequired\":{\"major\":3}}\n"
+  }
+ },
+ {
+  "name": "ps-json-syntax-error-eof",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":3,"
+  }
+ },
+ {
+  "name": "pu-user-alone",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakeUserPresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"u\",\"inherits\":\"p\",\"displayName\":\"User\"}]}\n"
+  }
+ },
+ {
+  "name": "pu-user-overlays-project",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"p\",\"displayName\":\"Project\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n",
+   "CMakeUserPresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"u\",\"inherits\":\"p\",\"displayName\":\"User\"}]}\n"
+  }
+ },
+ {
+  "name": "pu-user-duplicate-project-name",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"p\",\"displayName\":\"Project\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n",
+   "CMakeUserPresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"p\"}]}\n"
+  }
+ },
+ {
+  "name": "pu-user-syntax-error-wins",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"p\",\"displayName\":\"Project\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n",
+   "CMakeUserPresets.json": "{\"version\":4,"
+  }
+ },
+ {
+  "name": "pu-user-include-fragment",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"p\",\"displayName\":\"Project\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n",
+   "CMakeUserPresets.json": "{\"version\":4,\"include\":[\"fragment.json\"]}\n",
+   "fragment.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"uf\",\"inherits\":\"p\",\"displayName\":\"UserFragment\"}]}\n"
+  }
+ },
+ {
+  "name": "pu-project-cannot-inherit-user",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"pi\",\"inherits\":\"u\",\"displayName\":\"ProjectInclude\"}]}\n",
+   "CMakeUserPresets.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"u\",\"inherits\":\"p\",\"displayName\":\"User\"}]}\n"
+  }
+ },
+ {
+  "name": "pi-install-prefix-component",
+  "steps": [
+   {
+    "argv": [
+     "--preset",
+     "x"
+    ]
+   },
+   {
+    "argv": [
+     "--install",
+     "b",
+     "--prefix",
+     "{work}/prefix",
+     "--component",
+     "compa",
+     "--verbose"
+    ]
+   }
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nfile(WRITE \"${CMAKE_CURRENT_BINARY_DIR}/a.txt\" \"a\\n\")\nfile(WRITE \"${CMAKE_CURRENT_BINARY_DIR}/b.txt\" \"b\\n\")\ninstall(FILES \"${CMAKE_CURRENT_BINARY_DIR}/a.txt\" DESTINATION share COMPONENT compa)\ninstall(FILES \"${CMAKE_CURRENT_BINARY_DIR}/b.txt\" DESTINATION share COMPONENT compb)\n",
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  },
+  "inspect": [
+   "prefix/share"
+  ]
+ },
+ {
+  "name": "pi-install-default-permissions",
+  "steps": [
+   {
+    "argv": [
+     "--preset",
+     "x"
+    ]
+   },
+   {
+    "argv": [
+     "--install",
+     "b",
+     "--prefix",
+     "{work}/prefix",
+     "--default-directory-permissions",
+     "u=rwx,g=rx,o="
+    ]
+   }
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nfile(WRITE \"${CMAKE_CURRENT_BINARY_DIR}/a.txt\" \"a\\n\")\nfile(WRITE \"${CMAKE_CURRENT_BINARY_DIR}/b.txt\" \"b\\n\")\ninstall(FILES \"${CMAKE_CURRENT_BINARY_DIR}/a.txt\" DESTINATION share COMPONENT compa)\ninstall(FILES \"${CMAKE_CURRENT_BINARY_DIR}/b.txt\" DESTINATION share COMPONENT compb)\n",
+   "CMakePresets.json": "{\"version\":3,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  },
+  "inspect": [
+   "prefix"
+  ]
+ }
+]
