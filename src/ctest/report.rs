@@ -1208,10 +1208,10 @@ fn site_xml_header(options: &Options) -> String {
     let value = |key: &str| xml_attribute_number(info.get(key).unwrap_or(&serde_json::Value::Null));
     format!(
         "<Site BuildName=\"{}\"\n\tBuildStamp=\"{}-{}\"\n\tName=\"{}\"\n\tGenerator=\"ctest-{}\"\n\tCompilerName=\"\"\n\tCompilerVersion=\"\"\n\tOSName=\"{}\"\n\tHostname=\"{}\"\n\tOSRelease=\"{}\"\n\tOSVersion=\"{}\"\n\tOSPlatform=\"{}\"\n\tIs64Bits=\"{}\"\n\tVendorString=\"{}\"\n\tVendorID=\"{}\"\n\tFamilyID=\"{}\"\n\tModelID=\"{}\"\n\tModelName=\"{}\"\n\tProcessorCacheSize=\"{}\"\n\tNumberOfLogicalCPU=\"{}\"\n\tNumberOfPhysicalCPU=\"{}\"\n\tTotalVirtualMemory=\"{}\"\n\tTotalPhysicalMemory=\"{}\"\n\tLogicalProcessorsPerPhysical=\"1\"\n\tProcessorClockFrequency=\"{}\"\n\t>\n",
-        xml_escape(&options.dashboard_build_name),
+        xml_escape(&safe_build_id_field(&options.dashboard_build_name)),
         xml_escape(&options.dashboard_tag),
         xml_escape(&options.dashboard_model),
-        xml_escape(&options.dashboard_site),
+        xml_escape(&safe_build_id_field(&options.dashboard_site)),
         crate::interp::VERSION_STRING,
         value("OSName"),
         value("hostname"),

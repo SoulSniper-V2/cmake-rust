@@ -55,12 +55,20 @@ PROJECTS = {
                     (rb"\b\d+\.\d+ s:", b"<DUR> s:"),
                     (rb'(?<=duration=")[0-9.]+', b"<DUR>"),
                     (rb"(?<=seeded to: )\d+", b"<SEED>")]},
-    "frozen": {},
+    "frozen": {"dashboard_script": True,
+               # ctest_configure rewrites the companion-cmake build system;
+               # those files are configure artifacts, not ctest results.
+               "ignore_files": ["CMakeFiles/*", "build.ninja",
+                                "cmake_install.cmake", "CTestTestfile.cmake",
+                                "*/CTestTestfile.cmake", "CMakeCache.txt",
+                                "CPackConfig.cmake", "CPackSourceConfig.cmake",
+                                "DartConfiguration.tcl"]},
+    "argparse": {"args": ["-DARGPARSE_BUILD_TESTS=ON"]},
     "utfcpp": {"args": ["-DUTF8CPP_ENABLE_TESTS=ON"]},
     "tinygltf": {},
     "jansson": {},
     "libzip": {},
-    "minizip-ng": {"args": ["-DMZ_BUILD_TESTS=ON"]},
+    "minizip-ng": {"args": ["-DMZ_BUILD_TESTS=ON", "-DMZ_BUILD_UNIT_TESTS=ON"]},
     "quill": {"args": ["-DQUILL_BUILD_TESTS=ON"], "variable_output": True,
               # quill's threaded backend logs wall-clock-dependent thread
               # ids and backpressure counts that vary every run.
@@ -69,21 +77,32 @@ PROJECTS = {
                   (rb"(?m)^[^\n]*Quill INFO: Experienced \d+ blocking "
                    rb"occurrences[^\n]*\n?", b"")]},
     "catch2-v2": {},
-    "csv-parser": {},
+    # data_frame_test is a long-running benchmark-like integration test;
+    # exercise ctest behavior on the rest instead of letting it dominate.
+    "csv-parser": {"run_exclude": "^data_frame_test$", "variable_output": True,
+                   # Catch2 seed and per-case wall-clock durations vary in the
+                   # test binaries' own output.
+                   "normalize": [
+                       (rb"(?<=Randomness seeded to: )\d+", b"<SEED>"),
+                       (rb"\b\d+\.\d+ s:", b"<DUR> s:")]},
     "cpp-httplib": {"args": ["-DHTTPLIB_TEST=ON"]},
     "cxxopts": {"args": ["-DCXXOPTS_BUILD_TESTS=ON"]},
     "xsimd": {"args": ["-DBUILD_TESTS=ON", "-DDOWNLOAD_DOCTEST=ON"]},
     "xtl": {"args": ["-DBUILD_TESTS=ON"]},
+    "xtensor": {"args": ["-DBUILD_TESTS=ON"]},
+    "websocketpp": {"args": ["-DBUILD_TESTS=ON",
+                             "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"]},
     "fast_float": {"args": ["-DFASTFLOAT_TEST=ON",
                            "-DFASTFLOAT_SUPPLEMENTAL_TESTS=OFF"]},
     "crow": {"args": ["-DCROW_BUILD_TESTS=ON"]},
-    "rapidyaml": {},
+    "rapidyaml": {"args": ["-DRYML_BUILD_TESTS=ON", "-DRYML_VALGRIND=OFF"]},
     # tinyxml2's performance self-test prints a measured wall-clock time.
     "tinyxml2": {"normalize": [
         (rb"\d+\.\d+ milli-seconds", b"<DUR> milli-seconds")]},
     "pugixml": {"args": ["-DPUGIXML_BUILD_TESTS=ON"]},
-    "cJSON": {},
-    "yaml-cpp": {"args": ["-DYAML_CPP_BUILD_TESTS=ON"]},
+    "cJSON": {"args": ["-DCMAKE_POLICY_VERSION_MINIMUM=3.5"]},
+    "yaml-cpp": {"args": ["-DYAML_CPP_BUILD_TESTS=ON",
+                           "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"]},
     "fmt": {"args": ["-DFMT_TEST=ON"]},
     # spdlog's tests log wall-clock timestamps and run-varying seeds;
     # variable-length fields also shift the 1 KiB JUnit truncation point.
@@ -93,7 +112,9 @@ PROJECTS = {
                     b"[<TS>]"),
                    (rb"(?<=seeded to: )\d+", b"<SEED>")]},
     "nlohmann-json": {"ignore_files": ["json_test_data/.git/*", "tests/cmake_*"]},
-    "zstd": {"src": "zstd/build/cmake"},
+    # fullbench and zstreamtest are benchmark/stress binaries and dominate the sweep.
+    "zstd": {"src": "zstd/build/cmake", "args": ["-DZSTD_BUILD_TESTS=ON"],
+             "run_exclude": "^(fullbench|zstreamtest)$"},
     "libpng": {},
     "libjpeg-turbo": {},
     "benchmark": {},
@@ -105,6 +126,8 @@ PROJECTS = {
     "Catch2": {"args": ["-DCATCH_DEVELOPMENT_BUILD=ON"],
                "variable_output": True,
                "normalize": [(rb"(?<=seeded to: )\d+", b"<SEED>")]},
+    "libuv": {},
+    "re2": {"args": ["-DRE2_TEST=ON"]},
     "frozen-mc": {"src": "frozen", "gen": "Ninja Multi-Config",
                   "build_config": "Release", "ctest_config": "Release"},
 }
@@ -255,6 +278,12 @@ def build_scenarios(names, labels, spec):
     def step(args, env=None, cwd="build"):
         return {"args": list(args), "env": env or {}, "cwd": cwd}
 
+    def run_step(args, env=None, cwd="build"):
+        args = list(args)
+        if spec.get("run_exclude"):
+            args += ["-E", spec["run_exclude"]]
+        return step(args, env, cwd)
+
     scenarios.append(("list", [
         step(["-N"]),
         step(["-N", "-V"]),
@@ -291,34 +320,34 @@ def build_scenarios(names, labels, spec):
             ], False))
 
         run_steps = [
-            ("run-plain", [step(["-R", re_subset])]),
-            ("run-verbose", [step(["-V", "--output-on-failure",
+            ("run-plain", [run_step(["-R", re_subset])]),
+            ("run-verbose", [run_step(["-V", "--output-on-failure",
                                    "-R", re_subset])]),
-            ("run-quiet", [step(["-Q", "-R", re_subset])]),
-            ("run-junit", [step(["--output-junit", "junit.xml",
+            ("run-quiet", [run_step(["-Q", "-R", re_subset])]),
+            ("run-junit", [run_step(["--output-junit", "junit.xml",
                                  "-R", re_subset])]),
-            ("run-log", [step(["-V", "--output-log", "run.log",
+            ("run-log", [run_step(["-V", "--output-log", "run.log",
                                "-R", re_subset])]),
-            ("run-tags", [step(["-T", "Test", "-R", re_subset]),
-                          step(["-T", "Nightly", "-R", re_subset])]),
-            ("run-repeat", [step(["--repeat", "until-fail:2",
+            ("run-tags", [run_step(["-T", "Test", "-R", re_subset]),
+                          run_step(["-T", "Nightly", "-R", re_subset])]),
+            ("run-repeat", [run_step(["--repeat", "until-fail:2",
                                   "-R", re_subset]),
-                            step(["--repeat", "until-pass:2",
+                            run_step(["--repeat", "until-pass:2",
                                   "-R", re_subset])]),
-            ("run-repeat-timeout", [step(["--repeat", "after-timeout:2",
+            ("run-repeat-timeout", [run_step(["--repeat", "after-timeout:2",
                                           "--timeout", "0.001",
                                           "-R", re_subset])]),
-            ("run-stop", [step(["--stop-on-failure", "-R", re_subset,
+            ("run-stop", [run_step(["--stop-on-failure", "-R", re_subset,
                                 "--timeout", "0.001"])]),
-            ("run-timeout", [step(["--timeout", "30", "-R", re_subset])]),
-            ("run-env", [step(["-R", re_subset],
+            ("run-timeout", [run_step(["--timeout", "30", "-R", re_subset])]),
+            ("run-env", [run_step(["-R", re_subset],
                               {"CTEST_OUTPUT_ON_FAILURE": "1"}),
-                         step(["-R", re_subset],
+                         run_step(["-R", re_subset],
                               {"CTEST_PARALLEL_LEVEL": "4"})]),
-            ("run-resources", [step(["--resource-spec-file",
+            ("run-resources", [run_step(["--resource-spec-file",
                                      "resources.json", "-j2",
                                      "-R", re_subset])]),
-            ("run-mc-error", [step(["-C", "Release", "-N"])]),
+            ("run-mc-error", [run_step(["-C", "Release", "-N"])]),
         ]
         for sname, steps in run_steps:
             unstable = any(
@@ -329,34 +358,39 @@ def build_scenarios(names, labels, spec):
             scenarios.append((sname, steps, unstable))
 
         scenarios.append(("rerun-failed", [
-            step(["-R", re_subset, "--timeout", "0.001"]),
+            run_step(["-R", re_subset, "--timeout", "0.001"]),
             step(["--rerun-failed"]),
-            step(["--rerun-failed", "--timeout", "0.001"]),
+            run_step(["--rerun-failed", "--timeout", "0.001"]),
         ], True))
         scenarios.append(("rerun-clean", [step(["--rerun-failed"])], False))
 
         scenarios.append(("parallel-subset", [
-            step(["-j4", "-R", re_subset]),
-            step(["--parallel", "2", "-V", "-R", re_subset]),
+            run_step(["-j4", "-R", re_subset]),
+            run_step(["--parallel", "2", "-V", "-R", re_subset]),
         ], True))
 
     scenarios.append(("test-dir", [
         step(["--test-dir", "build"], cwd="work"),
         step(["--test-dir", "build", "-N"], cwd="work"),
-        step(["--test-dir", "BUILD_ABS", "-R", re_subset], cwd="work"),
+        run_step(["--test-dir", "BUILD_ABS", "-R", re_subset], cwd="work"),
     ], False))
 
     if spec.get("full_run", True) and names and re_subset:
-        scenarios.append(("run-full", [step([])], False))
-        scenarios.append(("parallel-full", [step(["-j4"])], True))
+        scenarios.append(("run-full", [run_step([])], False))
+        scenarios.append(("parallel-full", [run_step(["-j4"])], True))
+
+    if spec.get("dashboard_script"):
+        scenarios.append(("dashboard-script", [
+            step(["-S", "dashboard.cmake", "-V"]),
+        ], False))
 
     if spec.get("ctest_config"):
         cfg = spec["ctest_config"]
         scenarios.append(("config-run", [
             step(["-C", cfg, "-N"]),
-            step(["-C", cfg, "-R", re_subset]),
+            run_step(["-C", cfg, "-R", re_subset]),
             step(["-C", "Debug", "-N"]),
-            step(["-C", "Debug", "-R", re_subset]),
+            run_step(["-C", "Debug", "-R", re_subset]),
         ], False))
 
     return scenarios
@@ -472,6 +506,8 @@ def process_project(name, spec, args):
 
     def nfn(data, path):
         data = normalize(data, work, path, src, args.cmake)
+        data = data.replace(os.fsencode(args.candidate_ctest.with_name("cmake")),
+                            b"<CMAKE>")
         for pattern, replacement in extra_norm:
             data = pattern.sub(replacement, data)
         return data
@@ -497,6 +533,16 @@ def process_project(name, spec, args):
     (build / "resources.json").write_text(json.dumps({
         "version": {"major": 1, "minor": 0},
         "local": [{"gpus": [{"id": "0", "slots": 2}]}]}))
+    if spec.get("dashboard_script"):
+        generator = spec.get("gen", "Ninja")
+        (build / "dashboard.cmake").write_text(
+            f'set(CTEST_SOURCE_DIRECTORY "{src}")\n'
+            f'set(CTEST_BINARY_DIRECTORY "{build}")\n'
+            f'set(CTEST_CMAKE_GENERATOR "{generator}")\n'
+            'ctest_start("Experimental")\n'
+            'ctest_configure()\n'
+            'ctest_build()\n'
+            'ctest_test()\n')
     ensure_snapshot(build, snapshot, work)
 
     scenarios = build_scenarios(names, labels, spec)

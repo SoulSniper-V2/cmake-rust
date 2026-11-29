@@ -531,6 +531,47 @@ fn poll_output(reader: &mut ChildOutput, buffer: &mut [u8], wait: Duration) -> O
     }
 }
 
+/// Linux child-pid lookup used by kwsysProcessKill: parse the parent pid
+/// from `/proc/<pid>/stat`, skipping over the parenthesized command name.
+#[cfg(target_os = "linux")]
+fn child_pids(parent: i32) -> Vec<i32> {
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+        .filter(|pid| {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"));
+            stat.ok().and_then(|stat| {
+                let rparen = stat.rfind(')')?;
+                let mut fields = stat[rparen + 2..].split_whitespace();
+                let _state = fields.next()?;
+                fields.next()?.parse::<i32>().ok()
+            }) == Some(parent)
+        })
+        .collect()
+}
+
+/// kwsysProcessKill: suspend the process so it cannot create more children,
+/// recursively kill every child discoverable through `/proc`, then SIGKILL
+/// the process itself.  Unlike a process-group kill this follows children
+/// even when they entered a new session or process group.
+#[cfg(target_os = "linux")]
+fn kill_process_tree(pid: i32) {
+    // SAFETY: kill merely reports errors for a pid that exited meanwhile.
+    unsafe {
+        libc::kill(pid, libc::SIGSTOP);
+    }
+    for child in child_pids(pid) {
+        kill_process_tree(child);
+    }
+    // SAFETY: kill merely reports errors for a pid that exited meanwhile.
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+}
+
 /// Assign a child to libuv's kill-on-parent-close job object equivalent.
 #[cfg(windows)]
 fn assign_to_job(pid: u32) {
@@ -876,8 +917,6 @@ impl Invocation {
             .stdin(Stdio::inherit())
             .stdout(writer.try_clone()?)
             .stderr(writer);
-        #[cfg(unix)]
-        command.process_group(0);
         for (name, value) in &self.env {
             if let Some(value) = value {
                 command.env(name, value);
@@ -1016,10 +1055,12 @@ impl Invocation {
                     timeout = *grace;
                 } else {
                     if status.is_none() {
-                        #[cfg(unix)]
-                        // SAFETY: the outstanding child leads its own process group.
+                        #[cfg(target_os = "linux")]
+                        kill_process_tree(pid);
+                        #[cfg(all(unix, not(target_os = "linux")))]
+                        // SAFETY: pid identifies the current child.
                         unsafe {
-                            libc::kill(-pid, libc::SIGKILL);
+                            libc::kill(pid, libc::SIGKILL);
                         }
                         #[cfg(windows)]
                         crate::platform::terminate_process_tree(pid as u32);

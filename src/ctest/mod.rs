@@ -687,7 +687,14 @@ pub(in crate::ctest) fn execute_detailed(
     mut options: Options,
     log: &mut Log,
 ) -> (i32, bool) {
-    let config = read_configuration(&dir, log, !options.script);
+    // Scripted ctest_test uses the cmCTest configuration accumulated by
+    // the script itself.  Unlike command-line ctest and -D dashboard mode,
+    // it does not implicitly reload DartConfiguration.tcl.
+    let config = if options.script {
+        options.script_configuration.clone()
+    } else {
+        read_configuration(&dir, log, true)
+    };
     if options.labels_for_subprojects.is_empty()
         && let Some(value) = config.get("LabelsForSubprojects")
     {
