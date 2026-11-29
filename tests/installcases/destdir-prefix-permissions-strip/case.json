@@ -1,0 +1,19 @@
+{
+  "generator": "Ninja",
+  "config_args": [],
+  "build_configs": [
+    ""
+  ],
+  "install_runs": [
+    {
+      "destdir": true,
+      "strip": true,
+      "verbose": true,
+      "default_dir_perms": "u=rwx,g=rx,o="
+    },
+    {
+      "destdir": true,
+      "component": "dev"
+    }
+  ]
+}

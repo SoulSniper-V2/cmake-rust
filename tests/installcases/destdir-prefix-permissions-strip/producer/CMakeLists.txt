@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(destdirpkg C)
+add_library(v SHARED v.c)
+set_target_properties(v PROPERTIES VERSION 1.2.3 SOVERSION 1)
+install(TARGETS v LIBRARY DESTINATION lib COMPONENT runtime NAMELINK_COMPONENT dev)
+install(FILES doc.txt DESTINATION share/doc PERMISSIONS OWNER_READ OWNER_WRITE)
