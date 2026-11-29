@@ -1,0 +1,15 @@
+{
+  "generator": "Ninja",
+  "config_args": [
+    "-DCMAKE_BUILD_TYPE=Debug"
+  ],
+  "build_configs": [
+    ""
+  ],
+  "install_runs": [
+    {},
+    {
+      "component": "objects"
+    }
+  ]
+}

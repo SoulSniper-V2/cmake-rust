@@ -1,0 +1,13 @@
+{
+  "generator": "Ninja",
+  "config_args": [],
+  "build_configs": [
+    ""
+  ],
+  "install_runs": [
+    {},
+    {
+      "component": "deps"
+    }
+  ]
+}

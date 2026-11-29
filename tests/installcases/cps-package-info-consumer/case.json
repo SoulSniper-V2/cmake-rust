@@ -1,0 +1,24 @@
+{
+  "generator": "Ninja",
+  "config_args": [
+    "-Wno-dev"
+  ],
+  "build_configs": [
+    ""
+  ],
+  "install_runs": [
+    {}
+  ],
+  "consumer": {
+    "test_install_tree": true,
+    "test_build_tree": true,
+    "uses_user_registry": false,
+    "pkg_name": "cpspkg",
+    "dep_pkg_name": null,
+    "config": "",
+    "cps_mode": true,
+    "args": [
+      "-Wno-dev"
+    ]
+  }
+}

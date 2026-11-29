@@ -2546,6 +2546,9 @@ fn install(invocation: &[String], cwd: &str) -> i32 {
                 }
             }
             result = i32::from(read_script(&mut interp, script, cwd, true) != 0);
+            if result != 0 {
+                break;
+            }
         }
         result
     })();

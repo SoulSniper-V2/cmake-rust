@@ -602,6 +602,18 @@ impl<'a, 'i> Codemodel<'a, 'i> {
                 let Some(file_set) = target.file_sets.get(set) else {
                     return;
                 };
+                // cmInstallFileSetGenerator::Compute clears private file
+                // sets, and DumpInstaller omits the installer entirely.
+                let interface = ["INTERFACE_HEADER_SETS", "INTERFACE_CXX_MODULE_SETS"]
+                    .iter()
+                    .any(|property| {
+                        expand_list(target.props.get(property).unwrap_or_default(), false)
+                            .iter()
+                            .any(|name| name == set)
+                    });
+                if !interface {
+                    return;
+                }
                 installer.set("type", jstr("fileSet"));
                 installer.set("destination", jstr(dest()));
                 let dirs = self.eval_file_set_dirs(target, file_set);

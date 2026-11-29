@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+set(CMAKE_EXPERIMENTAL_FIND_CPS_PACKAGES "e82e467b-f997-4464-8ace-b00808fff261")
+project(consumer C)
+find_package(cpspkg 1.0 CONFIG REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE cpspkg::core)

@@ -1,0 +1,22 @@
+{
+  "generator": "Ninja",
+  "config_args": [],
+  "build_configs": [
+    ""
+  ],
+  "install_runs": [
+    {},
+    {
+      "component": "dev"
+    }
+  ],
+  "consumer": {
+    "test_install_tree": true,
+    "test_build_tree": true,
+    "uses_user_registry": false,
+    "pkg_name": "fs",
+    "dep_pkg_name": null,
+    "config": "",
+    "cps_mode": false
+  }
+}

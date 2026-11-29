@@ -658,8 +658,15 @@ impl Copier {
             let candidate = try_relative
                 .then(|| relative(source, &base))
                 .filter(|path| !path.is_empty());
+            // cmFileInstaller::InstallFile double-checks that the relative
+            // symlink text reassembles to the original path.  Lexically
+            // unusual object paths (notably target object directories
+            // containing "/./") do not survive that round trip.
+            let round_trips = candidate
+                .as_ref()
+                .is_some_and(|path| crate::util::collapse_full_path(path, &base) == source);
             let target = candidate.as_deref().unwrap_or(source);
-            if candidate.is_some() || !require_relative {
+            if round_trips || !require_relative {
                 if let Err(error) = self.install_link(interp, target, destination) {
                     if !or_copy {
                         return err(format!(
@@ -672,8 +679,9 @@ impl Copier {
                     return Ok(());
                 }
             } else if !or_copy {
+                let shown = candidate.as_deref().unwrap_or(source);
                 return err(format!(
-                    "{} cannot determine relative path for symlink to \"{target}\" at \"{destination}\".",
+                    "{} cannot determine relative path for symlink to \"{shown}\" at \"{destination}\".",
                     self.name()
                 ));
             }
