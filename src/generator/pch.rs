@@ -104,7 +104,7 @@ fn compute_pch_header(
         "OBJC" => ".objc.h",
         _ => ".objcxx.hxx",
     };
-    let mut directory = gt::support_directory(ctx, owner);
+    let mut directory = gt::cmf_support_directory(ctx, owner);
     if ctx.multi_config {
         directory += &format!("/{config}");
     }
@@ -245,7 +245,7 @@ fn compute_pch_source(ctx: &GenCtx, target: &Target, language: &str, arch: &str)
     };
     format!(
         "{}/cmake_pch{suffix}{extension}",
-        gt::support_directory(ctx, owner)
+        gt::cmf_support_directory(ctx, owner)
     )
 }
 
@@ -262,6 +262,49 @@ pub fn pch_file_object(
         return String::new();
     }
     let sources = gt::sources(ctx, target, config);
+    let visual_studio =
+        super::visualstudio::is_visual_studio(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""));
+    if visual_studio {
+        // cmLocalVisualStudioGenerator::ComputeObjectFilenames: MSBuild's
+        // basename-based object name wins unless it collides case-insensitively.
+        let natural = |info: &gt::SourceInfo| {
+            let mut name = crate::util::filename_without_last_extension(&info.path);
+            if let Some(extension) = ctx.interp.langs.output_extension.get(&info.language) {
+                name.push_str(extension);
+            } else {
+                name.push_str(".obj");
+            }
+            name
+        };
+        let mut counts = std::collections::HashMap::new();
+        for info in sources
+            .iter()
+            .filter(|info| info.kind == gt::SourceKind::ObjectSource)
+        {
+            *counts
+                .entry(natural(info).to_ascii_lowercase())
+                .or_insert(0usize) += 1;
+        }
+        return match sources.iter().find(|info| info.path == source) {
+            Some(info) if !info.object_name.is_empty() => {
+                let natural = natural(info);
+                let object_name = if counts
+                    .get(&natural.to_ascii_lowercase())
+                    .is_some_and(|count| *count > 1)
+                {
+                    &info.object_name
+                } else {
+                    &natural
+                };
+                format!(
+                    "{}{}",
+                    gt::object_directory(ctx, target, config),
+                    object_name
+                )
+            }
+            _ => String::new(),
+        };
+    }
     match sources.iter().find(|info| info.path == source) {
         Some(info) if !info.object_name.is_empty() => {
             format!(

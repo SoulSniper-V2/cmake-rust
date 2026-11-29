@@ -611,7 +611,7 @@ fn add_unity_build(ctx: &GenCtx, target: &Target) -> Changes {
             unity_sources[at].configs.push(config_index);
         }
     }
-    let base = format!("{}/Unity/", gt::support_directory(ctx, target));
+    let base = format!("{}/Unity/", gt::cmf_support_directory(ctx, target));
     let batch_size: usize = prop("UNITY_BUILD_BATCH_SIZE")
         .map(|value| {
             // std::atoi

@@ -1,6 +1,6 @@
 //! `.vcxproj` and `.vcxproj.filters` generation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use super::options::{Options, Tool, escape_msbuild, load_flag_table};
 use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different};
@@ -10,6 +10,7 @@ use crate::generator::custom;
 use crate::generator::flags::{
     include_directories, usage_item_fragments, visual_studio_compile_flags,
 };
+use crate::generator::pch;
 use crate::generator::target::{self, ArtifactType};
 use crate::state::{Target, TargetKind};
 use crate::util::{collapse_full_path, is_full_path, relative_path};
@@ -76,6 +77,11 @@ impl<'a> VsTarget<'a> {
     pub fn project_path(&self) -> String {
         format!("{}/{}.vcxproj", self.dir.trim_end_matches('/'), self.name)
     }
+}
+
+struct AllConfigSource {
+    info: target::SourceInfo,
+    configs: Vec<String>,
 }
 
 pub struct ProjectWriter<'a> {
@@ -478,7 +484,15 @@ impl<'a> ProjectWriter<'a> {
         let root = self.ctx.var_safe(0, "CMAKE_ROOT");
         let table = load_flag_table(&root, self.state.platform_toolset(), "CL");
         let mut options = Options::new(Tool::Compiler, table);
-        options.add_flag("PrecompiledHeader", "NotUsing");
+        let pch_header = pch::pch_header(&ctx, target, config, &linker_lang, "");
+        if pch_header.is_empty() {
+            options.add_flag("PrecompiledHeader", "NotUsing");
+        } else {
+            options.add_flag("PrecompiledHeader", "Use");
+            options.add_flag("PrecompiledHeaderFile", &pch_header);
+            let pch_file = pch::pch_file(&ctx, target, config, &linker_lang, "");
+            options.add_flag("PrecompiledHeaderOutputFile", &pch_file);
+        }
         options.fix_exception_handling_default();
         options.add_flag("UseFullPaths", "false");
         options.add_flag("AssemblerListingLocation", "$(IntDir)");
@@ -1528,40 +1542,203 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("    </CustomBuild>\n  </ItemGroup>\n");
     }
 
-    fn write_sources(&self, xml: &mut String, target: &Target) {
-        let ctx = self.ctx.for_config(&self.configs[0]);
-        let sources = target::sources(&ctx, target, &self.configs[0]);
-        xml.push_str("  <ItemGroup>\n");
-        for source in sources.iter() {
-            if !matches!(
-                source.kind,
-                target::SourceKind::ObjectSource
-                    | target::SourceKind::UnityBatched
-                    | target::SourceKind::ModuleDefinition
-                    | target::SourceKind::ExternalObject
-            ) {
+    fn all_config_sources(&self, target: &Target) -> Vec<AllConfigSource> {
+        let mut result: Vec<AllConfigSource> = Vec::new();
+        let mut indices: HashMap<String, usize> = HashMap::new();
+        for config in self.configs {
+            let ctx = self.ctx.for_config(config);
+            for source in target::sources(&ctx, target, config).iter() {
+                if let Some(index) = indices.get(&source.path).copied() {
+                    result[index].configs.push(config.clone());
+                } else {
+                    indices.insert(source.path.clone(), result.len());
+                    result.push(AllConfigSource {
+                        info: source.clone(),
+                        configs: vec![config.clone()],
+                    });
+                }
+            }
+        }
+        result
+    }
+
+    fn source_property(&self, target: &Target, path: &str, name: &str) -> Option<String> {
+        crate::commands::target::find_source(self.ctx.interp, target.makefile, path)
+            .and_then(|source| source.props.get(name).map(str::to_owned))
+    }
+
+    fn native_unity_supported(&self) -> bool {
+        let toolset = self.state.platform_toolset();
+        let version = toolset.trim_start_matches(['v', 'V']);
+        if version.is_empty() {
+            return true;
+        }
+        // cmVisualStudio10TargetGenerator uses a version comparison with the
+        // VS 2017 15.8 toolset value "141".
+        crate::util::version_compare(crate::util::CompareOp::GreaterEqual, version, "141")
+    }
+
+    /// The precompiled-header part of `OutputSourceSpecificFlags`.
+    fn write_pch_source_options(
+        &self,
+        xml: &mut String,
+        target: &Target,
+        source: &target::SourceInfo,
+    ) {
+        let lang = source.language.as_str();
+        if !matches!(lang, "C" | "CXX" | "OBJC" | "OBJCXX") {
+            return;
+        }
+        let skip_property = self
+            .source_property(target, &source.path, "SKIP_PRECOMPILE_HEADERS")
+            .is_some_and(|value| crate::util::is_on(&value));
+        for config in self.configs {
+            let ctx = self.ctx.for_config(config);
+            let link_language = target::linker_language(&ctx, target, config);
+            let pch_source = pch::pch_source(&ctx, target, config, lang, "");
+            let skip_pch = pch_source.is_empty() || skip_property;
+            let make_pch = !pch_source.is_empty() && source.path == pch_source;
+            let use_shared_pch = !skip_pch && lang == link_language;
+            let use_different_lang_pch = !skip_pch && lang != link_language;
+            let use_no_pch = skip_pch
+                && lang != link_language
+                && !pch::pch_header(&ctx, target, config, &link_language, "").is_empty();
+            if !(make_pch || use_shared_pch || use_different_lang_pch || use_no_pch) {
                 continue;
             }
-            let path = if source.kind == target::SourceKind::ExternalObject {
-                windows_slashes(&self.external_object_path(source, &self.configs[0]))
-            } else {
-                windows_slashes(&source.path)
-            };
-            if source.kind == target::SourceKind::ModuleDefinition {
-                xml.push_str(&format!("    <None Include=\"{}\" />\n", attr_esc(&path)));
-            } else if source.kind == target::SourceKind::ExternalObject {
-                xml.push_str(&format!("    <Object Include=\"{}\" />\n", attr_esc(&path)));
-            } else {
-                match source.language.as_str() {
-                    "RC" => xml.push_str(&format!(
-                        "    <ResourceCompile Include=\"{}\" />\n",
-                        attr_esc(&path)
-                    )),
-                    _ => xml.push_str(&format!(
-                        "    <ClCompile Include=\"{}\" />\n",
-                        attr_esc(&path)
-                    )),
+            let cond = condition(config, self.state.platform_name());
+            let pch_header = pch::pch_header(&ctx, target, config, lang, "");
+            let pch_file = pch::pch_file(&ctx, target, config, lang, "");
+            if make_pch || use_different_lang_pch || use_shared_pch {
+                xml.push_str(&cond_tag(
+                    6,
+                    "ForcedIncludeFiles",
+                    &cond,
+                    &format!("{pch_header};%(ForcedIncludeFiles)"),
+                ));
+            }
+            if make_pch {
+                xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "Create"));
+                xml.push_str(&cond_tag(6, "PrecompiledHeaderFile", &cond, &pch_header));
+                xml.push_str(&cond_tag(
+                    6,
+                    "PrecompiledHeaderOutputFile",
+                    &cond,
+                    &pch_file,
+                ));
+            } else if use_no_pch {
+                xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "NotUsing"));
+            } else if use_different_lang_pch {
+                xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "Use"));
+                xml.push_str(&cond_tag(6, "PrecompiledHeaderFile", &cond, &pch_header));
+                xml.push_str(&cond_tag(
+                    6,
+                    "PrecompiledHeaderOutputFile",
+                    &cond,
+                    &pch_file,
+                ));
+            }
+        }
+    }
+
+    fn write_sources(&self, xml: &mut String, target: &Target) {
+        let sources = self.all_config_sources(target);
+        let have_unity = crate::util::is_on_opt(target.props.get("UNITY_BUILD"));
+        let native_unity = have_unity && self.native_unity_supported();
+        if native_unity {
+            xml.push_str(
+                "  <PropertyGroup>\n    <EnableUnitySupport>true</EnableUnitySupport>\n  </PropertyGroup>\n",
+            );
+        }
+
+        let mut object_counts = HashMap::new();
+        for source in sources
+            .iter()
+            .filter(|source| source.info.kind == target::SourceKind::ObjectSource)
+        {
+            let name = visual_studio_object_name(self.ctx, &source.info).to_ascii_lowercase();
+            *object_counts.entry(name).or_insert(0usize) += 1;
+        }
+
+        xml.push_str("  <ItemGroup>\n");
+        for source in &sources {
+            let info = &source.info;
+            let tool = match info.kind {
+                target::SourceKind::ObjectSource | target::SourceKind::UnityBatched => {
+                    match info.language.as_str() {
+                        "C" | "CXX" => "ClCompile",
+                        "RC" => "ResourceCompile",
+                        _ => "None",
+                    }
                 }
+                target::SourceKind::Header => "ClInclude",
+                target::SourceKind::ExternalObject => "Object",
+                target::SourceKind::ModuleDefinition => "None",
+                _ => continue,
+            };
+            let path = if info.kind == target::SourceKind::ExternalObject {
+                windows_slashes(&self.external_object_path(info, &self.configs[0]))
+            } else {
+                windows_slashes(&info.path)
+            };
+            let mut attributes = format!(" Include=\"{}\"", attr_esc(&path));
+            if native_unity
+                && tool == "ClCompile"
+                && let Some(unity_source) =
+                    self.source_property(target, &info.path, "UNITY_SOURCE_FILE")
+            {
+                let skip = self
+                    .source_property(target, &info.path, "SKIP_UNITY_BUILD_INCLUSION")
+                    .is_some_and(|value| crate::util::is_on(&value));
+                attributes.push_str(&format!(
+                    " IncludeInUnityFile=\"{}\" CustomUnityFile=\"true\"",
+                    if skip { "false" } else { "true" }
+                ));
+                let unity_dir = unity_source
+                    .rsplit_once('/')
+                    .map_or("", |(directory, _)| directory);
+                attributes.push_str(&format!(" UnityFilesDirectory=\"{}\"", attr_esc(unity_dir)));
+            }
+
+            let mut inner = String::new();
+            if info.kind == target::SourceKind::ObjectSource {
+                let natural = visual_studio_object_name(self.ctx, info).to_ascii_lowercase();
+                if object_counts.get(&natural).is_some_and(|count| *count > 1)
+                    && !info.object_name.is_empty()
+                {
+                    inner.push_str(&tag(
+                        6,
+                        "ObjectFileName",
+                        &format!("$(IntDir)/{}", convert_to_unix_slashes(&info.object_name)),
+                    ));
+                }
+            }
+            if matches!(tool, "ClCompile" | "ResourceCompile") {
+                self.write_pch_source_options(&mut inner, target, info);
+                if self
+                    .source_property(target, &info.path, "SKIP_PRECOMPILE_HEADERS")
+                    .is_some_and(|value| crate::util::is_on(&value))
+                {
+                    inner.push_str(&tag(6, "PrecompiledHeader", "NotUsing"));
+                }
+            }
+            for config in self.configs {
+                if !source.configs.iter().any(|included| included == config) {
+                    inner.push_str(&cond_tag(
+                        6,
+                        "ExcludedFromBuild",
+                        &condition(config, self.state.platform_name()),
+                        "true",
+                    ));
+                }
+            }
+
+            if inner.is_empty() {
+                xml.push_str(&format!("    <{tool}{attributes} />\n"));
+            } else {
+                xml.push_str(&format!("    <{tool}{attributes}>\n"));
+                xml.push_str(&inner);
+                xml.push_str(&format!("    </{tool}>\n"));
             }
         }
         xml.push_str("  </ItemGroup>\n");
@@ -1642,13 +1819,13 @@ impl<'a> ProjectWriter<'a> {
             "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"{}\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n",
             self.state.ide_version()
         );
-        let ctx = self.ctx.for_config(&self.configs[0]);
-        let sources = target::sources(&ctx, target, &self.configs[0]);
+        let sources = self.all_config_sources(target);
         xml.push_str("  <ItemGroup>\n");
-        let mut any = false;
+        let mut any_compile = false;
         let mut module_definitions = Vec::new();
         let mut objects = Vec::new();
-        for source in sources.iter() {
+        let mut headers = Vec::new();
+        for source in sources.iter().map(|source| &source.info) {
             if matches!(
                 source.kind,
                 target::SourceKind::ObjectSource | target::SourceKind::UnityBatched
@@ -1657,10 +1834,10 @@ impl<'a> ProjectWriter<'a> {
                     "    <ClCompile Include=\"{}\">\n      <Filter>Source Files</Filter>\n    </ClCompile>\n",
                     attr_esc(&windows_slashes(&source.path))
                 ));
-                any = true;
+                any_compile = true;
             } else if source.kind == target::SourceKind::ModuleDefinition {
                 module_definitions.push(source);
-                any = true;
+                any_compile = true;
             } else if source.kind == target::SourceKind::ExternalObject {
                 let filter = if source.object_library.is_some() {
                     "Object Libraries"
@@ -1668,9 +1845,31 @@ impl<'a> ProjectWriter<'a> {
                     "Object Files"
                 };
                 objects.push((source, filter));
+            } else if source.kind == target::SourceKind::Header {
+                let file = source.path.rsplit('/').next().unwrap_or(&source.path);
+                let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+                let extension = file.rsplit_once('.').map_or("", |(_, extension)| extension);
+                let filter = if (stem == "cmake_pch" || stem.starts_with("cmake_pch_"))
+                    && matches!(extension, "h" | "hxx")
+                {
+                    "Precompile Header File"
+                } else {
+                    "Header Files"
+                };
+                headers.push((source, filter));
             }
         }
         xml.push_str("  </ItemGroup>\n");
+        if !headers.is_empty() {
+            xml.push_str("  <ItemGroup>\n");
+            for (source, filter) in &headers {
+                xml.push_str(&format!(
+                    "    <ClInclude Include=\"{}\">\n      <Filter>{filter}</Filter>\n    </ClInclude>\n",
+                    attr_esc(&windows_slashes(&source.path))
+                ));
+            }
+            xml.push_str("  </ItemGroup>\n");
+        }
         let list_file = format!(
             "{}/CMakeLists.txt",
             self.ctx.interp.makefiles[target.makefile].source_dir
@@ -1702,9 +1901,10 @@ impl<'a> ProjectWriter<'a> {
             xml.push_str("  </ItemGroup>\n");
         }
         let mut filters = BTreeSet::new();
-        if any {
+        if any_compile {
             filters.insert("Source Files");
         }
+        filters.extend(headers.iter().map(|(_, filter)| *filter));
         filters.extend(objects.iter().map(|(_, filter)| *filter));
         xml.push_str("  <ItemGroup>\n");
         for filter in filters {

@@ -822,6 +822,20 @@ pub fn support_directory(ctx: &GenCtx, target: &Target) -> String {
     }
 }
 
+/// `cmGeneratorTarget::GetCMFSupportDirectory`: the support directory used
+/// for CMake-generated unity and precompiled-header sources.  Unlike object
+/// output, Visual Studio keeps these below `CMakeFiles`.
+pub fn cmf_support_directory(ctx: &GenCtx, target: &Target) -> String {
+    if super::visualstudio::is_visual_studio(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+        let binary_dir = ctx.interp.makefiles[target.makefile]
+            .binary_dir
+            .trim_end_matches('/');
+        format!("{binary_dir}/CMakeFiles/{}.dir", target.name)
+    } else {
+        support_directory(ctx, target)
+    }
+}
+
 /// `cmCommonTargetGenerator::ComputeTargetCompilePDB` (single-config).
 pub fn target_compile_pdb(ctx: &GenCtx, target: &Target, config: &str) -> String {
     if !matches!(
