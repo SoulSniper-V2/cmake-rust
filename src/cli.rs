@@ -2294,27 +2294,34 @@ fn build(argv: &[String], cwd: &str) -> i32 {
     } else {
         generator == "Unix Makefiles"
     };
-    if !matches!(generator, "Ninja" | "Ninja Multi-Config") && !makefile_supported {
+    let visual_studio = crate::generator::visualstudio::is_visual_studio(generator);
+    if !matches!(generator, "Ninja" | "Ninja Multi-Config") && !makefile_supported && !visual_studio
+    {
         eprintln!("Error: could not create CMAKE_GENERATOR \"{generator}\"");
         return 1;
     }
-    for (key, setting) in [
-        ("CMAKE_GENERATOR_INSTANCE", "instance"),
-        ("CMAKE_GENERATOR_PLATFORM", "platform"),
-        ("CMAKE_GENERATOR_TOOLSET", "toolset"),
-    ] {
-        if let Some(value) = cache.value(key).filter(|value| !value.is_empty()) {
-            let message = format!(
-                "Generator\n  {generator}\ndoes not support {setting} specification, but {setting}\n  {value}\nwas specified."
-            );
-            let rendered = crate::messages::render(
-                crate::messages::MessageType::FatalError,
-                &message,
-                &[],
-                None,
-            );
-            crate::messages::print_diagnostic(crate::messages::MessageType::FatalError, &rendered);
-            return 1;
+    if !visual_studio {
+        for (key, setting) in [
+            ("CMAKE_GENERATOR_INSTANCE", "instance"),
+            ("CMAKE_GENERATOR_PLATFORM", "platform"),
+            ("CMAKE_GENERATOR_TOOLSET", "toolset"),
+        ] {
+            if let Some(value) = cache.value(key).filter(|value| !value.is_empty()) {
+                let message = format!(
+                    "Generator\n  {generator}\ndoes not support {setting} specification, but {setting}\n  {value}\nwas specified."
+                );
+                let rendered = crate::messages::render(
+                    crate::messages::MessageType::FatalError,
+                    &message,
+                    &[],
+                    None,
+                );
+                crate::messages::print_diagnostic(
+                    crate::messages::MessageType::FatalError,
+                    &rendered,
+                );
+                return 1;
+            }
         }
     }
     if cache.value("CMAKE_PROJECT_NAME").is_none() {
@@ -2334,8 +2341,123 @@ fn build(argv: &[String], cwd: &str) -> i32 {
     result
 }
 
+fn run_visual_studio_build(
+    options: BuildOptions,
+    cache: &Cache,
+    generator: &str,
+    dir: &Path,
+) -> i32 {
+    let verbose = options.verbose || util::is_on_opt(cache.value("CMAKE_VERBOSE_MAKEFILE"));
+    let make_program = cache
+        .value("CMAKE_MAKE_PROGRAM")
+        .filter(|program| !util::is_off(program))
+        .unwrap_or("MSBuild.exe")
+        .to_owned();
+    let project = cache.value("CMAKE_PROJECT_NAME").unwrap_or("").to_owned();
+    let version = if generator.contains(" 17 ") {
+        "17.0"
+    } else if generator.contains(" 16 ") {
+        "16.0"
+    } else {
+        "15.0"
+    };
+    let cached_platform = cache.value("CMAKE_GENERATOR_PLATFORM").unwrap_or("");
+    let platform = if !cached_platform.is_empty() {
+        cached_platform
+            .split(',')
+            .next()
+            .unwrap_or(cached_platform)
+            .to_owned()
+    } else if cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64") {
+        "x64".to_owned()
+    } else {
+        "Win32".to_owned()
+    };
+    let mut targets = options.targets;
+    if targets.is_empty() || (targets.len() == 1 && targets[0].is_empty()) {
+        targets = vec!["ALL_BUILD".to_owned()];
+    }
+    let config = if options.config.is_empty() {
+        "Debug".to_owned()
+    } else {
+        options.config.clone()
+    };
+    let mut project_paths = std::collections::BTreeMap::new();
+    let sln = dir.join(format!("{project}.sln"));
+    if let Ok(text) = std::fs::read_to_string(&sln) {
+        for line in text.lines() {
+            if line.starts_with("Project(")
+                && let Some(rest) = line.split("= ").nth(1)
+                && let Some((name, path)) = rest.split_once("\", \"")
+                && let Some(path) = path.split('\"').next()
+            {
+                project_paths.insert(
+                    name.trim_start_matches('\"').to_owned(),
+                    path.replace('\\', "/"),
+                );
+            }
+        }
+    }
+    if verbose {
+        println!("Change Dir: '{}'", options.dir);
+    }
+    if options.clean_first {
+        targets.insert(0, "clean".to_owned());
+    }
+    for target in targets {
+        let mut command = vec![make_program.clone()];
+        if target == "clean" {
+            command.push(format!("{project}.sln"));
+            command.push("/t:Clean".to_owned());
+        } else {
+            let project_file = project_paths
+                .get(&target)
+                .cloned()
+                .unwrap_or_else(|| format!("{target}.vcxproj"));
+            command.push(project_file);
+            command.push(format!("/p:Configuration={config}"));
+            command.push(format!("/p:Platform={platform}"));
+            command.push(format!("/p:VisualStudioVersion={version}"));
+            if let Some(jobs) = options.jobs {
+                if jobs == 0 {
+                    command.push("/m".to_owned());
+                } else {
+                    command.push(format!("/m:{jobs}"));
+                }
+            }
+            command.push(format!("/v:{}", if verbose { 'n' } else { 'm' }));
+        }
+        command.extend(options.native.clone());
+        if verbose {
+            println!("\nRun Build Command(s): {}", quote_command(&command));
+        }
+        let result = match Command::new(&command[0])
+            .args(&command[1..])
+            .current_dir(&dir)
+            .status()
+        {
+            Ok(status) => status.code().unwrap_or(1),
+            Err(error) => {
+                eprintln!("{}", cmcmd::process_error(&error));
+                cmcmd::error(format!(
+                    "Generator: build tool execution failed, command was: {}",
+                    command.join(" ")
+                ));
+                return 1;
+            }
+        };
+        if result != 0 {
+            return result;
+        }
+    }
+    0
+}
+
 fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
-    let dir = Path::new(&options.dir);
+    let dir = std::path::PathBuf::from(&options.dir);
+    if crate::generator::visualstudio::is_visual_studio(generator) {
+        return run_visual_studio_build(options, cache, generator, &dir);
+    }
     let verbose = options.verbose || util::is_on_opt(cache.value("CMAKE_VERBOSE_MAKEFILE"));
     let make_program = cache
         .value("CMAKE_MAKE_PROGRAM")
@@ -2408,7 +2530,7 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
         // libuv error to stderr; cmGlobalGenerator::Build then reports it.
         if let Err(error) = Command::new(&clean[0])
             .args(&clean[1..])
-            .current_dir(dir)
+            .current_dir(&dir)
             .status()
         {
             eprintln!("{}", cmcmd::process_error(&error));
@@ -2439,7 +2561,7 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
     }
     let result = match Command::new(&command[0])
         .args(&command[1..])
-        .current_dir(dir)
+        .current_dir(&dir)
         .status()
     {
         Ok(status) => status.code().unwrap_or(1),
