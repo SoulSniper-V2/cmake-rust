@@ -408,7 +408,16 @@ fn cmake_4_1_ninja_edges() {
             );
             continue;
         }
-        for (name, expected) in fixture.edges {
+        for (name, mut expected) in fixture.edges {
+            if cfg!(windows) && case == "link_full" {
+                // The Linux fixture machine has libm.so.6 and therefore its
+                // SONAME suppresses CMAKE_PLATFORM_USES_PATH_WHEN_NO_SONAME.
+                // The file is absent on Windows, so upstream's no-soname
+                // fallback asks the linker to search for the library instead
+                // of depending on the full path.
+                expected.libraries = "-lm".into();
+                expected.implicit.clear();
+            }
             let target = ctx.target(&name).unwrap();
             let line = line(&query, target);
             if on(target, "BUILD_WITH_INSTALL_RPATH") {

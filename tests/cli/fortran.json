@@ -16,5 +16,12 @@
       {"argv": ["-E", "cmake_ninja_dyndep", "--tdi=tdi.json", "--lang=Fortran", "--dd=dir/Fortran.dd", "@objects.rsp"]}
     ],
     "inspect": ["dir/scan.d", "dir/x y.ddi", "dir/other.ddi", "dir/Fortran.dd", "dir/FortranModules.json"]
+  },
+  {
+    "name": "ninja-depends-malformed-json",
+    "files": {
+      "tdi.json": "{\"dir-top-bld\":\"bad\\qpath\",\"include-dirs\":[]}"
+    },
+    "argv": ["-E", "cmake_ninja_depends", "--tdi=tdi.json", "--lang=Fortran", "--src=pp.f90", "--obj=x.o", "--out=x.ddi", "--dep=x.d", "--ddi=x.ddi"]
   }
 ]
