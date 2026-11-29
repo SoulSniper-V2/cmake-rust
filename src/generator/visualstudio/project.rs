@@ -222,9 +222,9 @@ fn find_filter_group<'g>(groups: &'g [FilterGroup], source: &str) -> &'g FilterG
 }
 
 fn add_filter_with_parents(filters: &mut BTreeSet<String>, filter: &str) {
-    let mut parts = filter.split('\\').peekable();
+    let parts = filter.split('\\');
     let mut current = String::new();
-    while let Some(part) = parts.next() {
+    for part in parts {
         if !current.is_empty() {
             current.push('\\');
         }
