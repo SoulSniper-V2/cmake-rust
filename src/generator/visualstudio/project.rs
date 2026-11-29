@@ -686,29 +686,47 @@ impl<'a> ProjectWriter<'a> {
     }
 
     fn write_filters(&self, project: &VsTarget<'a>, target: &Target) -> std::io::Result<()> {
-        let mut xml = String::from(
-            "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n",
+        let mut xml = format!(
+            "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"{}\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n",
+            self.state.ide_version()
         );
         let ctx = self.ctx.for_config(&self.configs[0]);
         let sources = target::sources(&ctx, target, &self.configs[0]);
         xml.push_str("  <ItemGroup>\n");
+        let mut any = false;
         for source in sources.iter() {
             if matches!(
                 source.kind,
                 target::SourceKind::ObjectSource | target::SourceKind::UnityBatched
             ) {
                 xml.push_str(&format!(
-                    "    <ClCompile Include=\"{}\" />\n",
+                    "    <ClCompile Include=\"{}\">\n      <Filter>Source Files</Filter>\n    </ClCompile>\n",
                     attr_esc(&windows_slashes(&source.path))
                 ));
-            } else if matches!(source.kind, target::SourceKind::Header) {
-                xml.push_str(&format!(
-                    "    <ClInclude Include=\"{}\" />\n",
-                    attr_esc(&windows_slashes(&source.path))
-                ));
+                any = true;
             }
         }
-        xml.push_str("  </ItemGroup>\n  <ItemGroup>\n  </ItemGroup>\n</Project>\n");
+        xml.push_str(if any {
+            "  </ItemGroup>\n"
+        } else {
+            "  </ItemGroup>\n"
+        });
+        let list_file = format!(
+            "{}/CMakeLists.txt",
+            self.ctx.interp.makefiles[target.makefile].source_dir
+        );
+        xml.push_str(&format!(
+            "  <ItemGroup>\n    <CustomBuild Include=\"{}\" />\n  </ItemGroup>\n",
+            attr_esc(&windows_slashes(&list_file))
+        ));
+        xml.push_str("  <ItemGroup>\n");
+        if any {
+            let guid = project_guid(&self.ctx.interp.home_binary, "SG_Filter_Source Files");
+            xml.push_str(&format!(
+                "    <Filter Include=\"Source Files\">\n      <UniqueIdentifier>{{{guid}}}</UniqueIdentifier>\n    </Filter>\n"
+            ));
+        }
+        xml.push_str("  </ItemGroup>\n</Project>\n");
         write_if_different(
             &format!("{}.filters", project.project_path()),
             xml.as_bytes(),
@@ -716,7 +734,48 @@ impl<'a> ProjectWriter<'a> {
     }
 
     fn write_empty_filters(&self, project: &VsTarget<'a>) -> std::io::Result<()> {
-        let xml = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n  <ItemGroup>\n  </ItemGroup>\n  <ItemGroup>\n  </ItemGroup>\n</Project>\n";
+        // Reconstructed by write_utility_filters immediately after this
+        // placeholder is written.
+        let xml = format!(
+            "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"{}\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n  <ItemGroup>\n  </ItemGroup>\n</Project>\n",
+            self.state.ide_version()
+        );
+        write_if_different(
+            &format!("{}.filters", project.project_path()),
+            xml.as_bytes(),
+        )
+    }
+
+    pub fn write_utility_filters(
+        &self,
+        project: &VsTarget<'a>,
+        include: &str,
+        cmake_rule: bool,
+    ) -> std::io::Result<()> {
+        let mut xml = format!(
+            "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"{}\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n",
+            self.state.ide_version()
+        );
+        xml.push_str("  <ItemGroup>\n");
+        if cmake_rule {
+            xml.push_str(&format!(
+                "    <CustomBuild Include=\"{}\">\n      <Filter>CMake Rules</Filter>\n    </CustomBuild>\n",
+                attr_esc(&windows_slashes(include))
+            ));
+        } else {
+            xml.push_str(&format!(
+                "    <CustomBuild Include=\"{}\" />\n",
+                attr_esc(&windows_slashes(include))
+            ));
+        }
+        xml.push_str("  </ItemGroup>\n  <ItemGroup>\n");
+        if cmake_rule {
+            let guid = project_guid(&self.ctx.interp.home_binary, "SG_Filter_CMake Rules");
+            xml.push_str(&format!(
+                "    <Filter Include=\"CMake Rules\">\n      <UniqueIdentifier>{{{guid}}}</UniqueIdentifier>\n    </Filter>\n"
+            ));
+        }
+        xml.push_str("  </ItemGroup>\n</Project>\n");
         write_if_different(
             &format!("{}.filters", project.project_path()),
             xml.as_bytes(),
