@@ -1,8 +1,6 @@
-//! `cm::PathResolver` (cmPathResolver.cxx) for POSIX hosts, and the
+//! `cm::PathResolver` (cmPathResolver.cxx), and the
 //! `cmSystemTools` entry points built on it (`ToNormalizedPathOnDisk`
 //! with `ResolveTildePath`).
-
-use std::ffi::CString;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Symlinks {
@@ -17,24 +15,30 @@ pub enum Symlinks {
 pub struct Policy {
     pub symlinks: Symlinks,
     pub existence_required: bool,
+    /// Match the on-disk spelling of existing components. Upstream enables
+    /// this for Logical/Real/Case paths on Windows and macOS.
+    pub actual_case: bool,
 }
 
 /// `Policies::LogicalPath`.
 pub const LOGICAL_PATH: Policy = Policy {
     symlinks: Symlinks::Lazy,
     existence_required: false,
+    actual_case: cfg!(windows),
 };
 /// `Policies::RealPath` (ported with the full policy set; unused so far).
 #[allow(dead_code)]
 pub const REAL_PATH: Policy = Policy {
     symlinks: Symlinks::Eager,
     existence_required: true,
+    actual_case: cfg!(windows),
 };
 /// `Policies::NaivePath` (and `CasePath` off Windows and macOS).
 #[allow(dead_code)]
 pub const NAIVE_PATH: Policy = Policy {
     symlinks: Symlinks::None,
     existence_required: false,
+    actual_case: false,
 };
 
 const MAX_SYMBOLIC_LINKS: usize = 32;
@@ -52,29 +56,102 @@ struct Impl {
 }
 
 fn read_link(path: &str) -> Result<Option<String>, i32> {
-    let Ok(c_path) = CString::new(path) else {
-        return Err(libc::EINVAL);
-    };
-    let mut buffer = vec![0u8; libc::PATH_MAX as usize + 1];
-    // SAFETY: buffer is writable for its length.
-    let n = unsafe { libc::readlink(c_path.as_ptr(), buffer.as_mut_ptr().cast(), buffer.len()) };
-    if n < 0 {
-        return Err(std::io::Error::last_os_error()
-            .raw_os_error()
-            .unwrap_or(libc::EINVAL));
+    match std::fs::read_link(crate::bytes::path(path)) {
+        Ok(target) => Ok(Some(crate::bytes::decode_os(target.as_os_str()))),
+        Err(error) => Err(error.raw_os_error().unwrap_or(libc::EINVAL)),
     }
-    buffer.truncate(n as usize);
-    Ok(Some(String::from_utf8_lossy(&buffer).into_owned()))
 }
 
 fn path_exists(path: &str) -> bool {
-    let Ok(c_path) = CString::new(path) else {
-        return false;
+    // lstat-like existence: symlink_metadata does not follow the final link.
+    std::fs::symlink_metadata(crate::bytes::path(path)).is_ok()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Root {
+    None,
+    Posix,
+    Drive,
+    Network,
+}
+
+fn classify_root(path: &str) -> Root {
+    if cfg!(windows) {
+        let bytes = path.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            return Root::Drive;
+        }
+        if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1] == b'/' && bytes[2] != b'/' {
+            return Root::Network;
+        }
+    }
+    if path.starts_with('/') {
+        Root::Posix
+    } else {
+        Root::None
+    }
+}
+
+#[cfg(windows)]
+fn working_directory_on_drive(letter: char) -> String {
+    let valid = |path: &str| {
+        let mut chars = path.chars();
+        let drive = chars.next().unwrap_or_default();
+        chars.next() == Some(':')
+            && chars.next() == Some('/')
+            && drive.eq_ignore_ascii_case(&letter)
     };
-    // SAFETY: valid C string; lstat-like existence check (kwsys PathExists
-    // uses lstat).
-    let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    unsafe { libc::lstat(c_path.as_ptr(), &mut st) == 0 }
+    // cmd.exe records per-drive working directories in variables such as
+    // "=C:". Rust can read them even though they cannot be assigned in
+    // ordinary POSIX-like environments.
+    if let Ok(mut dir) = std::env::var(format!("={letter}:")) {
+        dir = dir.replace('\\', "/");
+        if valid(&dir) {
+            let mut dir = format!("{letter}{}", &dir[1..]);
+            if !dir.ends_with('/') {
+                dir.push('/');
+            }
+            return dir;
+        }
+    }
+    let current = logical_working_directory().replace('\\', "/");
+    if valid(&current) {
+        let mut dir = format!("{letter}{}", &current[1..]);
+        if !dir.ends_with('/') {
+            dir.push('/');
+        }
+        return dir;
+    }
+    format!("{letter}:/")
+}
+
+#[cfg(windows)]
+fn read_name(path: &str) -> Result<String, i32> {
+    // ReadNameOnDisk on Windows uses FileNameInfo. Reading the parent and
+    // performing a case-insensitive comparison exposes the same on-disk
+    // spelling for ordinary files, including symlink components.
+    let trimmed = path.trim_end_matches('/');
+    let Some((parent, leaf)) = trimmed.rsplit_once('/') else {
+        return Err(libc::ENOENT);
+    };
+    let parent_storage;
+    let parent = if parent.is_empty() {
+        "/"
+    } else if parent.ends_with(':') {
+        parent_storage = format!("{parent}/");
+        &parent_storage
+    } else {
+        parent
+    };
+    let entries = std::fs::read_dir(crate::bytes::path(parent))
+        .map_err(|error| error.raw_os_error().unwrap_or(libc::ENOENT))?;
+    for entry in entries.flatten() {
+        let name = crate::bytes::decode_os(&entry.file_name());
+        if name.eq_ignore_ascii_case(leaf) {
+            return Ok(name);
+        }
+    }
+    Err(libc::ENOENT)
 }
 
 impl Impl {
@@ -90,17 +167,32 @@ impl Impl {
             }
             // The path was not a symlink.
             Err(libc::EINVAL) => Ok(None),
+            #[cfg(windows)]
+            Err(4390) => Ok(None),
             Err(code) => Err(code),
         }
     }
 
     /// `ImplBase::ResolveSymlink`.
-    fn resolve_symlink(&mut self, slash: usize, next_slash: usize, target: String) -> Control {
+    fn resolve_symlink(
+        &mut self,
+        root: Root,
+        slash: usize,
+        next_slash: usize,
+        target: String,
+    ) -> Control {
         let target = target.replace('\\', "/");
-        if !target.starts_with('/') {
+        let target_root = classify_root(&target);
+        if target_root == Root::None {
             // A symlink to a relative path: "*/link/" => "*/dest/".
             self.p.replace_range(slash + 1..next_slash, &target);
             return Control::Continue(slash);
+        }
+        if cfg!(windows) && root == Root::Drive && target_root == Root::Posix {
+            // Preserve the drive when a link on a drive-letter path targets
+            // a POSIX-style absolute path: "C:/*/link/" => "C:/dest/".
+            self.p.replace_range(2..next_slash, &target);
+            return Control::Restart;
         }
         // A symlink to an absolute path: "*/link/" => "/dest/", restart.
         self.p.replace_range(..next_slash, &target);
@@ -109,9 +201,10 @@ impl Impl {
 
     /// `Impl::ResolveRoot` (and `ResolveRelativePath`).
     fn resolve_root(&mut self) -> Control {
-        if !self.p.starts_with('/') {
+        let root = classify_root(&self.p);
+        if root == Root::None {
             let mut cwd = logical_working_directory().replace('\\', "/");
-            if !cwd.starts_with('/') {
+            if classify_root(&cwd) == Root::None {
                 cwd.insert(0, '/');
             }
             if !cwd.ends_with('/') {
@@ -120,15 +213,40 @@ impl Impl {
             self.p.insert_str(0, &cwd);
             return Control::Restart;
         }
-        if self.policy.existence_required && !path_exists("/") {
-            self.p = "/".to_owned();
-            return Control::Error(libc::ENOENT);
+        let mut root_slash = 0;
+        if cfg!(windows) && root == Root::Drive {
+            if self.p.len() == 2 || self.p.as_bytes().get(2) != Some(&b'/') {
+                #[cfg(windows)]
+                {
+                    let letter = self.p.as_bytes()[0] as char;
+                    self.p
+                        .replace_range(..2, &working_directory_on_drive(letter));
+                }
+                return Control::Restart;
+            }
+            if self.policy.actual_case {
+                // Normalize the drive letter to upper case.
+                self.p.replace_range(..1, &self.p[..1].to_ascii_uppercase());
+            }
+            root_slash = 2;
+        } else if cfg!(windows) && root == Root::Network {
+            root_slash = self.p[2..].find('/').map_or(self.p.len(), |n| n + 2);
+            if root_slash == self.p.len() {
+                self.p.push('/');
+            }
         }
-        Control::Continue(0)
+        if self.policy.existence_required && root != Root::Network {
+            let path = self.p[..=root_slash].to_owned();
+            if !path_exists(&path) {
+                self.p = path;
+                return Control::Error(libc::ENOENT);
+            }
+        }
+        Control::Continue(root_slash)
     }
 
     /// `Impl::ResolveComponent`.
-    fn resolve_component(&mut self, root_slash: usize, mut slash: usize) -> Control {
+    fn resolve_component(&mut self, root: Root, root_slash: usize, mut slash: usize) -> Control {
         let mut next_slash = self.p[slash + 1..]
             .find('/')
             .map_or(self.p.len(), |i| slash + 1 + i);
@@ -153,7 +271,9 @@ impl Impl {
                 if self.policy.symlinks == Symlinks::Lazy {
                     let path = self.p[..next_slash].to_owned();
                     match self.read_symlink(&path) {
-                        Ok(Some(target)) => return self.resolve_symlink(slash, next_slash, target),
+                        Ok(Some(target)) => {
+                            return self.resolve_symlink(root, slash, next_slash, target);
+                        }
                         Ok(None) => {}
                         Err(code) => {
                             if self.policy.existence_required {
@@ -173,7 +293,7 @@ impl Impl {
         if self.policy.symlinks == Symlinks::Eager {
             let path = self.p[..next_slash].to_owned();
             match self.read_symlink(&path) {
-                Ok(Some(target)) => return self.resolve_symlink(slash, next_slash, target),
+                Ok(Some(target)) => return self.resolve_symlink(root, slash, next_slash, target),
                 Ok(None) => {}
                 Err(code) => {
                     if self.policy.existence_required {
@@ -183,7 +303,28 @@ impl Impl {
                 }
             }
         }
-        if self.policy.existence_required {
+        #[allow(unused_mut)]
+        let mut exists = false;
+        #[cfg(windows)]
+        if self.policy.actual_case {
+            let path = self.p[..next_slash].to_owned();
+            match read_name(&path) {
+                Ok(name) => {
+                    exists = true;
+                    if !name.is_empty() {
+                        self.p.replace_range(slash + 1..next_slash, &name);
+                        next_slash = slash + 1 + name.len();
+                    }
+                }
+                Err(code) => {
+                    if self.policy.existence_required {
+                        self.p = path;
+                        return Control::Error(code);
+                    }
+                }
+            }
+        }
+        if self.policy.existence_required && !exists {
             let path = self.p[..next_slash].to_owned();
             if !path_exists(&path) {
                 self.p = path;
@@ -195,13 +336,14 @@ impl Impl {
 
     /// `Impl::ResolvePath`.
     fn resolve_path(&mut self) -> Control {
+        let root = classify_root(&self.p);
         let root_slash = match self.resolve_root() {
             Control::Continue(slash) => slash,
             other => return other,
         };
         let mut slash = root_slash;
         while self.p.len() > root_slash + 1 && slash < self.p.len() {
-            match self.resolve_component(root_slash, slash) {
+            match self.resolve_component(root, root_slash, slash) {
                 Control::Continue(next) => slash = next,
                 other => return other,
             }
@@ -232,7 +374,7 @@ pub fn logical_from_pwd(pwd: Option<String>, current: &std::path::Path) -> Strin
         {
             to_normalized_path_on_disk(&pwd)
         }
-        _ => current.to_string_lossy().into_owned(),
+        _ => current.to_string_lossy().replace('\\', "/"),
     }
 }
 
@@ -261,28 +403,9 @@ pub fn resolve_tilde_path(p: &str) -> String {
     }
     let last = p.find(['/', '\\']).unwrap_or(p.len());
     let home = if last == 1 {
-        std::env::var("HOME").ok()
+        crate::platform::current_home()
     } else {
-        let user = &p[1..last];
-        CString::new(user).ok().and_then(|user| {
-            // SAFETY: getpwnam with a valid C string; the result is read
-            // before any other passwd call.
-            let pw = unsafe { libc::getpwnam(user.as_ptr()) };
-            if pw.is_null() {
-                return None;
-            }
-            // SAFETY: pw is non-null; pw_dir is a C string or null.
-            let dir = unsafe { (*pw).pw_dir };
-            if dir.is_null() {
-                return None;
-            }
-            // SAFETY: non-null C string.
-            Some(
-                unsafe { std::ffi::CStr::from_ptr(dir) }
-                    .to_string_lossy()
-                    .into_owned(),
-            )
-        })
+        crate::platform::home_of_user(&p[1..last])
     };
     match home {
         Some(home) => format!("{home}{}", &p[last..]),

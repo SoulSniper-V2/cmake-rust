@@ -845,7 +845,9 @@ pub fn object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
     // `cmGlobalUnixMakefileGenerator3::ComputeTargetObjectDirectory` has no
     // intermediate configuration directory, while the Ninja generators use
     // `.` for their single-config `$<CONFIG>` expansion.
-    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Unix Makefiles") {
+    if super::make_flavor::is_makefile_generator(
+        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+    ) {
         format!("{}/", support_directory(ctx, target))
     } else {
         format!("{}/./", support_directory(ctx, target))

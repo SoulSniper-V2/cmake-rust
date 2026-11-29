@@ -28,10 +28,9 @@ pub(super) fn transform(args: &[String]) -> i32 {
     if !matches!(
         format.as_str(),
         "gccdepfile" | "makedepfile" | "MSBuildAdditionalInputs"
-    ) || !matches!(
-        generator.as_str(),
-        "Ninja" | "Ninja Multi-Config" | "Unix Makefiles" | "Xcode"
-    ) {
+    ) || !(matches!(generator.as_str(), "Ninja" | "Ninja Multi-Config" | "Xcode")
+        || crate::generator::make_flavor::is_makefile_generator(generator))
+    {
         return 1;
     }
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -127,7 +126,8 @@ pub(super) fn transform(args: &[String]) -> i32 {
     if let Some(parent) = Path::new(output).parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::write(output, text).is_ok() {
+    // cmsys::ofstream in text mode.
+    if fs::write(output, crate::platform::text_stream_bytes(text.as_bytes())).is_ok() {
         0
     } else {
         2

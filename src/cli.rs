@@ -1,5 +1,6 @@
 //! Public command dispatch and project/script argument handling.
 
+#[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::Command;
@@ -22,10 +23,30 @@ pub fn main() -> i32 {
         eprintln!("Current working directory cannot be established.");
         return 1;
     };
+    #[cfg(not(windows))]
     let cwd = crate::pathresolver::logical_from_pwd(
         std::env::var_os("PWD").map(|value| crate::bytes::decode_os(&value)),
         &current_dir,
     );
+    // InitLogicalWorkingDirectory: kwsys GetCurrentWorkingDirectory
+    // (upper-case drive letter, forward slashes), replaced by $PWD when
+    // that full path's real path is the same directory.
+    #[cfg(windows)]
+    let cwd = {
+        let mut cwd = crate::cache::convert_to_unix_slashes(&crate::bytes::decode_os(
+            current_dir.as_os_str(),
+        ));
+        if cwd.len() > 1 && cwd.as_bytes()[1] == b':' {
+            cwd.replace_range(..1, &cwd[..1].to_ascii_uppercase());
+        }
+        if let Some(pwd) = std::env::var_os("PWD").map(|value| crate::bytes::decode_os(&value))
+            && crate::util::is_full_path(&pwd)
+            && crate::platform::get_real_path(&pwd, crate::cache::convert_to_unix_slashes) == cwd
+        {
+            cwd = crate::pathresolver::to_normalized_path_on_disk(&pwd);
+        }
+        cwd
+    };
     let args = &argv[1..];
     match args.first().map(String::as_str) {
         Some("-E") => cmcmd::dispatch(&argv[0], &args[1..]),
@@ -86,7 +107,7 @@ fn documentation(args: &[String]) -> Option<i32> {
                 true
             }
             HelpType::Help => {
-                out = generator_documentation(HELP);
+                out = generator_documentation(&full_help_text());
                 true
             }
             _ => docs.print(&item, &mut out),
@@ -131,10 +152,10 @@ fn generator_documentation(text: &str) -> String {
         return text.to_owned();
     }
     if known_generator(&generator) {
-        return mark_generator(
-            &text.replace("* Unix Makefiles", "  Unix Makefiles"),
-            &generator,
-        );
+        let unmarked = text
+            .replacen("* Unix Makefiles", "  Unix Makefiles", 1)
+            .replacen("* NMake Makefiles", "  NMake Makefiles", 1);
+        return mark_generator(&unmarked, &generator);
     }
     cmcmd::error(
         "CMAKE_GENERATOR was set but the specified generator doesn't exist. Using CMake default.",
@@ -176,7 +197,7 @@ pub(crate) fn known_generator(name: &str) -> bool {
     if crate::generator::extra::split_generator_name(name).is_some() {
         return true;
     }
-    GENERATORS.lines().any(|line| {
+    generator_documentation_entries().lines().any(|line| {
         if !(line.starts_with("  ") || line.starts_with("* ")) || line.starts_with("   ") {
             return false;
         }
@@ -184,6 +205,66 @@ pub(crate) fn known_generator(name: &str) -> bool {
         let generator = tail.split_once('=').map_or(tail, |(head, _)| head);
         generator.trim_end() == name
     })
+}
+
+const WINDOWS_BASE_GENERATORS: &str = "  Visual Studio 17 2022        = Generates Visual Studio 2022 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 16 2019        = Generates Visual Studio 2019 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 15 2017        = Generates Visual Studio 2017 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 14 2015        = Generates Visual Studio 2015 project files.\n                                 Use -A option to specify architecture.\n  Borland Makefiles            = Generates Borland makefiles.\n* NMake Makefiles              = Generates NMake makefiles.\n  NMake Makefiles JOM          = Generates JOM makefiles.\n  MSYS Makefiles               = Generates MSYS makefiles.\n  MinGW Makefiles              = Generates a make file for use with\n                                 mingw32-make.\n";
+
+/// Insert the Windows-only base and extra generator entries in upstream
+/// registration order.  The base text already marks NMake as the Windows
+/// default: Visual Studio generators are documented but not implemented by
+/// cmake-rust, so creation falls back to NMake.
+fn windows_generator_documentation(text: &str) -> String {
+    let mut result = text.replacen(
+        "  Green Hills MULTI",
+        &format!("{WINDOWS_BASE_GENERATORS}  Green Hills MULTI"),
+        1,
+    );
+    result = result.replacen("* Unix Makefiles", "  Unix Makefiles", 1);
+    for (before, inserted) in [
+        (
+            "  CodeBlocks - Ninja",
+            "  CodeBlocks - MinGW Makefiles = Generates CodeBlocks project files\n                                 (deprecated).\n  CodeBlocks - NMake Makefiles = Generates CodeBlocks project files\n                                 (deprecated).\n  CodeBlocks - NMake Makefiles JOM\n                               = Generates CodeBlocks project files\n                                 (deprecated).\n",
+        ),
+        (
+            "  CodeLite - Ninja",
+            "  CodeLite - MinGW Makefiles   = Generates CodeLite project files\n                                 (deprecated).\n  CodeLite - NMake Makefiles   = Generates CodeLite project files\n                                 (deprecated).\n",
+        ),
+        (
+            "  Eclipse CDT4 - Ninja",
+            "  Eclipse CDT4 - NMake Makefiles\n                               = Generates Eclipse CDT 4.0 project files\n                                 (deprecated).\n  Eclipse CDT4 - MinGW Makefiles\n                               = Generates Eclipse CDT 4.0 project files\n                                 (deprecated).\n",
+        ),
+        (
+            "  Kate - Ninja",
+            "  Kate - MinGW Makefiles       = Generates Kate project files (deprecated).\n  Kate - NMake Makefiles       = Generates Kate project files (deprecated).\n",
+        ),
+        (
+            "  Sublime Text 2 - Ninja",
+            "  Sublime Text 2 - MinGW Makefiles\n                               = Generates Sublime Text 2 project files\n                                 (deprecated).\n  Sublime Text 2 - NMake Makefiles\n                               = Generates Sublime Text 2 project files\n                                 (deprecated).\n",
+        ),
+    ] {
+        result = result.replacen(before, &format!("{inserted}{before}"), 1);
+    }
+    result
+}
+
+/// The platform's generator documentation.  Windows registers the
+/// Makefile-family subclasses before the cross-platform generators in
+/// `cmake::AddDefaultGenerators`.
+fn generator_documentation_entries() -> std::borrow::Cow<'static, str> {
+    if cfg!(windows) {
+        std::borrow::Cow::Owned(windows_generator_documentation(GENERATORS))
+    } else {
+        std::borrow::Cow::Borrowed(GENERATORS)
+    }
+}
+
+/// Full `--help` text with the platform's generator list.
+fn full_help_text() -> std::borrow::Cow<'static, str> {
+    if cfg!(windows) {
+        std::borrow::Cow::Owned(windows_generator_documentation(HELP))
+    } else {
+        std::borrow::Cow::Borrowed(HELP)
+    }
 }
 
 pub(crate) fn is_flag(arg: &str) -> bool {
@@ -300,7 +381,14 @@ fn set_source(options: &mut ConfigureOptions, source: String, script_mode: bool)
 /// directory `cwd`.
 fn normalized_path(value: &str, cwd: &str) -> String {
     let value = crate::pathresolver::resolve_tilde_path(value);
-    let joined = if value.starts_with('/') {
+    // cmPathResolver resolves relative to the working directory; full
+    // paths use the platform rule (drive letters on Windows).
+    let full = if cfg!(windows) {
+        crate::util::is_full_path(&value)
+    } else {
+        value.starts_with('/')
+    };
+    let joined = if full {
         value
     } else {
         format!("{cwd}/{value}")
@@ -1103,7 +1191,10 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
 }
 
 pub(crate) fn print_generators() {
-    eprint!("{}", generator_documentation(GENERATORS));
+    eprint!(
+        "{}",
+        generator_documentation(&generator_documentation_entries())
+    );
 }
 
 fn set_option<'a>(
@@ -1225,23 +1316,11 @@ pub(crate) fn cache_definition_from_parts(
     value: &str,
     kind: Option<CacheType>,
 ) -> CacheDefinition {
-    let mut value = value.to_owned();
-    if matches!(kind, Some(CacheType::Path | CacheType::Filepath)) {
-        value = util::expand_list(&value, false)
-            .iter()
-            .map(|path| {
-                if matches!(path.as_str(), "~") || path.starts_with("~/") {
-                    util::collapse_full_path(path, "")
-                } else {
-                    cache::convert_to_unix_slashes(path)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(";");
-    }
+    // cmake::ProcessCacheArg passes the value through unchanged; PATH and
+    // FILEPATH values are normalized once, by cmCacheManager::AddCacheEntry.
     CacheDefinition {
         name: name.to_owned(),
-        value,
+        value: value.to_owned(),
         kind,
     }
 }
@@ -1390,10 +1469,13 @@ fn read_script(interp: &mut Interp, script: &str, cwd: &str, script_mode: bool) 
         interp.set_def("CMAKE_SCRIPT_MODE_FILE", &path);
     }
     let metadata = std::fs::metadata(&path);
-    if metadata
+    #[cfg(unix)]
+    let fifo = metadata
         .as_ref()
-        .is_ok_and(|entry| entry.file_type().is_fifo())
-    {
+        .is_ok_and(|entry| entry.file_type().is_fifo());
+    #[cfg(windows)]
+    let fifo = false;
+    if fifo {
         eprintln!(
             "CMake Error in {script}:\n  Error while reading Byte-Order-Mark.  File not seekable?\n\n"
         );
@@ -2012,7 +2094,12 @@ fn build(argv: &[String], cwd: &str) -> i32 {
         eprintln!("Error: could not find CMAKE_GENERATOR in Cache");
         return 1;
     };
-    if !matches!(generator, "Ninja" | "Ninja Multi-Config" | "Unix Makefiles") {
+    let makefile_supported = if cfg!(windows) {
+        crate::generator::make_flavor::is_makefile_generator(generator)
+    } else {
+        generator == "Unix Makefiles"
+    };
+    if !matches!(generator, "Ninja" | "Ninja Multi-Config") && !makefile_supported {
         eprintln!("Error: could not create CMAKE_GENERATOR \"{generator}\"");
         return 1;
     }
@@ -2063,7 +2150,7 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
     if verbose {
         println!("Change Dir: '{}'", options.dir);
     }
-    if generator == "Unix Makefiles" {
+    if let Some(flavor) = crate::generator::make_flavor::flavor(generator) {
         if verbose {
             let cmake = std::env::current_exe()
                 .map(|path| path.to_string_lossy().into_owned())
@@ -2080,12 +2167,29 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
             "-f".to_owned(),
             "Makefile".to_owned(),
         ]);
+        let no_parallel = flavor.name == "NMake Makefiles"
+            || flavor.name == "Borland Makefiles"
+            || flavor.name == "Watcom WMake";
         if let Some(jobs) = options.jobs {
-            if jobs == 0 {
-                command.push("-j".to_owned());
-            } else {
-                command.push(format!("-j{jobs}"));
+            if no_parallel {
+                let tool = match flavor.name {
+                    "NMake Makefiles" => "NMake",
+                    "Borland Makefiles" => "Borland's make",
+                    _ => "Watcom's WMake",
+                };
+                eprintln!(
+                    "Warning: {tool} does not support parallel builds. Ignoring parallel build command line option."
+                );
+            } else if flavor.name != "NMake Makefiles JOM" || jobs != 0 {
+                if jobs == 0 {
+                    command.push("-j".to_owned());
+                } else {
+                    command.push(format!("-j{jobs}"));
+                }
             }
+        }
+        if flavor.nmake && !flavor.make_silent_flag.is_empty() {
+            command.push(flavor.make_silent_flag.to_owned());
         }
     } else {
         command.push(make_program.to_owned());
@@ -2105,18 +2209,36 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
         if verbose {
             println!("\nRun Clean Command: {}", quote_command(&clean));
         }
-        if Command::new(&clean[0])
+        // RunSingleCommand (passthrough output): a spawn failure prints the
+        // libuv error to stderr; cmGlobalGenerator::Build then reports it.
+        if let Err(error) = Command::new(&clean[0])
             .args(&clean[1..])
             .current_dir(dir)
             .status()
-            .is_err()
         {
+            eprintln!("{}", cmcmd::process_error(&error));
             cmcmd::error("Generator: execution of make clean failed.");
+            // The build output stream is stdout only when verbose.
+            if verbose {
+                println!("\nGenerator: execution of make clean failed.");
+            }
             return 1;
         }
     }
     command.extend(options.native);
-    command.extend(options.targets);
+    if cfg!(windows)
+        && crate::generator::make_flavor::flavor(generator)
+            .is_some_and(|flavor| !flavor.force_unix_paths)
+    {
+        command.extend(
+            options
+                .targets
+                .into_iter()
+                .map(|target| target.replace('/', "\\")),
+        );
+    } else {
+        command.extend(options.targets);
+    }
     if verbose {
         println!("\nRun Build Command(s): {}", quote_command(&command));
     }
@@ -2147,23 +2269,17 @@ fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
     result
 }
 
+/// `GeneratedMakeCommand::QuotedPrintable`: each argument through
+/// `cmOutputConverter::EscapeForShell` (POSIX shell rules off Windows).
 fn quote_command(command: &[String]) -> String {
+    let flags = if cfg!(windows) {
+        0
+    } else {
+        crate::outconv::FLAG_IS_UNIX
+    };
     command
         .iter()
-        .map(|arg| {
-            if arg.is_empty()
-                || arg.contains(|ch: char| ch.is_whitespace() || "\\\"`$&;|()<>*?#~'".contains(ch))
-            {
-                let value = arg
-                    .replace('\\', "\\\\")
-                    .replace('"', "\\\"")
-                    .replace('$', "\\$")
-                    .replace('`', "\\`");
-                format!("\"{value}\"")
-            } else {
-                arg.clone()
-            }
-        })
+        .map(|arg| crate::outconv::escape_for_shell(arg, flags))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -2362,7 +2478,7 @@ fn glob_to_regex_match(pattern: &str, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::known_generator;
+    use super::{known_generator, windows_generator_documentation};
 
     #[test]
     fn accepts_extra_unix_makefiles_generators() {
@@ -2379,5 +2495,27 @@ mod tests {
             "   Generates Sublime Text 2 project files."
         ));
         assert!(!known_generator("Unknown - Unix Makefiles"));
+    }
+
+    #[test]
+    fn windows_generator_help_registers_makefile_flavors() {
+        let help = windows_generator_documentation(super::GENERATORS);
+        for line in [
+            "* NMake Makefiles              = Generates NMake makefiles.",
+            "  NMake Makefiles JOM          = Generates JOM makefiles.",
+            "  MSYS Makefiles               = Generates MSYS makefiles.",
+            "  MinGW Makefiles              = Generates a make file for use with",
+            "  Borland Makefiles            = Generates Borland makefiles.",
+            "  CodeBlocks - NMake Makefiles JOM",
+            "  CodeLite - MinGW Makefiles   = Generates CodeLite project files",
+            "  Eclipse CDT4 - NMake Makefiles",
+            "  Kate - MinGW Makefiles       = Generates Kate project files (deprecated).",
+            "  Sublime Text 2 - NMake Makefiles",
+        ] {
+            assert!(help.contains(line), "missing {line}");
+        }
+        assert!(
+            help.contains("  Unix Makefiles               = Generates standard UNIX makefiles.")
+        );
     }
 }

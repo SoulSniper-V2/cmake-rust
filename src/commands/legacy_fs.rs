@@ -1,9 +1,7 @@
 //! Filename components and the legacy filesystem commands.
 
-use std::ffi::{CStr, CString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 
 use crate::cache::CacheType;
@@ -45,14 +43,24 @@ pub(super) fn can_write(interp: &Interp, path: &str) -> bool {
     }
     let source = &interp.home_source;
     let binary = &interp.home_binary;
-    let file_id = |path: &str| {
-        let path = path.split_once('\0').map_or(path, |(prefix, _)| prefix);
-        fs::metadata(crate::bytes::path(path))
-            .ok()
-            .map(|stat| (stat.dev(), stat.ino(), stat.size()))
+    let c_str = |path: &str| {
+        path.split_once('\0')
+            .map_or(path, |(prefix, _)| prefix)
+            .to_owned()
     };
-    let binary_id = file_id(binary);
-    let same_as_binary = |path| binary_id.is_some() && file_id(path) == binary_id;
+    #[cfg(unix)]
+    let same_as_binary = {
+        use std::os::unix::fs::MetadataExt;
+        let file_id = |path: &str| {
+            fs::metadata(crate::bytes::path(&c_str(path)))
+                .ok()
+                .map(|stat| (stat.dev(), stat.ino(), stat.size()))
+        };
+        let binary_id = file_id(binary);
+        move |path: &str| binary_id.is_some() && file_id(path) == binary_id
+    };
+    #[cfg(windows)]
+    let same_as_binary = |path: &str| crate::platform::same_file(&c_str(path), &c_str(binary));
     if same_as_binary(source) {
         return !interp.is_on("CMAKE_DISABLE_IN_SOURCE_BUILD");
     }
@@ -60,14 +68,7 @@ pub(super) fn can_write(interp: &Interp, path: &str) -> bool {
 }
 
 pub(super) fn system_error(error: &io::Error) -> String {
-    let text = error.to_string();
-    match error.raw_os_error() {
-        Some(code) => text
-            .strip_suffix(&format!(" (os error {code})"))
-            .unwrap_or(&text)
-            .to_owned(),
-        None => text,
-    }
+    crate::platform::errno_text(error)
 }
 
 pub(super) fn mode(permission: &str) -> Option<u32> {
@@ -92,9 +93,15 @@ pub(super) fn mkdir(path: &str) -> io::Result<()> {
         return Ok(());
     }
     if fs::metadata(path).is_ok_and(|m| !m.is_dir()) {
-        return Err(io::Error::from_raw_os_error(libc::EEXIST));
+        return Err(crate::platform::errno_error(libc::EEXIST));
     }
     fs::create_dir_all(path)
+}
+
+/// Bytes as written through a C/C++ text stream. Windows text mode expands
+/// every LF byte to CRLF; POSIX writes the bytes unchanged.
+pub(super) fn text_stream_bytes(data: &[u8]) -> Vec<u8> {
+    crate::platform::text_stream_bytes(data)
 }
 
 pub(super) fn write(
@@ -103,9 +110,9 @@ pub(super) fn write(
     append: bool,
 ) -> Result<(), (&'static str, io::Error)> {
     let _ = mkdir(&filename_directory(path));
-    let mode = fs::metadata(path).ok().map(|m| m.permissions().mode());
+    let mode = crate::platform::get_permissions(path).ok();
     if let Some(mode) = mode.filter(|mode| mode & 0o200 == 0) {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode | 0o220));
+        let _ = crate::platform::set_permissions(path, mode | 0o220);
     }
     let result = OpenOptions::new()
         .write(true)
@@ -114,9 +121,12 @@ pub(super) fn write(
         .truncate(!append)
         .open(path)
         .map_err(|e| ("open", e))
-        .and_then(|mut out| out.write_all(data).map_err(|e| ("write", e)));
+        .and_then(|mut out| {
+            out.write_all(&text_stream_bytes(data))
+                .map_err(|e| ("write", e))
+        });
     if let Some(mode) = mode.filter(|mode| mode & 0o200 == 0) {
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+        let _ = crate::platform::set_permissions(path, mode);
     }
     result
 }
@@ -156,28 +166,7 @@ pub(super) fn unix_slashes(path: &str) -> String {
 }
 
 fn home_directory(user: &str) -> Option<String> {
-    let user = CString::new(user).ok()?;
-    let mut record = std::mem::MaybeUninit::<libc::passwd>::uninit();
-    let mut buffer = vec![0; 16 * 1024];
-    let mut result = std::ptr::null_mut();
-    // All pointers live through the call. The returned strings borrow buffer.
-    let status = unsafe {
-        libc::getpwnam_r(
-            user.as_ptr(),
-            record.as_mut_ptr(),
-            buffer.as_mut_ptr(),
-            buffer.len(),
-            &mut result,
-        )
-    };
-    if status != 0 || result.is_null() {
-        return None;
-    }
-    Some(
-        unsafe { CStr::from_ptr((*result).pw_dir) }
-            .to_string_lossy()
-            .into_owned(),
-    )
+    crate::platform::home_of_user(user)
 }
 
 fn filename_directory(path: &str) -> String {
@@ -271,7 +260,10 @@ pub(super) fn split_search_path(path: &str) -> Vec<&str> {
     }
     let mut values = Vec::new();
     let mut start = 0;
-    let mut separators = path.match_indices(':').map(|(i, _)| i);
+    // cmSystemTools::SplitString(path, pathSep) / kwsys GetPath: ';' on
+    // Windows, ':' elsewhere.
+    let separator = if cfg!(windows) { ';' } else { ':' };
+    let mut separators = path.match_indices(separator).map(|(i, _)| i);
     if let Some(index) = separators.next() {
         values.push(&path[..index]);
         start = index + 1;
@@ -292,10 +284,17 @@ pub fn collapse_from_cwd(path: &str) -> String {
 }
 
 pub(super) fn real_path(path: &str) -> String {
-    fs::canonicalize(path).map_or_else(
-        |_| path.to_owned(),
-        |path| path.to_string_lossy().into_owned(),
-    )
+    #[cfg(windows)]
+    {
+        crate::platform::get_real_path(path, unix_slashes)
+    }
+    #[cfg(unix)]
+    {
+        fs::canonicalize(path).map_or_else(
+            |_| path.to_owned(),
+            |path| path.to_string_lossy().into_owned(),
+        )
+    }
 }
 
 fn make_directory(interp: &mut Interp, args: &[String]) -> CmdResult {
@@ -406,13 +405,7 @@ fn aux_source_directory(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn executable(path: &str) -> bool {
-    if Path::new(path).is_dir() {
-        return false;
-    }
-    CString::new(path).is_ok_and(|path| {
-        // access checks the invoking user's actual access to this path.
-        unsafe { libc::access(path.as_ptr(), libc::X_OK) == 0 }
-    })
+    crate::platform::file_is_executable(path)
 }
 
 fn find_program(name: &str) -> Option<String> {
@@ -468,14 +461,10 @@ fn get_filename_component(interp: &mut Interp, args: &[String]) -> CmdResult {
     {
         return Ok(());
     }
-    let mut path = args[1].clone();
-    while let Some(start) = path.find("[HKEY") {
-        let Some(end) = path[start..].find(']') else {
-            break;
-        };
-        path.replace_range(start..=start + end, "/registry");
-    }
-    let name = path.rsplit('/').next().unwrap_or_default();
+    let path =
+        crate::platform::expand_registry_values(&args[1], crate::platform::KeyWow64::Default);
+    let name = crate::util::filename_name(&path);
+    let name = name.as_str();
     let action = args[2].as_str();
     let mut store_args = "";
     let mut program_args = "";

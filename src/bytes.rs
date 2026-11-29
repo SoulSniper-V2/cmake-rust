@@ -106,6 +106,72 @@ pub fn path(value: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(encode_os(value))
 }
 
+/// Decode an OS string on Windows. CMake's narrow string encoding is UTF-8
+/// there (`KWSYS_ENCODING_DEFAULT_CODEPAGE=CP_UTF8`); Windows paths and
+/// process arguments are UTF-16 at the system boundary. As with
+/// `WideCharToMultiByte(CP_UTF8)`, unpaired surrogates are replaced.
+#[cfg(windows)]
+pub fn decode_os(value: &std::ffi::OsStr) -> String {
+    use std::os::windows::ffi::OsStrExt;
+
+    fn push_char(utf8: &mut Vec<u8>, ch: char) {
+        let mut encoded = [0; 4];
+        utf8.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
+    }
+
+    let units: Vec<u16> = value.encode_wide().collect();
+    let mut utf8 = Vec::new();
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        if (0xd800..0xdc00).contains(&unit) {
+            if let Some(low) = units.get(index + 1).copied()
+                && (0xdc00..0xe000).contains(&low)
+            {
+                let scalar =
+                    0x10000 + (((u32::from(unit) - 0xd800) << 10) | (u32::from(low) - 0xdc00));
+                push_char(
+                    &mut utf8,
+                    char::from_u32(scalar).unwrap_or(char::REPLACEMENT_CHARACTER),
+                );
+                index += 2;
+            } else {
+                push_char(&mut utf8, char::REPLACEMENT_CHARACTER);
+                index += 1;
+            }
+        } else if (0xdc00..0xe000).contains(&unit) {
+            push_char(&mut utf8, char::REPLACEMENT_CHARACTER);
+            index += 1;
+        } else {
+            push_char(
+                &mut utf8,
+                char::from_u32(u32::from(unit)).unwrap_or(char::REPLACEMENT_CHARACTER),
+            );
+            index += 1;
+        }
+    }
+    decode(&utf8)
+}
+
+/// Encode an internal value as an OS string on Windows. The internal value's
+/// external representation is UTF-8, matching upstream kwsys. Invalid UTF-8
+/// is replaced in the same spirit as `MultiByteToWideChar(CP_UTF8)`.
+#[cfg(windows)]
+pub fn encode_os(value: &str) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+
+    let bytes = encode(value).into_owned();
+    let text = String::from_utf8_lossy(&bytes);
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    std::ffi::OsString::from_wide(&wide)
+}
+
+/// Encode an internal path value for a filesystem or process API on Windows.
+#[cfg(windows)]
+pub fn path(value: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(encode_os(value))
+}
+
 /// Write text to stdout at an output boundary.
 pub fn write_stdout(text: &str) {
     use std::io::Write;

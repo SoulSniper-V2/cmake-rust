@@ -2,7 +2,6 @@
 
 use std::collections::HashSet;
 use std::env;
-use std::ffi::CString;
 use std::fs;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -400,15 +399,12 @@ pub(super) fn registry_view(value: Option<&String>) -> Result<String, CmdErr> {
     }
 }
 
-pub(super) fn access(path: &str, mode: libc::c_int) -> bool {
-    CString::new(path).is_ok_and(|path| {
-        // The CString remains alive for the duration of the access check.
-        unsafe { libc::access(path.as_ptr(), mode) == 0 }
-    })
+pub(super) fn access(path: &str, mode: i32) -> bool {
+    crate::platform::access(path, mode)
 }
 
 pub(super) fn readable_file(path: &str) -> bool {
-    access(path, libc::R_OK) && !Path::new(path).is_dir()
+    access(path, crate::platform::ACCESS_READ) && !Path::new(path).is_dir()
 }
 
 pub(super) fn lib_path_variants(interp: &Interp) -> impl Iterator<Item = &'static str> + use<> {

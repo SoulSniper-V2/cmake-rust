@@ -135,10 +135,11 @@ pub fn find_cmake_root() -> Option<String> {
     if let Ok(root) = std::env::var("CMAKE_RUST_DATA_ROOT")
         && std::path::Path::new(&root).join("Modules").is_dir()
     {
-        return Some(root);
+        return Some(crate::cache::convert_to_unix_slashes(&root));
     }
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    let bin = exe.parent()?;
+    let exe = crate::platform::executable_path_string(&exe);
+    let bin = std::path::Path::new(&exe).parent()?;
     let prefix = bin.parent()?;
     let candidate = prefix.join(format!(
         "share/cmake-{}.{}",
@@ -146,17 +147,24 @@ pub fn find_cmake_root() -> Option<String> {
         crate::interp::VERSION.1
     ));
     if candidate.join("Modules").is_dir() {
-        return Some(candidate.to_string_lossy().into_owned());
+        return Some(crate::cache::convert_to_unix_slashes(
+            &candidate.to_string_lossy(),
+        ));
     }
     None
 }
 
 /// `cmake::AddCMakePaths` plus the default definitions every cmMakefile
 /// starts with.
+pub fn host_executable_suffix() -> &'static str {
+    if cfg!(windows) { ".exe" } else { "" }
+}
+
 pub fn add_cmake_paths(interp: &mut Interp) {
     let command = interp.cmake_command.clone();
     let directory = util::filename_path(&command);
     let root = interp.cmake_root.clone();
+    let exe_suffix = host_executable_suffix();
     let entries = [
         (
             "CMAKE_COMMAND",
@@ -165,12 +173,12 @@ pub fn add_cmake_paths(interp: &mut Interp) {
         ),
         (
             "CMAKE_CPACK_COMMAND",
-            format!("{directory}/cpack"),
+            format!("{directory}/cpack{exe_suffix}"),
             "Path to cpack program executable.",
         ),
         (
             "CMAKE_CTEST_COMMAND",
-            format!("{directory}/ctest"),
+            format!("{directory}/ctest{exe_suffix}"),
             "Path to ctest program executable.",
         ),
         ("CMAKE_ROOT", root, "Path to CMake installation."),
@@ -179,6 +187,15 @@ pub fn add_cmake_paths(interp: &mut Interp) {
         interp
             .cache
             .add(name, Some(&value), Some(help), CacheType::Internal);
+    }
+    let cmake_gui = format!("{directory}/cmake-gui{exe_suffix}");
+    if crate::platform::file_exists(&cmake_gui) {
+        interp.cache.add(
+            "CMAKE_EDIT_COMMAND",
+            Some(&cmake_gui),
+            Some("Path to cache edit program executable."),
+            CacheType::Internal,
+        );
     }
 }
 
@@ -190,24 +207,24 @@ pub fn add_default_definitions(interp: &mut Interp) {
     interp.set_def("CMAKE_TWEAK_VERSION", "0");
     interp.set_def("CMAKE_VERSION", crate::interp::VERSION_STRING);
     interp.set_def("CMAKE_FILES_DIRECTORY", "/CMakeFiles");
-    interp.set_def("CMAKE_HOST_EXECUTABLE_SUFFIX", "");
+    let host_system_name = crate::platform::system_name();
+    interp.set_def("CMAKE_HOST_SYSTEM_NAME", host_system_name);
+    if host_system_name == "Windows" {
+        interp.set_def("WIN32", "1");
+        interp.set_def("CMAKE_HOST_WIN32", "1");
+        interp.set_def("CMAKE_HOST_EXECUTABLE_SUFFIX", ".exe");
+    } else {
+        interp.set_def("UNIX", "1");
+        interp.set_def("CMAKE_HOST_UNIX", "1");
+        interp.set_def("CMAKE_HOST_EXECUTABLE_SUFFIX", "");
+    }
     if cfg!(target_os = "macos") {
         interp.set_def("CMAKE_HOST_APPLE", "1");
         interp.set_def("APPLE", "1");
-    } else {
+    } else if cfg!(unix) {
         interp.set_def("CMAKE_HOST_LINUX", "1");
         interp.set_def("LINUX", "1");
     }
-    interp.set_def("CMAKE_HOST_UNIX", "1");
-    interp.set_def("UNIX", "1");
-    interp.set_def(
-        "CMAKE_HOST_SYSTEM_NAME",
-        if cfg!(target_os = "macos") {
-            "Darwin"
-        } else {
-            "Linux"
-        },
-    );
 }
 
 /// `cmake::ProcessCacheArg`.
@@ -951,10 +968,25 @@ fn actual_configure(
         .as_deref()
         .and_then(crate::generator::extra::split_generator_name)
         .map_or_else(
-            || (resolved.clone().unwrap_or_else(|| "Ninja".to_owned()), None),
+            || {
+                // On Windows, Visual Studio generators are not ported yet;
+                // cmake.cxx falls back to NMake when no VS installation is
+                // detected.  Ninja remains the Linux default in cmake-rust.
+                let default = if cfg!(windows) {
+                    "NMake Makefiles"
+                } else {
+                    "Ninja"
+                };
+                (resolved.clone().unwrap_or_else(|| default.to_owned()), None)
+            },
             |(extra, global)| (global, Some(extra)),
         );
-    if generator != "Ninja" && generator != "Ninja Multi-Config" && generator != "Unix Makefiles" {
+    let makefile_supported = if cfg!(windows) {
+        crate::generator::make_flavor::is_makefile_generator(&generator)
+    } else {
+        generator == "Unix Makefiles"
+    };
+    if generator != "Ninja" && generator != "Ninja Multi-Config" && !makefile_supported {
         let name = resolved.as_deref().unwrap_or(&generator);
         let mut message = format!("Could not create named generator {name}");
         if crate::cli::known_generator(name) {
@@ -1416,7 +1448,7 @@ pub fn try_compile_project(
     let mut output = format!("Change Dir: '{bindir}'\n");
     let make = inner.get_safe("CMAKE_MAKE_PROGRAM");
     let generator = inner.get_safe("CMAKE_GENERATOR");
-    let command = if generator == "Unix Makefiles" {
+    let command = if let Some(flavor) = crate::generator::make_flavor::flavor(&generator) {
         let mut command = vec![
             inner.cmake_command.clone(),
             "-E".to_owned(),
@@ -1426,12 +1458,19 @@ pub fn try_compile_project(
             "-f".to_owned(),
             "Makefile".to_owned(),
         ];
+        if flavor.nmake && !flavor.make_silent_flag.is_empty() {
+            command.push(flavor.make_silent_flag.to_owned());
+        }
         if !target_name.is_empty() {
-            if fast {
-                command.push(format!("{target_name}/fast"));
+            let mut target = if fast {
+                format!("{target_name}/fast")
             } else {
-                command.push(target_name.to_owned());
+                target_name.to_owned()
+            };
+            if cfg!(windows) && !flavor.force_unix_paths {
+                target = target.replace('/', "\\");
             }
+            command.push(target);
         }
         command
     } else {
@@ -1483,20 +1522,9 @@ pub fn try_compile_project(
 /// Runs a command with stdout and stderr merged in order
 /// (`cmSystemTools::RunSingleCommand` with both outputs to one buffer).
 pub fn run_merged(command: &[String], cwd: &str) -> std::io::Result<(i32, String)> {
-    use std::os::unix::io::FromRawFd;
     let (reader, writer) = os_pipe()?;
-    // SAFETY: duplicating a valid fd.
-    let writer_dup = unsafe { libc::dup(writer) };
-    if writer_dup < 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    // SAFETY: fds come from pipe()/dup() above and are owned here.
-    let (stdout, stderr) = unsafe {
-        (
-            std::process::Stdio::from_raw_fd(writer),
-            std::process::Stdio::from_raw_fd(writer_dup),
-        )
-    };
+    let writer_dup = writer.try_clone()?;
+    let (stdout, stderr) = (writer, writer_dup);
     let mut child = std::process::Command::new(crate::bytes::encode_os(&command[0]))
         .args(command[1..].iter().map(|arg| crate::bytes::encode_os(arg)))
         .current_dir(crate::bytes::path(cwd))
@@ -1504,8 +1532,7 @@ pub fn run_merged(command: &[String], cwd: &str) -> std::io::Result<(i32, String
         .stdout(stdout)
         .stderr(stderr)
         .spawn()?;
-    // SAFETY: reader fd from pipe().
-    let mut file = unsafe { std::fs::File::from_raw_fd(reader) };
+    let mut file = reader;
     let mut buffer = Vec::new();
     use std::io::Read;
     file.read_to_end(&mut buffer)?;
@@ -1514,13 +1541,8 @@ pub fn run_merged(command: &[String], cwd: &str) -> std::io::Result<(i32, String
     Ok((code, crate::bytes::decode(&buffer)))
 }
 
-fn os_pipe() -> std::io::Result<(i32, i32)> {
-    let mut fds = [0i32; 2];
-    // SAFETY: valid out-pointer for two fds.
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    Ok((fds[0], fds[1]))
+fn os_pipe() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
+    std::io::pipe()
 }
 
 /// `cmGlobalGenerator::ReserveGlobalTargetCodegen`: CMP0171 as set at the

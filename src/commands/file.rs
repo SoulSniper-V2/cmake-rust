@@ -14,10 +14,8 @@ mod strings;
 pub use glob::{GlobDependency, save_verification_script};
 pub use lock::LockPool;
 
-use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::Path;
 
 use crate::interp::{CmdErr, CmdResult, Interp, err};
@@ -30,7 +28,7 @@ use super::legacy_fs::{
     can_write, collapse, fatal, mkdir, mode, raw_error, real_path, source_path, split_search_path,
     system_error, unix_slashes, write,
 };
-use super::path::{append, generic, missing_values};
+use super::path::{cmake_absolute, cmake_append, generic, missing_values};
 
 pub fn register(interp: &mut Interp) {
     interp.register("file", command);
@@ -261,14 +259,7 @@ fn touch(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn utime_now(path: &str) -> io::Result<()> {
-    let path = CString::new(path)?;
-    // A null times argument asks the kernel to set both timestamps to now.
-    let status = unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), std::ptr::null(), 0) };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    crate::platform::touch_now(path)
 }
 
 fn make_directory(interp: &mut Interp, args: &[String]) -> CmdResult {
@@ -384,10 +375,7 @@ fn operation_options<'a>(
 }
 
 fn same_file(a: &str, b: &str) -> bool {
-    fs::metadata(a)
-        .ok()
-        .zip(fs::metadata(b).ok())
-        .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+    crate::platform::same_file(a, b)
 }
 
 fn files_differ(a: &str, b: &str) -> bool {
@@ -469,22 +457,15 @@ fn rename_or_copy(interp: &mut Interp, args: &[String]) -> CmdResult {
     let result = options.result;
     let error = if renaming {
         let no_replace = options.flags.contains(&"NO_REPLACE");
-        let operation = if no_replace {
-            fs::hard_link(&source, &dest)
-        } else {
-            fs::rename(&source, &dest)
-        };
-        operation.err().map(|error| {
-            if no_replace && error.kind() == io::ErrorKind::AlreadyExists {
-                if result.is_empty() {
-                    "path not replaced".into()
-                } else {
-                    "NO_REPLACE".into()
-                }
+        match crate::platform::rename_file(&source, &dest, !no_replace) {
+            Ok(()) => None,
+            Err(crate::platform::RenameFailure::NoReplace) => Some(if result.is_empty() {
+                "path not replaced".into()
             } else {
-                system_error(&error)
-            }
-        })
+                "NO_REPLACE".into()
+            }),
+            Err(crate::platform::RenameFailure::Failure(text)) => Some(text),
+        }
     } else {
         for (path, message) in [
             (&source, "cannot copy a directory"),
@@ -571,7 +552,7 @@ fn create_link(interp: &mut Interp, args: &[String]) -> CmdResult {
             })?;
         }
         let created = if symbolic {
-            symlink(from, to)
+            crate::platform::create_symlink(from, to)
         } else {
             fs::hard_link(from, to)
         };
@@ -658,7 +639,7 @@ fn chmod(interp: &mut Interp, args: &[String]) -> CmdResult {
         };
         let bits = modes[if meta.is_dir() { 2 } else { 1 }].or(modes[0]);
         if let Some(bits) = bits {
-            if fs::set_permissions(&path, fs::Permissions::from_mode(bits)).is_err() {
+            if crate::platform::set_permissions(&path, bits).is_err() {
                 interp.set_fatal();
                 return err(format!("Failed to set permissions for {path}"));
             }
@@ -705,10 +686,10 @@ fn realpath(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     let policy = interp.policy_status("CMP0152");
     let new = || {
-        if input.starts_with('/') {
+        if cmake_absolute(&input) {
             real_path(&input)
         } else {
-            real_path(&generic(&append(base, &input)))
+            real_path(&generic(&cmake_append(base, &input)))
         }
     };
     let path = if policy == PolicyStatus::New {
@@ -736,6 +717,30 @@ fn realpath(interp: &mut Interp, args: &[String]) -> CmdResult {
     Ok(())
 }
 
+/// cmFileCommand ToNativePath: cmSystemTools::ConvertToOutputPath, without
+/// the surrounding quotes kwsys adds to a Windows path containing spaces.
+#[cfg(windows)]
+fn native_path(path: &str) -> String {
+    // kwsys SystemTools::ConvertToWindowsOutputPath.
+    let mut out = path.replace('/', "\\");
+    if out.len() >= 3 {
+        let mut pos = if out.starts_with('"') { 2 } else { 1 };
+        while let Some(found) = out[pos..].find("\\\\") {
+            pos += found;
+            out.remove(pos);
+        }
+        if out.contains(' ') && !out.starts_with('"') {
+            out = format!("\"{out}\"");
+        }
+    }
+    if out.len() > 1 && out.starts_with('"') && out.ends_with('"') {
+        out.remove(0);
+        out.pop();
+    }
+    out
+}
+
+#[cfg(not(windows))]
 fn native_path(path: &str) -> String {
     let mut out = String::new();
     let mut last = '\0';
@@ -818,68 +823,18 @@ fn timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
     let path = source_path(interp, &args[1]);
     let value = fs::metadata(path).map_or_else(
         |_| String::new(),
-        |meta| format_timestamp(meta.mtime(), meta.mtime_nsec() / 1_000, format, utc),
+        |meta| {
+            let (seconds, nanos) = crate::platform::mtime(&meta);
+            format_timestamp(seconds, nanos / 1_000, format, utc)
+        },
     );
     interp.set_def(&args[2], value);
     Ok(())
 }
 
+/// `cmTimestamp::CreateTimestampFromTimeT`, shared with string(TIMESTAMP).
 fn format_timestamp(seconds: i64, micros: i64, format: &str, utc: bool) -> String {
-    let mut time = std::mem::MaybeUninit::<libc::tm>::uninit();
-    let seconds = seconds as libc::time_t;
-    // The reentrant conversion initializes time on success.
-    let ptr = unsafe {
-        if utc {
-            libc::gmtime_r(&seconds, time.as_mut_ptr())
-        } else {
-            libc::localtime_r(&seconds, time.as_mut_ptr())
-        }
-    };
-    if ptr.is_null() {
-        return String::new();
-    }
-    let format = if format.is_empty() {
-        if utc {
-            "%Y-%m-%dT%H:%M:%SZ"
-        } else {
-            "%Y-%m-%dT%H:%M:%S"
-        }
-    } else {
-        format
-    };
-    let mut result = String::new();
-    let mut chars = format.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '%' {
-            result.push(ch);
-            continue;
-        }
-        match chars.next() {
-            Some('s') => result.push_str(&seconds.to_string()),
-            Some('f') => result.push_str(&format!("{micros:06}")),
-            Some(ch) if "aAbBdHIjmMSUVwyY%Zz".contains(ch) => {
-                let specifier = [b'%', ch as u8, 0];
-                let mut buffer = [0; 16];
-                // The format is NUL terminated, the output buffer has 16 bytes,
-                // and ptr points to the initialized tm for this timestamp.
-                let len = unsafe {
-                    libc::strftime(
-                        buffer.as_mut_ptr().cast(),
-                        buffer.len(),
-                        specifier.as_ptr().cast(),
-                        ptr,
-                    )
-                };
-                result.push_str(&crate::bytes::decode(&buffer[..len]));
-            }
-            Some(ch) => {
-                result.push('%');
-                result.push(ch);
-            }
-            None => result.push('%'),
-        }
-    }
-    result
+    super::string::misc::create_timestamp(seconds, micros as u32, format, utc)
 }
 
 fn configure(interp: &mut Interp, args: &[String]) -> CmdResult {
@@ -957,6 +912,8 @@ fn configure(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     interp.ext.configure_outputs.insert(output.clone());
     interp.mf_mut().output_files.push(output.clone());
+    // cmGeneratedFileStream opens in text mode unless NEWLINE_STYLE is given.
+    let text_mode = newline.is_none();
     let data = configure_text(
         interp,
         content.as_bytes(),
@@ -965,7 +922,12 @@ fn configure(interp: &mut Interp, args: &[String]) -> CmdResult {
         at_only,
         escape_quotes,
     );
-    if let Err(error) = crate::fsutil::write_if_different_bytes(Path::new(&output), &data) {
+    let written = if text_mode {
+        crate::fsutil::write_if_different_bytes(Path::new(&output), &data)
+    } else {
+        crate::fsutil::write_if_different_binary(Path::new(&output), &data)
+    };
+    if let Err(error) = written {
         // !fout: Error() and ReportLastSystemError(""), then a failure with
         // no status error ("unknown error.").
         raw_error(
@@ -1014,20 +976,9 @@ fn different(interp: &mut Interp, args: &[String]) -> CmdResult {
     Ok(())
 }
 
+/// `cmFileTimes(source).Store(dest)`.
 fn copy_times(source: &str, dest: &str) -> io::Result<()> {
-    let meta = fs::metadata(source)?;
-    let path = CString::new(dest)?;
-    let time = libc::utimbuf {
-        actime: meta.atime(),
-        modtime: meta.mtime(),
-    };
-    // cmFileTimes stores Unix timestamps with second precision using utime.
-    let status = unsafe { libc::utime(path.as_ptr(), &time) };
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
+    crate::platform::copy_file_times(source, dest)
 }
 
 /// `kwsys::SystemTools::CopyFileAlways`.

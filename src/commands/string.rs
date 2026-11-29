@@ -56,7 +56,8 @@ fn str_to_ulong(text: &str) -> Option<u64> {
         }
         index += 1;
     }
-    if index == start || index != bytes.len() || overflow {
+    // strtoul's ERANGE: beyond ULONG_MAX (32 bits on Windows).
+    if index == start || index != bytes.len() || overflow || crate::util::exceeds_c_ulong(value) {
         return None;
     }
     Some(value)

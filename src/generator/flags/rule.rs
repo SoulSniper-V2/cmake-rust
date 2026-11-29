@@ -1,4 +1,6 @@
-use super::{Flags, append, link::selected_linker, shell, shell_with_make_vars};
+use super::{
+    Flags, append, link::selected_linker, shell, shell_path_with_make_vars, shell_with_make_vars,
+};
 use crate::generator::ctx::GenCtx;
 use crate::state::Target;
 use crate::util::expand_list;
@@ -149,7 +151,7 @@ fn replacement(
     }
 
     match name {
-        "CMAKE_COMMAND" => return shell_with_make_vars(&inputs.ctx.interp.cmake_command),
+        "CMAKE_COMMAND" => return shell_path_with_make_vars(&inputs.ctx.interp.cmake_command),
         "CMAKE_LINKER" if step == RuleStep::Link => {
             // cmGeneratorTarget::GetLinkerTool.
             let linker = if inputs.lang_var("LINK_MODE").as_deref() == Some("LINKER") {
@@ -161,7 +163,7 @@ fn replacement(
             .unwrap_or_default();
             // cmStrCat(Launcher, ' ', result) always inserts the separator.
             let launcher = linker_launcher(inputs);
-            let escaped = shell_with_make_vars(&linker);
+            let escaped = shell_path_with_make_vars(&linker);
             return if launcher.is_empty() {
                 escaped
             } else {
@@ -235,13 +237,15 @@ fn replacement(
             return mapped_variable(inputs, name);
         }
     }
+    if name == "CMAKE_MT" {
+        return shell_path_with_make_vars(&inputs.var(name).unwrap_or_default());
+    }
     if matches!(
         name,
         "CMAKE_AR"
             | "CMAKE_CURRENT_SOURCE_DIR"
             | "CMAKE_CURRENT_BINARY_DIR"
             | "CMAKE_RANLIB"
-            | "CMAKE_MT"
             | "CMAKE_TAPI"
             | "CMAKE_CUDA_HOST_COMPILER"
             | "CMAKE_CUDA_HOST_LINK_LAUNCHER"
@@ -263,15 +267,15 @@ fn mapped_variable(inputs: &Flags<'_, '_>, name: &str) -> String {
         "CMAKE_CURRENT_BINARY_DIR" => dir.binary_dir.clone(),
         _ => String::new(),
     });
-    if name.contains("_FLAG") {
+    if name.contains("_FLAG") || name == "CMAKE_CL_SHOWINCLUDES_PREFIX" {
         value
     } else {
-        shell_with_make_vars(&value)
+        shell_path_with_make_vars(&value)
     }
 }
 
 fn compiler(inputs: &Flags<'_, '_>, step: RuleStep, current_language: bool) -> String {
-    let path = shell_with_make_vars(&inputs.lang_var("COMPILER").unwrap_or_default());
+    let path = shell_path_with_make_vars(&inputs.lang_var("COMPILER").unwrap_or_default());
     // cmStrCat(Launcher, ' ', ret) always inserts the separator.
     let mut command = if step == RuleStep::Link && current_language {
         let launcher = linker_launcher(inputs);

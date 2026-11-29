@@ -36,6 +36,7 @@ pub mod install;
 mod install_name;
 pub(crate) mod ispc;
 pub mod link;
+pub mod make_flavor;
 pub mod makefile;
 mod module_support;
 pub mod ninja;

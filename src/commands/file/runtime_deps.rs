@@ -4,7 +4,6 @@
 //! `cmLDConfigLDConfigTool`.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
-use std::os::unix::fs::MetadataExt;
 use std::process::Command;
 
 use super::archive::{Kind, maybe_report_error, parse};
@@ -17,10 +16,7 @@ use crate::util::{filename_path, join_list};
 
 /// `cmSystemTools::SameFile`.
 fn same_file(a: &str, b: &str) -> bool {
-    std::fs::metadata(a)
-        .ok()
-        .zip(std::fs::metadata(b).ok())
-        .is_some_and(|(a, b)| a.dev() == b.dev() && a.ino() == b.ino())
+    crate::platform::same_file(a, b)
 }
 
 /// `cmSystemTools::PathExists` (kwsys: `access(F_OK)`, so a dangling

@@ -11,10 +11,8 @@ mod fortran;
 mod msvc;
 
 use std::collections::BTreeMap;
-use std::ffi::CString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,21 +42,70 @@ pub(crate) fn error(message: impl std::fmt::Display) {
     }
 }
 
+/// The libuv `uv_strerror` text upstream's process launcher reports.
 pub(crate) fn process_error(err: &io::Error) -> String {
+    #[cfg(windows)]
+    if let Some(code) = err.raw_os_error() {
+        return crate::platform::uv_strerror_win32(code as u32).to_owned();
+    }
+    // Rust reports a program missing from PATH without an OS code; libuv's
+    // search fails with ENOENT.
+    if err.raw_os_error().is_none() && err.kind() == io::ErrorKind::NotFound {
+        return "no such file or directory".to_owned();
+    }
     os_error(err).to_ascii_lowercase()
 }
 
 pub(crate) fn os_error(err: &io::Error) -> String {
-    let text = err.to_string();
-    text.split(" (os error ").next().unwrap_or(&text).to_owned()
+    crate::platform::errno_text(err)
 }
 
 fn usage(program: &str) {
-    eprint!(
-        "CMake Error: cmake version {}\nUsage: {program} -E <command> [arguments...]\n{}",
-        interp::VERSION_STRING,
-        include_str!("cmcmd/e-usage.txt")
+    // HELP_AVAILABLE_COMMANDS, then HELP_AVAILABLE_WINDOWS_COMMANDS on
+    // Windows; cmSystemTools::Error adds the final newline.
+    let commands = include_str!("cmcmd/e-usage.txt");
+    #[cfg(windows)]
+    let commands = format!(
+        "{}{}\n",
+        commands.strip_suffix('\n').unwrap_or(commands),
+        concat!(
+            "Available on Windows only:\n",
+            "  delete_regv key           - delete registry value\n",
+            "  env_vs8_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2005\n",
+            "  env_vs9_wince sdkname     - displays a batch file which sets the environment for the provided Windows CE SDK installed in VS2008\n",
+            "  write_regv key value      - write registry value\n",
+        )
     );
+    eprint!(
+        "CMake Error: cmake version {}\nUsage: {program} -E <command> [arguments...]\n{commands}",
+        interp::VERSION_STRING,
+    );
+}
+
+/// `cmcmd::WindowsCEEnvironment`: the Visual Studio 2005/2008 Windows CE SDK
+/// environment from `cmVisualStudioWCEPlatformParser`.
+#[cfg(windows)]
+fn windows_ce_environment(version: &str, name: &str) -> i32 {
+    use crate::platform::{KeyWow64, read_registry_value};
+    let base = format!("HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\VisualStudio\\{version}");
+    let vc = read_registry_value(&format!("{base}\\Setup\\VC;ProductDir"), KeyWow64::Wow32);
+    let vs = read_registry_value(&format!("{base}\\Setup\\VS;ProductDir"), KeyWow64::Wow32);
+    if let (Some(vc), Some(_)) = (vc, vs) {
+        let config = format!(
+            "{}//vcpackages/WCE.VCPlatform.config",
+            crate::cache::convert_to_unix_slashes(&vc)
+        );
+        if std::fs::File::open(crate::bytes::path(&config)).is_ok() {
+            error(format!(
+                "env_vs{}_wince: reading the Windows CE platform configuration {config} is not \
+                 supported by this implementation",
+                &version[..1]
+            ));
+            return 1;
+        }
+    }
+    eprint!("Could not find {name}");
+    -1
 }
 
 pub(crate) fn dispatch(program: &str, args: &[String]) -> i32 {
@@ -108,18 +155,22 @@ pub(crate) fn dispatch(program: &str, args: &[String]) -> i32 {
         {
             copy(command, args)
         }
-        "rename" if args.len() == 2 => match fs::rename(&args[0], &args[1]) {
-            Ok(()) => 0,
-            Err(e) => {
-                eprintln!(
-                    "Error renaming from \"{}\" to \"{}\": {}",
-                    args[0],
-                    args[1],
-                    os_error(&e)
-                );
-                1
+        "rename" if args.len() == 2 => {
+            match crate::platform::rename_file(&args[0], &args[1], true) {
+                Ok(()) => 0,
+                Err(_) => {
+                    // Upstream reports GetLastSystemError(), not the status.
+                    let error = io::Error::last_os_error();
+                    eprintln!(
+                        "Error renaming from \"{}\" to \"{}\": {}",
+                        args[0],
+                        args[1],
+                        crate::platform::last_system_error(&error)
+                    );
+                    1
+                }
             }
-        },
+        }
         "make_directory" if !args.is_empty() => make_directories(args),
         "remove" if !args.is_empty() => remove(args),
         "remove_directory" if !args.is_empty() => {
@@ -194,6 +245,26 @@ pub(crate) fn dispatch(program: &str, args: &[String]) -> i32 {
         // unknown generator name fails without a message.
         "cmake_depends" if args.len() >= 4 => depends::depends(args),
         "cmake_copy_f90_mod" if args.len() >= 2 => i32::from(!depends_fortran::copy_module(args)),
+        #[cfg(windows)]
+        "write_regv" if args.len() > 1 => i32::from(!crate::platform::write_registry_value(
+            &args[0],
+            &args[1],
+            crate::platform::KeyWow64::Default,
+        )),
+        #[cfg(windows)]
+        "delete_regv" if !args.is_empty() => i32::from(!crate::platform::delete_registry_value(
+            &args[0],
+            crate::platform::KeyWow64::Default,
+        )),
+        #[cfg(windows)]
+        "comspec" if !args.is_empty() => {
+            eprintln!("Win9x helper \"cmake -E comspec\" no longer supported");
+            1
+        }
+        #[cfg(windows)]
+        "env_vs8_wince" if args.len() == 1 => windows_ce_environment("8.0", &args[0]),
+        #[cfg(windows)]
+        "env_vs9_wince" if args.len() == 1 => windows_ce_environment("9.0", &args[0]),
         "cmake_autogen" if args.len() >= 2 => i32::from(!autogen::moc_uic(
             &args[0],
             &args[1],
@@ -685,7 +756,7 @@ fn make_directories(args: &[String]) -> i32 {
 
 fn remove_directory(dir: &str, recursive: bool) -> bool {
     if Path::new(dir).is_symlink() {
-        if fs::remove_file(dir).is_err() {
+        if crate::platform::remove_file(dir).is_err() {
             eprintln!("Error removing directory symlink \"{dir}\".");
             return false;
         }
@@ -753,16 +824,7 @@ fn rm(args: &[String]) -> i32 {
 fn touch(command: &str, args: &[String]) -> i32 {
     for arg in args {
         let result = if Path::new(arg).exists() {
-            let path = CString::new(arg.as_str()).expect("argument cannot contain NUL");
-            // SAFETY: path is a valid C string. A null times array selects
-            // the current time for both timestamps.
-            let status =
-                unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), std::ptr::null(), 0) };
-            if status == 0 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
+            crate::platform::touch_now(arg)
         } else if command == "touch" {
             OpenOptions::new()
                 .append(true)
@@ -878,10 +940,10 @@ fn create_link(hard: bool, source: &str, dest: &str) -> i32 {
         return 1;
     }
     if Path::new(dest).symlink_metadata().is_ok() {
-        if let Err(err) = fs::remove_file(dest) {
+        if let Err(err) = crate::platform::remove_file(dest) {
             eprintln!(
                 "failed to create {kind} '{dest}' because existing path cannot be removed: {}",
-                os_error(&err)
+                crate::platform::last_system_error(&err)
             );
             return 1;
         }
@@ -889,13 +951,14 @@ fn create_link(hard: bool, source: &str, dest: &str) -> i32 {
     let result = if hard {
         fs::hard_link(source, dest)
     } else {
-        symlink(source, dest)
+        crate::platform::create_symlink(source, dest)
     };
     if let Err(err) = result {
+        // cmSystemTools::CreateSymlink/CreateLink: the libuv status text.
         let kind = if hard { "link" } else { kind };
         error(format!(
             "failed to create {kind} '{dest}': {}",
-            os_error(&err)
+            crate::platform::status_text(&err)
         ));
         return 1;
     }
@@ -906,13 +969,32 @@ fn symlink_internal(command: &str, source: &str, dest: &str) -> i32 {
     if source == dest {
         return 0;
     }
-    let _ = fs::remove_file(dest);
-    if let Err(err) = symlink(util::filename_name(source), dest) {
+    let _ = crate::platform::remove_file(dest);
+    if let Err(err) = crate::platform::create_symlink(&util::filename_name(source), dest) {
+        // Windows without SeCreateSymbolicLinkPrivilege (and no developer
+        // mode): copy the file instead (cmcmd::SymlinkInternal).
+        #[cfg(windows)]
+        if err.raw_os_error() == Some(1314) {
+            // ERROR_PRIVILEGE_NOT_HELD
+            return match crate::kwsys_copy::copy_file_always(source, dest) {
+                Ok(()) => 0,
+                Err(err) => {
+                    error(format!(
+                        "{command}: System Error: {}",
+                        crate::platform::status_text(&err)
+                    ));
+                    1
+                }
+            };
+        }
         error(format!(
             "failed to create symbolic link '{dest}': {}",
-            os_error(&err)
+            crate::platform::status_text(&err)
         ));
-        error(format!("{command}: System Error: {}", os_error(&err)));
+        error(format!(
+            "{command}: System Error: {}",
+            crate::platform::status_text(&err)
+        ));
         return 1;
     }
     0
@@ -983,7 +1065,11 @@ fn progress_start(directory: &str, count: &str) -> i32 {
     };
     if count != 0 {
         let _ = std::fs::create_dir_all(&progress);
-        let _ = std::fs::write(format!("{progress}/count.txt"), format!("{count}\n"));
+        // Written with fopen(..., "w") text mode.
+        let _ = std::fs::write(
+            format!("{progress}/count.txt"),
+            crate::platform::text_stream_bytes(format!("{count}\n").as_bytes()),
+        );
     }
     0
 }
@@ -1014,6 +1100,9 @@ fn link_script(args: &[String]) -> i32 {
         if command.trim_matches([' ', '\t']).is_empty() {
             continue;
         }
+        #[cfg(windows)]
+        let argv = crate::util::parse_windows_command_line(command);
+        #[cfg(not(windows))]
         let argv = crate::util::parse_unix_command_line(command);
         if verbose {
             echo.write(&format!("{command}\n"));
@@ -1054,7 +1143,9 @@ struct Stdout(*mut libc::FILE);
 impl Stdout {
     fn open() -> Self {
         // SAFETY: fdopen on the always-open descriptor 1 with a valid mode.
-        Self(unsafe { libc::fdopen(1, c"w".as_ptr()) })
+        // Binary like upstream's std::cout (cm::StdIo sets _O_BINARY).
+        let mode = if cfg!(windows) { c"wb" } else { c"w" };
+        Self(unsafe { libc::fdopen(1, mode.as_ptr()) })
     }
 
     fn write(&self, text: &str) {

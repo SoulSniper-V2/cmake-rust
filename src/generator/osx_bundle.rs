@@ -5,7 +5,6 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use crate::state::Target;
@@ -565,10 +564,8 @@ fn configure_file(
         return;
     }
     // ConfigureFile copies the source file's permissions.
-    let mode = std::fs::metadata(infile)
-        .map(|meta| meta.permissions().mode())
-        .unwrap_or(0o644);
-    let _ = std::fs::set_permissions(outfile, std::fs::Permissions::from_mode(mode));
+    let mode = crate::platform::get_permissions(infile).unwrap_or(0o644);
+    let _ = crate::platform::set_permissions(outfile, mode);
 }
 
 /// `cmLocalGenerator::GenerateAppleInfoPList`.

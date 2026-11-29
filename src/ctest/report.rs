@@ -17,22 +17,10 @@ const SEPARATOR: &str = "-------------------------------------------------------
 
 pub(super) fn clock(format: &str) -> String {
     let format = std::ffi::CString::new(format).unwrap();
-    let mut output = [0; 128];
-    // SAFETY: the C functions receive valid buffers and localtime_r initializes tm on success.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut local = std::mem::MaybeUninit::uninit();
-        if libc::localtime_r(&now, local.as_mut_ptr()).is_null() {
-            return String::new();
-        }
-        let len = libc::strftime(
-            output.as_mut_ptr().cast(),
-            output.len(),
-            format.as_ptr(),
-            local.as_ptr(),
-        );
-        String::from_utf8_lossy(&output[..len]).into_owned()
-    }
+    let Some(local) = crate::timeutil::localtime(crate::timeutil::time()) else {
+        return String::new();
+    };
+    crate::bytes::decode(&crate::timeutil::strftime(&format, &local))
 }
 
 pub(super) fn number_text(value: f64) -> String {
@@ -800,21 +788,10 @@ fn xml_content(text: &str) -> String {
 
 fn clock_at(format: &str, time: libc::time_t) -> String {
     let format = std::ffi::CString::new(format).unwrap();
-    let mut output = [0; 128];
-    // SAFETY: the C functions receive valid buffers and localtime_r initializes tm on success.
-    unsafe {
-        let mut local = std::mem::MaybeUninit::uninit();
-        if libc::localtime_r(&time, local.as_mut_ptr()).is_null() {
-            return String::new();
-        }
-        let len = libc::strftime(
-            output.as_mut_ptr().cast(),
-            output.len(),
-            format.as_ptr(),
-            local.as_ptr(),
-        );
-        String::from_utf8_lossy(&output[..len]).into_owned()
-    }
+    let Some(local) = crate::timeutil::localtime(time) else {
+        return String::new();
+    };
+    crate::bytes::decode(&crate::timeutil::strftime(&format, &local))
 }
 
 fn xml_attribute_number(value: &serde_json::Value) -> String {

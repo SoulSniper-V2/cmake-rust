@@ -172,11 +172,13 @@ fn str_to_ulong(s: &str) -> Option<u64> {
             });
         i += 1;
     }
-    if i == start || i != b.len() || overflow {
+    // strtoul: ERANGE beyond ULONG_MAX (32 bits on Windows); a negated
+    // value wraps modulo ULONG_MAX + 1.
+    if i == start || i != b.len() || overflow || crate::util::exceeds_c_ulong(value) {
         return None;
     }
     Some(if negative {
-        value.wrapping_neg()
+        value.wrapping_neg() & crate::util::C_ULONG_MAX
     } else {
         value
     })

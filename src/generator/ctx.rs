@@ -890,7 +890,9 @@ impl<'a> GenCtx<'a> {
                 self.error(Vec::new(), format!("Unable to write build files: {error}"));
             }
         };
-        if self.interp.get_def("CMAKE_GENERATOR") == Some("Unix Makefiles") {
+        if super::make_flavor::is_makefile_generator(
+            self.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+        ) {
             // cmGlobalGenerator::Generate runs every local generator even
             // after an earlier error (for example from an evaluation file).
             let mut makefile = super::makefile::MakefileGenerator::new(self);

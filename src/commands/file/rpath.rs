@@ -4,7 +4,6 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use crate::cmelf::{Elf, TAG_MIPS_RLD_MAP_REL, TAG_RPATH, TAG_RUNPATH};
@@ -24,23 +23,15 @@ struct FileTimes {
 
 impl FileTimes {
     fn load(path: &str) -> Option<FileTimes> {
-        fs::metadata(path).ok().map(|m| FileTimes {
-            actime: m.atime(),
-            modtime: m.mtime(),
+        fs::metadata(path).ok().map(|m| {
+            let (actime, _) = crate::platform::atime(&m);
+            let (modtime, _) = crate::platform::mtime(&m);
+            FileTimes { actime, modtime }
         })
     }
 
     fn store(&self, path: &str) {
-        let Ok(path) = std::ffi::CString::new(path) else {
-            return;
-        };
-        let time = libc::utimbuf {
-            actime: self.actime,
-            modtime: self.modtime,
-        };
-        unsafe {
-            libc::utime(path.as_ptr(), &time);
-        }
+        let _ = crate::platform::set_file_times(path, self.actime, self.modtime);
     }
 }
 
@@ -57,7 +48,7 @@ impl FileModeGuard {
         match fs::metadata(path) {
             Ok(meta) => FileModeGuard {
                 path: path.to_string(),
-                mode: meta.mode() & 0o7777,
+                mode: crate::platform::metadata_mode(&meta) & 0o7777,
                 failed: false,
             },
             Err(error) => {
@@ -83,17 +74,11 @@ impl FileModeGuard {
                 return false;
             }
         };
-        if meta.mode() & 0o7777 == self.mode {
+        if crate::platform::metadata_mode(&meta) & 0o7777 == self.mode {
             return true;
         }
-        let Ok(path) = std::ffi::CString::new(self.path.clone()) else {
-            return true;
-        };
-        if unsafe { libc::chmod(path.as_ptr(), self.mode) } != 0 {
-            *emsg = format!(
-                "Cannot restore the file mode: {}",
-                strerror(&io::Error::last_os_error())
-            );
+        if crate::platform::set_permissions(&self.path, self.mode).is_err() {
+            *emsg = "Cannot restore the file mode: cannot change file permissions".to_owned();
             return false;
         }
         true

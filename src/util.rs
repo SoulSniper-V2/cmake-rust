@@ -63,6 +63,34 @@ pub fn scan_double(value: &str) -> Option<f64> {
     (count == 1).then_some(out)
 }
 
+#[cfg(windows)]
+unsafe extern "C" {
+    fn _errno() -> *mut libc::c_int;
+}
+
+fn errno_location() -> *mut libc::c_int {
+    #[cfg(unix)]
+    unsafe {
+        libc::__errno_location()
+    }
+    #[cfg(windows)]
+    unsafe {
+        _errno()
+    }
+}
+
+/// `ULONG_MAX`: C `unsigned long` is 32 bits on Windows (LLP64).
+pub const C_ULONG_MAX: u64 = if cfg!(windows) {
+    u32::MAX as u64
+} else {
+    u64::MAX
+};
+
+/// Whether `value` is beyond C `ULONG_MAX` (strtoul's ERANGE).
+pub fn exceeds_c_ulong(value: u64) -> bool {
+    cfg!(windows) && value > u64::from(u32::MAX)
+}
+
 /// C `strtol(value, &end, 10)` semantics: (parsed, fully consumed).
 pub fn strtol(value: &str, base: i32) -> (i64, bool) {
     let Ok(c) = CString::new(value) else {
@@ -71,11 +99,11 @@ pub fn strtol(value: &str, base: i32) -> (i64, bool) {
     let mut end: *mut libc::c_char = std::ptr::null_mut();
     // SAFETY: valid string.
     let parsed = unsafe {
-        *libc::__errno_location() = 0;
+        *errno_location() = 0;
         libc::strtol(c.as_ptr(), &mut end, base)
     };
     // `cmStrToLong` treats ERANGE as failure.
-    let erange = unsafe { *libc::__errno_location() } == libc::ERANGE;
+    let erange = unsafe { *errno_location() } == libc::ERANGE;
     // SAFETY: end points into c.
     let rest = unsafe { *end };
     (
@@ -248,9 +276,15 @@ pub fn filename_path(path: &str) -> String {
     }
 }
 
-/// `cmSystemTools::GetFilenameName`.
+/// `cmSystemTools::GetFilenameName`: kwsys splits on `/`, and also on `\`
+/// on Windows.
 pub fn filename_name(path: &str) -> String {
-    match path.rfind('/') {
+    let found = if cfg!(windows) {
+        path.rfind(['/', '\\'])
+    } else {
+        path.rfind('/')
+    };
+    match found {
         Some(index) => path[index + 1..].to_owned(),
         None => path.to_owned(),
     }
@@ -275,25 +309,22 @@ pub fn current_date_time(format: &str) -> String {
     let Ok(format) = CString::new(format) else {
         return String::new();
     };
-    // SAFETY: time/localtime_r/strftime with valid buffers.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
-        let mut tm: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut tm);
-        let mut buffer = [0u8; 1024];
-        let n = libc::strftime(
-            buffer.as_mut_ptr().cast(),
-            buffer.len(),
-            format.as_ptr(),
-            &tm,
-        );
-        String::from_utf8_lossy(&buffer[..n]).into_owned()
-    }
+    let Some(tm) = crate::timeutil::localtime(crate::timeutil::time()) else {
+        return String::new();
+    };
+    crate::bytes::decode(&crate::timeutil::strftime(&format, &tm))
 }
-
-/// `cmSystemTools::FileIsFullPath` (POSIX).
+/// `cmSystemTools::FileIsFullPath`.
 pub fn is_full_path(path: &str) -> bool {
-    path.starts_with('/') || path.starts_with('~')
+    #[cfg(windows)]
+    {
+        let bytes = path.as_bytes();
+        bytes.len() >= 2 && (bytes[1] == b':' || bytes[0] == b'\\' || bytes[0] == b'/')
+    }
+    #[cfg(unix)]
+    {
+        path.starts_with('/') || path.starts_with('~')
+    }
 }
 
 /// `cmSystemTools::CollapseFullPath(path, base)`: joins relative paths with
@@ -395,6 +426,53 @@ pub fn relative_if_under(top: &str, path: &str) -> String {
 
 /// cmSystemTools::ParseUnixCommandLine (kwsysSystem__ParseUnixCommand).
 /// Bytes are kept as-is, and C-locale `isspace` (including `\v`) separates.
+/// `cmSystemTools::ParseWindowsCommandLine`: the MSVC command-line
+/// parsing rules, where backslashes are literal except before a quote.
+#[allow(dead_code)]
+pub(crate) fn parse_windows_command_line(command: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut arg = Vec::new();
+    let mut in_argument = false;
+    let mut in_quotes = false;
+    let mut backslashes = 0usize;
+    for &c in crate::bytes::encode(command).iter() {
+        if c == b'\\' {
+            backslashes += 1;
+            in_argument = true;
+        } else if c == b'"' {
+            let pairs = backslashes / 2;
+            let escaped = !backslashes.is_multiple_of(2);
+            arg.extend(std::iter::repeat_n(b'\\', pairs));
+            backslashes = 0;
+            if escaped {
+                arg.push(b'"');
+            } else {
+                in_quotes = !in_quotes;
+            }
+            in_argument = true;
+        } else {
+            arg.extend(std::iter::repeat_n(b'\\', backslashes));
+            backslashes = 0;
+            if c.is_ascii_whitespace() {
+                if in_quotes {
+                    arg.push(c);
+                } else if in_argument {
+                    args.push(crate::bytes::decode(&std::mem::take(&mut arg)));
+                    in_argument = false;
+                }
+            } else {
+                in_argument = true;
+                arg.push(c);
+            }
+        }
+    }
+    arg.extend(std::iter::repeat_n(b'\\', backslashes));
+    if in_argument {
+        args.push(crate::bytes::decode(&arg));
+    }
+    args
+}
+
 pub(crate) fn parse_unix_command_line(command: &str) -> Vec<String> {
     let mut args = Vec::new();
     let mut arg = Vec::new();
@@ -442,6 +520,18 @@ pub(crate) fn parse_unix_command_line(command: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_command_lines_preserve_path_backslashes() {
+        assert_eq!(
+            parse_windows_command_line(r"C:\tools\cmake.exe -E echo a\b"),
+            ["C:\\tools\\cmake.exe", "-E", "echo", "a\\b"]
+        );
+        assert_eq!(
+            parse_windows_command_line(r#"\\server\share\tool.exe "quoted value" x"#),
+            ["\\\\server\\share\\tool.exe", "quoted value", "x"]
+        );
+    }
 
     #[test]
     fn lists() {

@@ -612,6 +612,29 @@ impl Find {
         if let Some(library) = library {
             return library.search(interp, self, dir, name);
         }
+        if self.kind == Kind::Program {
+            // cmFindProgramHelper::CheckDirectoryForName: ".com" and ".exe"
+            // first on Windows, then the name itself; an extension the name
+            // already ends with is skipped.
+            let extensions: &[&str] = if cfg!(windows) {
+                &[".com", ".exe", ""]
+            } else {
+                &[""]
+            };
+            for ext in extensions {
+                if !ext.is_empty() && name.ends_with(ext) {
+                    continue;
+                }
+                if let Some(found) = self.file_candidate(interp, dir, &format!("{name}{ext}")) {
+                    return Some(found);
+                }
+            }
+            return None;
+        }
+        self.file_candidate(interp, dir, name)
+    }
+
+    fn file_candidate(&mut self, interp: &mut Interp, dir: &str, name: &str) -> Option<String> {
         let path = if self.kind == Kind::Program {
             // `CollapseFullPath(name, path)`: the compound-name check passes
             // an empty base, which keeps a relative name relative.
@@ -622,7 +645,7 @@ impl Find {
         let exists = if self.kind == Kind::Program {
             executable(interp, &path)
         } else {
-            access(&path, libc::R_OK)
+            access(&path, crate::platform::ACCESS_READ)
         };
         if exists && self.kind == Kind::Program {
             // `ToNormalizedPathOnDisk` before validation.
@@ -673,7 +696,8 @@ impl Find {
                     } else {
                         &path
                     };
-                    if access(&path, libc::R_OK) && self.validate(interp, result) {
+                    if access(&path, crate::platform::ACCESS_READ) && self.validate(interp, result)
+                    {
                         return Some(result.clone());
                     }
                     self.failed(path);
@@ -685,11 +709,13 @@ impl Find {
                 frameworks.into_iter().find_map(|framework| {
                     let headers = format!("{dir}{framework}/Headers/");
                     let path = format!("{headers}{name}");
-                    access(&path, libc::R_OK).then_some(if self.kind == Kind::Path {
-                        headers
-                    } else {
-                        path
-                    })
+                    access(&path, crate::platform::ACCESS_READ).then_some(
+                        if self.kind == Kind::Path {
+                            headers
+                        } else {
+                            path
+                        },
+                    )
                 })
             }
         }
@@ -724,7 +750,7 @@ impl Find {
             .is_some_and(|entry| entry.kind == CacheType::Uninitialized);
         if interp.policy_status("CMP0125") == PolicyStatus::New {
             let absolute = normalized(old);
-            let value = if !old.is_empty() && access(&absolute, libc::R_OK) {
+            let value = if !old.is_empty() && access(&absolute, crate::platform::ACCESS_READ) {
                 absolute.as_str()
             } else {
                 old
@@ -844,7 +870,7 @@ fn find(interp: &mut Interp, args: &[String], kind: Kind) -> CmdResult {
 fn executable(interp: &mut Interp, path: &str) -> bool {
     let policy = interp.policy_status("CMP0109");
     let readable = || readable_file(path);
-    let executable = || access(path, libc::X_OK) && !Path::new(path).is_dir();
+    let executable = || access(path, crate::platform::ACCESS_EXECUTE) && !Path::new(path).is_dir();
     match policy {
         PolicyStatus::Old => readable(),
         PolicyStatus::New => executable(),
@@ -920,7 +946,12 @@ struct LibraryName {
 
 impl LibraryNames {
     fn new(interp: &Interp, names: &[String]) -> Self {
-        let default_suffixes = if cfg!(target_os = "macos") {
+        // cmFindLibraryCommand.cxx get_prefixes/get_suffixes: per-platform
+        // defaults when the platform files have not set the variables.
+        let default_prefixes = if cfg!(windows) { ";lib" } else { "lib" };
+        let default_suffixes = if cfg!(windows) {
+            ".lib;.dll.a;.a"
+        } else if cfg!(target_os = "macos") {
             ".tbd;.dylib;.so;.a"
         } else {
             ".so;.a"
@@ -928,7 +959,7 @@ impl LibraryNames {
         let prefixes = expand_list(
             interp
                 .get_def("CMAKE_FIND_LIBRARY_PREFIXES")
-                .unwrap_or("lib"),
+                .unwrap_or(default_prefixes),
             true,
         );
         let suffixes = expand_list(

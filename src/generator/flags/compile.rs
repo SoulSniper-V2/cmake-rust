@@ -2,8 +2,8 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use super::{
-    Flags, append, append_options, cmake_space, shell, shell_flag, shell_with_make_vars,
-    unix_command_line,
+    Flags, append, append_options, cmake_space, shell, shell_flag, shell_path_with_make_vars,
+    shell_with_make_vars, unix_command_line,
 };
 use crate::cache::convert_to_unix_slashes as unix_slashes;
 use crate::generator::{ctx::GenCtx, target::SourceInfo};
@@ -377,7 +377,9 @@ pub(crate) fn fortran_source_include(ctx: &GenCtx, target: &Target, directory: S
 
 pub(crate) fn fortran_module_dir(ctx: &GenCtx, target: &Target) -> Option<String> {
     let current = &ctx.interp.makefiles[target.makefile].binary_dir;
-    let ninja_generator = ctx.interp.get_def("CMAKE_GENERATOR") != Some("Unix Makefiles");
+    let ninja_generator = !crate::generator::make_flavor::is_makefile_generator(
+        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+    );
     let dir = target.props.get("Fortran_MODULE_DIRECTORY").or_else(|| {
         (ninja_generator && current != &ctx.interp.home_binary).then_some(current.as_str())
     })?;
@@ -970,7 +972,7 @@ fn include_flags(inputs: &Flags<'_, '_>, dirs: &[String], system: &HashSet<Strin
                 } else {
                     flags.push_str(fw_flag);
                 }
-                flags.push_str(&shell_with_make_vars(&fw_dir));
+                flags.push_str(&shell_path_with_make_vars(&fw_dir));
                 flags.push(' ');
             }
             continue;
@@ -984,7 +986,7 @@ fn include_flags(inputs: &Flags<'_, '_>, dirs: &[String], system: &HashSet<Strin
             }
             flag_used = true;
         }
-        let path = shell_with_make_vars(dir);
+        let path = shell_path_with_make_vars(dir);
         if quote_paths && !path.starts_with('"') {
             flags.push('"');
             flags.push_str(&path);

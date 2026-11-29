@@ -22,6 +22,8 @@ pub struct LangState {
     pub linker_preference: BTreeMap<String, i32>,
     /// `ninja --version`.
     pub ninja_version: Option<String>,
+    /// `cmGlobalNMakeMakefileGenerator::NMakeVersion`.
+    pub nmake_version: Option<String>,
     /// Configured-files path when in a try_compile (outer CMakeFiles/<ver>).
     pub configured_files_path: Option<String>,
 }
@@ -114,24 +116,18 @@ fn set_language_enabled_maps(interp: &mut Interp, lang: &str) {
 /// `cmGlobalNinjaGenerator::FindMakeProgram`.
 fn find_make_program(interp: &mut Interp) -> bool {
     let current = interp.get_def("CMAKE_MAKE_PROGRAM").map(str::to_owned);
-    let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja");
+    let flavor =
+        crate::generator::make_flavor::flavor(interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja"));
     if current.as_deref().is_none_or(util::is_off) {
-        let module = if generator == "Unix Makefiles" {
-            "CMakeUnixFindMake.cmake"
-        } else {
-            "CMakeNinjaFindMake.cmake"
-        };
+        // The generator's FindMakeProgramFile.
+        let module = flavor.map_or("CMakeNinjaFindMake.cmake", |f| f.find_make_program_file);
         if let Some(path) = modules_file(interp, module) {
             read(interp, &path);
         }
     }
     let program = interp.get_def("CMAKE_MAKE_PROGRAM").map(str::to_owned);
     if program.as_deref().is_none_or(util::is_off) {
-        let generator = if interp.get_def("CMAKE_GENERATOR") == Some("Unix Makefiles") {
-            "Unix Makefiles"
-        } else {
-            "Ninja"
-        };
+        let generator = flavor.map_or("Ninja", |f| f.name);
         crate::configure::system_error(
             Some(interp),
             &format!(
@@ -142,9 +138,36 @@ fn find_make_program(interp: &mut Interp) -> bool {
         return false;
     }
     let program = program.unwrap_or_default();
-    if interp.get_def("CMAKE_GENERATOR") != Some("Unix Makefiles")
-        && interp.langs.ninja_version.is_none()
-    {
+    // cmGlobalNMakeMakefileGenerator::FindMakeProgram: `nmake -?` must run;
+    // its banner gives the version (NMake 9+ reads UTF-8 makefiles).
+    if flavor.is_some_and(|f| f.name == "NMake Makefiles") {
+        let output = std::process::Command::new(&program).arg("-?").output();
+        match output {
+            Ok(output) => {
+                let err = String::from_utf8_lossy(&output.stderr).into_owned();
+                let pattern =
+                    regex::Regex::new("Program Maintenance Utility Version ([1-9][0-9.]+)")
+                        .expect("valid regex");
+                if let Some(captures) = pattern.captures(&err) {
+                    interp.langs.nmake_version = Some(captures[1].to_owned());
+                }
+            }
+            Err(error) => {
+                let text = format!(
+                    "Running\n '{program}' '-?'\nfailed with:\n {}",
+                    crate::cmcmd::process_error(&error)
+                );
+                interp.issue(MessageType::FatalError, &text);
+                interp.set_fatal();
+                return false;
+            }
+        }
+        return true;
+    }
+    if flavor.is_some() {
+        return true;
+    }
+    if interp.langs.ninja_version.is_none() {
         match std::process::Command::new(&program)
             .arg("--version")
             .output()
@@ -181,6 +204,32 @@ pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool
 
 /// `cmGlobalGenerator::EnableLanguage`.
 fn enable_language_common(interp: &mut Interp, languages: &[String], optional: bool) {
+    // Makefile-generator subclasses seed their compiler defaults before the
+    // platform compiler-determination modules run.
+    if let Some(flavor) =
+        crate::generator::make_flavor::flavor(interp.get_def("CMAKE_GENERATOR").unwrap_or(""))
+    {
+        if flavor.nmake {
+            interp.set_def("CMAKE_GENERATOR_CC", "cl");
+            interp.set_def("CMAKE_GENERATOR_CXX", "cl");
+        }
+        if flavor.msys_shell {
+            interp.set_def("MSYS", "1");
+        }
+        if flavor.borland_make {
+            interp.set_def("BORLAND", "1");
+            interp.set_def("CMAKE_GENERATOR_CC", "bcc32");
+            interp.set_def("CMAKE_GENERATOR_CXX", "bcc32");
+        }
+        if flavor.watcom_wmake {
+            interp.set_def("WATCOM", "1");
+            interp.set_def("CMAKE_QUOTE_INCLUDE_PATHS", "1");
+            interp.set_def("CMAKE_MANGLE_OBJECT_FILE_NAMES", "1");
+            interp.set_def("CMAKE_MAKE_SYMBOLIC_RULE", ".SYMBOLIC");
+            interp.set_def("CMAKE_GENERATOR_CC", "wcl386");
+            interp.set_def("CMAKE_GENERATOR_CXX", "wcl386");
+        }
+    }
     // cmMakefile::EnableLanguage: cmGlobalGenerator::GetCMakeCFGIntDir is "."
     // for single-configuration generators and "${CONFIGURATION}" for
     // multi-configuration generators.
@@ -278,6 +327,11 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
         }
     }
     if interp.get_def("CMAKE_SYSTEM").is_none() {
+        #[cfg(windows)]
+        interp.set_def(
+            "CMAKE_HOST_SYSTEM_VERSION",
+            crate::platform::windows_version_string(),
+        );
         if let Some(path) = modules_file(interp, "CMakeDetermineSystem.cmake") {
             read(interp, &path);
         }

@@ -3177,26 +3177,13 @@ fn run_single_command(
     let capture_out = stdout.is_some() || merged;
     let capture_err = stderr.is_some() && !merged;
     if merged {
-        use std::os::unix::io::FromRawFd;
-        let mut fds = [0i32; 2];
-        // SAFETY: valid out-pointer for two fds.
-        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
-            return Err(());
-        }
-        // SAFETY: fds from pipe() above are owned here.
-        let (writer, writer2) = unsafe {
-            let dup = libc::dup(fds[1]);
-            (
-                std::process::Stdio::from_raw_fd(fds[1]),
-                std::process::Stdio::from_raw_fd(dup),
-            )
-        };
+        let (mut reader, writer) = std::io::pipe().map_err(|_| ())?;
+        let writer2 = writer.try_clone().map_err(|_| ())?;
         cmd.stdout(writer).stderr(writer2);
         let mut child = cmd.spawn().map_err(|_| ())?;
-        // Close the parent's copies of the write ends so the read sees EOF.
+        // The parent's copies of the write ends are dropped with `cmd` so the
+        // read sees EOF.
         drop(cmd);
-        // SAFETY: reader fd from pipe().
-        let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
         let mut data = Vec::new();
         let _ = reader.read_to_end(&mut data);
         let status = child.wait().map_err(|_| ())?;
@@ -3245,10 +3232,19 @@ fn run_single_command(
 
 /// `cmUVProcessChain` status: exit code, or `-signal` like libuv.
 fn exit_status_code(status: &std::process::ExitStatus) -> i32 {
-    use std::os::unix::process::ExitStatusExt;
     match status.code() {
         Some(code) => code,
-        None => status.signal().map_or(-1, |signal| -signal),
+        None => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::process::ExitStatusExt;
+                status.signal().map_or(-1, |signal| -signal)
+            }
+            #[cfg(windows)]
+            {
+                -1
+            }
+        }
     }
 }
 

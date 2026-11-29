@@ -22,6 +22,123 @@ use crate::state::CustomCommandKind;
 use crate::state::{Target, TargetKind};
 use crate::util::{self, is_on};
 
+use super::make_flavor::MakeFlavor;
+
+thread_local! {
+    /// The generating Makefile-family generator (`cmGlobalUnixMakefileGenerator3`
+    /// or a subclass) and `CMAKE_MAKE_SYMBOLIC_RULE`, set when generation
+    /// starts. Generation is single-threaded.
+    static FLAVOR: std::cell::Cell<&'static MakeFlavor> =
+        std::cell::Cell::new(super::make_flavor::flavor("Unix Makefiles").expect("Unix Makefiles flavor"));
+    static SYMBOLIC_RULE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+    /// `cmLocalGenerator::LinkScriptShell`, active while link-rule
+    /// placeholders for a link script are expanded.
+    static LINK_SCRIPT_SHELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn flavor() -> &'static MakeFlavor {
+    FLAVOR.with(std::cell::Cell::get)
+}
+
+/// `cmOutputConverter::EscapeForShell` flags for the Makefile generators.
+pub(crate) fn shell_flags(make_vars: bool) -> u32 {
+    let flavor = flavor();
+    let mut flags = if LINK_SCRIPT_SHELL.with(std::cell::Cell::get) {
+        0
+    } else {
+        crate::outconv::FLAG_MAKE
+    };
+    if make_vars {
+        flags |= crate::outconv::FLAG_ALLOW_MAKE_VARIABLES;
+    }
+    if flavor.watcom_wmake {
+        flags |= crate::outconv::FLAG_WATCOM_WMAKE;
+    }
+    if flavor.mingw_make {
+        flags |= crate::outconv::FLAG_MINGW_MAKE;
+    }
+    if flavor.nmake {
+        flags |= crate::outconv::FLAG_NMAKE;
+    }
+    if !flavor.windows_shell {
+        flags |= crate::outconv::FLAG_IS_UNIX;
+    }
+    flags
+}
+
+/// `cmOutputConverter::ConvertDirectorySeparatorsForShell` (outside link
+/// scripts): MSYS drive letters become `/c/...`; a Windows shell gets
+/// backslashes.
+fn shell_separators(path: &str) -> String {
+    let flavor = flavor();
+    let mut result = path.to_owned();
+    if flavor.msys_shell
+        && !LINK_SCRIPT_SHELL.with(std::cell::Cell::get)
+        && result.len() > 2
+        && result.as_bytes()[1] == b':'
+    {
+        let drive = result[..1].to_owned();
+        result.replace_range(..2, &format!("/{drive}"));
+    }
+    if flavor.windows_shell {
+        result = result.replace('/', "\\");
+    }
+    result
+}
+
+/// `cmLocalUnixMakefileGenerator3::CreateCDCommand`.  Unix shells need the
+/// directory change in every command line; Windows shells keep the working
+/// directory between commands, so change there and restore afterwards.
+fn create_cd_commands(
+    ctx: &GenCtx<'_>,
+    mut commands: Vec<String>,
+    target_dir: &str,
+    relative_dir: &str,
+    skip: usize,
+) -> Vec<String> {
+    if target_dir == relative_dir {
+        return commands;
+    }
+    let cd = if flavor().mingw_make { "cd /d " } else { "cd " };
+    if flavor().unix_cd {
+        let prefix = format!("{cd}{} && ", shell_path(ctx, target_dir));
+        for command in commands.iter_mut().skip(skip) {
+            *command = format!("{prefix}{command}");
+        }
+    } else {
+        commands.insert(skip, format!("{cd}{}", shell_path(ctx, target_dir)));
+        commands.push(format!("{cd}{}", shell_path(ctx, relative_dir)));
+    }
+    commands
+}
+
+/// `cmLocalUnixMakefileGenerator3::GetRecursiveMakeCall`.
+fn recursive_make_call(ctx: &GenCtx<'_>, makefile: &str, target: &str) -> String {
+    let flavor = flavor();
+    let mut command = format!("$(MAKE) $(MAKESILENT) -f {} ", shell_path(ctx, makefile));
+    if !flavor.make_silent_flag.is_empty() {
+        command.push_str(flavor.make_silent_flag);
+        command.push(' ');
+    }
+    if flavor.pass_makeflags {
+        command.push_str("-$(MAKEFLAGS) ");
+    }
+    if !target.is_empty() {
+        let mut target = target.to_owned();
+        if cfg!(windows) && !flavor.force_unix_paths {
+            target = target.replace('/', "\\");
+        }
+        if flavor.make_command_escape_target_twice {
+            target = crate::outconv::escape_for_shell(&target, shell_flags(true));
+        }
+        command.push_str(&crate::outconv::escape_for_shell(
+            &target,
+            shell_flags(true),
+        ));
+    }
+    command
+}
+
 fn dir_support(ctx: &GenCtx<'_>, dir: usize) -> String {
     format!(
         "{}/CMakeFiles/CMakeDirectoryInformation.cmake",
@@ -30,20 +147,27 @@ fn dir_support(ctx: &GenCtx<'_>, dir: usize) -> String {
 }
 
 fn shell_escape(_ctx: &GenCtx<'_>, text: &str, _is_source: bool) -> String {
-    crate::outconv::escape_for_shell(
-        text,
-        crate::outconv::MAKE_UNIX | crate::outconv::FLAG_ALLOW_MAKE_VARIABLES,
-    )
+    crate::outconv::escape_for_shell(text, shell_flags(true))
 }
 
+/// `ConvertToOutputFormat(path, SHELL)`.
 fn shell_path(ctx: &GenCtx<'_>, path: &str) -> String {
-    shell_escape(ctx, &crate::cache::convert_to_unix_slashes(path), false)
+    shell_escape(
+        ctx,
+        &shell_separators(&crate::cache::convert_to_unix_slashes(path)),
+        false,
+    )
 }
 
 fn shell_path_keep_trailing_slash(ctx: &GenCtx<'_>, path: &str) -> String {
     let mut converted = shell_path(ctx, path);
-    if path.ends_with('/') && !converted.ends_with('/') {
-        converted.push('/');
+    if path.ends_with('/') && !converted.ends_with(['/', '\\']) {
+        converted.push(if flavor().windows_shell { '\\' } else { '/' });
+    }
+    if flavor().mingw_make && converted.ends_with('\\') {
+        // mingw32-make incorrectly interprets a trailing backslash as an
+        // escape; upstream avoids it in the compile-PDB directory.
+        converted.replace_range(converted.len() - 1.., "/");
     }
     converted
 }
@@ -205,17 +329,16 @@ fn check_build_system_command(ctx: &GenCtx<'_>, cmakefile: &str, rerun: usize) -
         ""
     };
     format!(
-        "$(CMAKE_COMMAND) -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR) {compile}{link}--check-build-system {cmakefile} {rerun}"
+        "$(CMAKE_COMMAND) -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR) {compile}{link}--check-build-system {} {rerun}",
+        shell_path(ctx, cmakefile)
     )
 }
 
 fn ctest_command(ctx: &GenCtx<'_>) -> String {
+    let directory = crate::util::filename_path(&ctx.interp.cmake_command);
     let ctest = format!(
-        "{}/ctest",
-        ctx.interp
-            .cmake_command
-            .rsplit_once('/')
-            .map_or("", |(dir, _)| dir)
+        "{directory}/ctest{}",
+        crate::configure::host_executable_suffix()
     );
     shell_path(ctx, &ctest)
 }
@@ -445,6 +568,25 @@ fn makefile_response_plan(
 }
 
 fn makefile_path(path: &str) -> String {
+    if cfg!(windows) && !flavor().force_unix_paths {
+        let quote = path.contains([' ', '#']);
+        let mut result = String::with_capacity(path.len() + usize::from(quote) * 2);
+        if quote {
+            result.push('"');
+        }
+        for ch in path.chars() {
+            match ch {
+                '=' => result.push_str("$(EQUALS)"),
+                '$' => result.push_str("$$"),
+                '/' => result.push('\\'),
+                _ => result.push(ch),
+            }
+        }
+        if quote {
+            result.push('"');
+        }
+        return result;
+    }
     let mut result = String::with_capacity(path.len());
     for ch in path.chars() {
         match ch {
@@ -478,6 +620,60 @@ fn unix_output_path(path: &str) -> String {
     result
 }
 
+/// Whether this generator writes its makefiles as UTF-8 with a BOM
+/// (`cmGlobalNMakeMakefileGenerator::GetMakefileEncoding`; NMake 9+).
+fn makefile_utf8_bom(ctx: &GenCtx<'_>) -> bool {
+    flavor().name == "NMake Makefiles"
+        && ctx
+            .interp
+            .langs
+            .nmake_version
+            .as_deref()
+            .and_then(|version| version.split('.').next())
+            .and_then(|major| major.parse::<u32>().ok())
+            .is_some_and(|major| major >= 9)
+}
+
+fn encoded_makefile_bytes(ctx: &GenCtx<'_>, text: &str) -> Vec<u8> {
+    let encoded = crate::bytes::encode(text);
+    if makefile_utf8_bom(ctx) {
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(encoded.as_ref());
+        bytes
+    } else {
+        encoded.into_owned()
+    }
+}
+
+fn write_encoded_makefile(ctx: &GenCtx<'_>, path: &Path, text: &str) -> std::io::Result<()> {
+    crate::fsutil::write_if_different_bytes(path, &encoded_makefile_bytes(ctx, text))
+}
+
+fn write_encoded_makefile_generated(
+    ctx: &GenCtx<'_>,
+    path: &Path,
+    text: &str,
+) -> std::io::Result<()> {
+    crate::fsutil::write_generated_bytes(path, &encoded_makefile_bytes(ctx, text))
+}
+
+/// Apply the makefile dialect's include and line-continuation directives
+/// to a completed rule file.  Unix make already uses `include` and `\`.
+fn flavor_makefile_text(text: &str) -> String {
+    let flavor = flavor();
+    let mut result = text.to_owned();
+    if flavor.include_directive != "include" {
+        if let Some(rest) = result.strip_prefix("include ") {
+            result = format!("{} {rest}", flavor.include_directive);
+        }
+        result = result.replace("\ninclude ", &format!("\n{} ", flavor.include_directive));
+    }
+    if flavor.line_continue_directive != "\\\n" {
+        result = result.replace(" \\\n", &format!(" {}", flavor.line_continue_directive));
+    }
+    result
+}
+
 fn write_make_rule(
     out: &mut String,
     comment: Option<&str>,
@@ -493,6 +689,9 @@ fn write_make_rule(
     }
     let target = makefile_path(target);
     let space = if target.len() == 1 { " " } else { "" };
+    if symbolic && let Some(mark) = SYMBOLIC_RULE.with(|rule| rule.borrow().clone()) {
+        let _ = writeln!(out, "{target}{space}: {mark}");
+    }
     if depends.is_empty() {
         let _ = writeln!(out, "{target}{space}:");
     } else {
@@ -505,17 +704,81 @@ fn write_make_rule(
             let _ = writeln!(out, "	{command}");
         }
     }
-    if symbolic {
+    if symbolic && !flavor().watcom_wmake {
         let _ = writeln!(out, ".PHONY : {target}");
     }
     out.push('\n');
 }
 
 fn build_file_header(_name: &str) -> String {
-    format!(
-        "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"Unix Makefiles\" Generator, CMake Version 4.1\n\n# Delete rule output on recipe failure.\n.DELETE_ON_ERROR:\n\n#=============================================================================\n# Special targets provided by cmake.\n\n# Disable implicit rules so canonical targets will work.\n.SUFFIXES:\n\n# Disable VCS-based implicit rules.\n% : %,v\n\n# Disable VCS-based implicit rules.\n% : RCS/%\n\n# Disable VCS-based implicit rules.\n% : RCS/%,v\n\n# Disable VCS-based implicit rules.\n% : SCCS/s.%\n\n# Disable VCS-based implicit rules.\n% : s.%\n\n.SUFFIXES: .hpux_make_needs_suffix_list\n\n# Command-line flag to silence nested $(MAKE).\n$(VERBOSE)MAKESILENT = -s\n\n#Suppress display of executed commands.\n$(VERBOSE).SILENT:\n\n# A target that is always out of date.\ncmake_force:\n.PHONY : cmake_force\n\n#=============================================================================\n# Set environment variables for the build.\n\n# The shell in which to execute make rules.\nSHELL = /bin/sh\n\n# The CMake executable.\nCMAKE_COMMAND = {name}\n\n# The command to remove a file.\nRM = {name} -E rm -f\n\n# Escaping for special characters.\nEQUALS = =\n\n# The top-level source directory on which CMake was run.\nCMAKE_SOURCE_DIR = @CMAKE_SOURCE_DIR@\n\n# The top-level build directory on which CMake was run.\nCMAKE_BINARY_DIR = @CMAKE_BINARY_DIR@\n\n",
-        name = "@CMAKE_COMMAND@"
-    )
+    let flavor = flavor();
+    let mut out = format!(
+        "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"{}\" Generator, CMake Version 4.1\n\n",
+        flavor.name
+    );
+    if !flavor.watcom_wmake && !flavor.borland_make {
+        out.push_str("# Delete rule output on recipe failure.\n.DELETE_ON_ERROR:\n\n");
+    }
+    out.push_str("#=============================================================================\n# Special targets provided by cmake.\n\n");
+    out.push_str("# Disable implicit rules so canonical targets will work.\n.SUFFIXES:\n\n");
+    if !flavor.nmake && !flavor.watcom_wmake && !flavor.borland_make_curly_hack {
+        for rule in ["%,v", "RCS/%", "RCS/%,v", "SCCS/s.%", "s.%"] {
+            out.push_str(&format!(
+                "# Disable VCS-based implicit rules.\n% : {rule}\n\n"
+            ));
+        }
+    }
+    out.push_str(".SUFFIXES: .hpux_make_needs_suffix_list\n\n");
+    if flavor.watcom_wmake {
+        out.push_str(".ERASE\n\n");
+    }
+    if flavor.watcom_wmake {
+        out.push_str("!ifndef VERBOSE\n.SILENT\n!endif\n\n");
+    } else {
+        out.push_str(
+            "# Command-line flag to silence nested $(MAKE).\n$(VERBOSE)MAKESILENT = -s\n\n",
+        );
+        out.push_str("#Suppress display of executed commands.\n$(VERBOSE).SILENT:\n\n");
+    }
+    out.push_str("# A target that is always out of date.\ncmake_force:");
+    if !flavor.empty_rule_hack_depends.is_empty() {
+        out.push(' ');
+        out.push_str(flavor.empty_rule_hack_depends);
+    }
+    out.push('\n');
+    if !flavor.empty_rule_hack_command.is_empty() {
+        out.push('\t');
+        out.push_str(flavor.empty_rule_hack_command);
+        out.push('\n');
+    }
+    if !flavor.watcom_wmake {
+        out.push_str(".PHONY : cmake_force\n");
+    }
+    out.push_str("\n#=============================================================================\n# Set environment variables for the build.\n\n");
+    if flavor.define_windows_null {
+        out.push_str("!IF \"$(OS)\" == \"Windows_NT\"\nNULL=\n!ELSE\nNULL=nul\n!ENDIF\n");
+    }
+    if flavor.windows_shell {
+        out.push_str("SHELL = cmd.exe\n\n");
+    } else {
+        out.push_str("# The shell in which to execute make rules.\nSHELL = /bin/sh\n\n");
+    }
+    out.push_str(
+        "# The CMake executable.\nCMAKE_COMMAND = @CMAKE_COMMAND@\n\n# The command to remove a file.\nRM = @CMAKE_COMMAND@ -E rm -f\n\n# Escaping for special characters.\nEQUALS = =\n\n# The top-level source directory on which CMake was run.\nCMAKE_SOURCE_DIR = @CMAKE_SOURCE_DIR@\n\n# The top-level build directory on which CMake was run.\nCMAKE_BINARY_DIR = @CMAKE_BINARY_DIR@\n\n",
+    );
+    out
+}
+
+/// Replace the target-build-file delete-on-error rule with the local or
+/// Makefile2 entry-point rules.  Flavors without `.DELETE_ON_ERROR` still
+/// need those rules immediately after the disclaimer.
+fn insert_entry_rules(out: &mut String, rules: &str) {
+    let delete = "# Delete rule output on recipe failure.\n.DELETE_ON_ERROR:\n\n";
+    if out.contains(delete) {
+        *out = out.replace(delete, rules);
+    } else if let Some(pos) = out.find("\n\n") {
+        out.insert_str(pos + 2, rules);
+    }
 }
 
 #[derive(Default)]
@@ -566,6 +829,19 @@ pub struct MakefileGenerator<'a> {
 
 impl<'a> MakefileGenerator<'a> {
     pub fn new(ctx: &'a GenCtx<'a>) -> Self {
+        if let Some(flavor) = ctx
+            .interp
+            .get_def("CMAKE_GENERATOR")
+            .and_then(super::make_flavor::flavor)
+        {
+            FLAVOR.with(|cell| cell.set(flavor));
+        }
+        SYMBOLIC_RULE.with(|rule| *rule.borrow_mut() = ctx.var(0, "CMAKE_MAKE_SYMBOLIC_RULE"));
+        super::flags::set_rule_shell_flags(
+            shell_flags(false),
+            flavor().windows_shell,
+            flavor().msys_shell,
+        );
         Self {
             ctx,
             progress: Vec::new(),
@@ -719,15 +995,22 @@ impl<'a> MakefileGenerator<'a> {
                 .trim_end_matches('/')
                 .to_owned()
         };
-        let mut out = String::from(
-            "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"Unix Makefiles\" Generator, CMake Version 4.1\n\n",
+        let mut out = format!(
+            "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"{}\" Generator, CMake Version 4.1\n\n",
+            flavor().name
         );
         let (top_source, top_binary) = custom::relative_path_tops(self.ctx, dir);
         let _ = writeln!(
             out,
             "# Relative path conversion top directories.\nset(CMAKE_RELATIVE_PATH_TOP_SOURCE \"{top_source}\")\nset(CMAKE_RELATIVE_PATH_TOP_BINARY \"{top_binary}\")",
         );
-        out.push_str("\n# Force unix paths in dependencies.\nset(CMAKE_FORCE_UNIX_PATHS 1)\n\n");
+        if flavor().force_unix_paths {
+            out.push_str(
+                "\n# Force unix paths in dependencies.\nset(CMAKE_FORCE_UNIX_PATHS 1)\n\n",
+            );
+        } else {
+            out.push('\n');
+        }
         let scan = self.ctx.interp.makefiles[dir]
             .props
             .get("INCLUDE_REGULAR_EXPRESSION")
@@ -770,11 +1053,13 @@ impl<'a> MakefileGenerator<'a> {
 
     fn echo(&self, text: &str, color: &str, progress: Option<usize>) -> String {
         let color = if self.color() { color } else { "" };
-        let escaped = crate::outconv::escape_for_shell(
-            text,
-            crate::outconv::FLAG_MAKE | crate::outconv::FLAG_IS_UNIX,
-        );
-        if color.is_empty() && progress.is_none() {
+        let native = color.is_empty() && progress.is_none();
+        let mut flags = shell_flags(false);
+        if native {
+            flags |= crate::outconv::FLAG_ECHO_WINDOWS;
+        }
+        let escaped = crate::outconv::escape_for_shell(text, flags);
+        if native {
             return format!("echo {escaped}");
         }
         let mut command =
@@ -1007,7 +1292,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &mut build,
         );
         let path = format!("{support}/build.make");
-        let _ = crate::fsutil::write_if_different(Path::new(&path), &build);
+        let _ = write_encoded_makefile(self.ctx, Path::new(&path), &flavor_makefile_text(&build));
         self.write_flags(target);
         self.write_depend_info(target, &impl_depends);
         self.write_dependency_placeholders(&support, compiler_depends, &target.name);
@@ -1034,8 +1319,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             self.ctx.error(
                 self.ctx.dir_backtrace(target.makefile),
                 format!(
-                    "The target named \"{}\" has C++ sources that may use modules, but modules are not supported by this generator:\n  Unix Makefiles\nModules are supported only by Ninja, Ninja Multi-Config, and Visual Studio generators for VS 17.4 and newer.  See the cmake-cxxmodules(7) manual for details.  Use the CMAKE_CXX_SCAN_FOR_MODULES variable to enable or disable scanning.",
-                    target.name
+                    "The target named \"{}\" has C++ sources that may use modules, but modules are not supported by this generator:\n  {}\nModules are supported only by Ninja, Ninja Multi-Config, and Visual Studio generators for VS 17.4 and newer.  See the cmake-cxxmodules(7) manual for details.  Use the CMAKE_CXX_SCAN_FOR_MODULES variable to enable or disable scanning.",
+                    target.name,
+                    flavor().name
                 ),
             );
         }
@@ -1303,10 +1589,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             ));
         }
         let dep_flags_expanded = depinfo.as_ref().map(|(dep_path, dep_flags)| {
-            let dep_target = crate::outconv::escape_for_shell(
-                &makefile_path(obj_rel_top),
-                crate::outconv::FLAG_MAKE | crate::outconv::FLAG_IS_UNIX,
-            );
+            let dep_target =
+                crate::outconv::escape_for_shell(&makefile_path(obj_rel_top), shell_flags(true));
             let dep_vars = vec![
                 ("DEP_FILE", shell_path(self.ctx, dep_path)),
                 ("DEP_TARGET", dep_target),
@@ -1359,7 +1643,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
         let compile_pdb_shell = shell_path_keep_trailing_slash(
             self.ctx,
-            &maybe_relative_cur(self.ctx, dir, &compile_pdb),
+            &maybe_relative_cur_preserve_slashes(self.ctx, dir, &compile_pdb),
         );
         let target_pdb_shell = shell_path(self.ctx, &target_pdb);
         let defines_var = self.object_defines_var(target, source, &properties);
@@ -1499,11 +1783,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 escape_json(obj_rel_top),
             ));
         }
-        if dir != 0 {
-            let cur = shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir);
-            command = format!("cd {cur} && {command}");
-        }
-        commands.push(command);
+        let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
+        commands.extend(create_cd_commands(
+            self.ctx,
+            vec![command],
+            &target_dir,
+            &self.ctx.interp.home_binary,
+            0,
+        ));
         write_make_rule(out, None, obj_rel_top, &depends, &commands, false);
 
         // `WriteMakeRule` multi-output handling: additional object outputs are
@@ -1684,9 +1971,17 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 )
             };
             if dir != 0 {
-                command = format!(
-                    "cd {} && {command}",
-                    shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir)
+                let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
+                command = create_cd_commands(
+                    self.ctx,
+                    vec![command],
+                    &target_dir,
+                    &self.ctx.interp.home_binary,
+                    0,
+                )
+                .join(
+                    "
+	",
                 );
             }
             write_make_rule(
@@ -1954,7 +2249,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 continue;
             }
             let mut line = shell_path(self.ctx, &argv[0]);
-            evaluated.append_arguments(self.ctx, index, crate::outconv::MAKE_UNIX, &mut line);
+            evaluated.append_arguments(self.ctx, index, shell_flags(true), &mut line);
             content.push_str(&line);
         }
         content
@@ -2029,17 +2324,32 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             if had_slash && !program.contains('/') {
                 program = format!("./{program}");
             }
+            let use_call = flavor().windows_shell
+                && program.len() > 4
+                && matches!(
+                    program[program.len() - 4..].to_ascii_lowercase().as_str(),
+                    ".bat" | ".cmd"
+                );
             let program = shell_path(self.ctx, &program);
             let mut line = format!("{launcher}{program}");
-            evaluated.append_arguments(self.ctx, index, crate::outconv::MAKE_UNIX, &mut line);
+            evaluated.append_arguments(self.ctx, index, shell_flags(true), &mut line);
+            if flavor().borland_make_curly_hack
+                && let Some(left) = line.find('{')
+                && left + 1 < line.len()
+                && line.find('}').is_none_or(|right| right > left)
+            {
+                line.insert_str(left, "{{}");
+            }
+            if launcher.is_empty() {
+                if use_call {
+                    line = format!("call {line}");
+                } else if flavor().nmake && line.starts_with('"') {
+                    line = format!("echo >nul && {line}");
+                }
+            }
             lines.push(line);
         }
-        if working_directory != relative_dir {
-            let prefix = format!("cd {} && ", shell_path(self.ctx, &working_directory));
-            for line in &mut lines {
-                *line = format!("{prefix}{line}");
-            }
-        }
+        lines = create_cd_commands(self.ctx, lines, &working_directory, relative_dir, 0);
         if evaluated.job_server_aware {
             for line in &mut lines {
                 *line = format!("+{line}");
@@ -2150,11 +2460,15 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 &self.ctx.interp.makefiles[dir].binary_dir,
             ));
         }
-        if dir != 0 {
-            let cur = shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir);
-            for command in commands.iter_mut() {
-                *command = format!("cd {cur} && {command}");
-            }
+        if dir != 0 && !commands.is_empty() {
+            let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
+            commands = create_cd_commands(
+                self.ctx,
+                commands,
+                &target_dir,
+                &self.ctx.interp.home_binary,
+                0,
+            );
         }
         write_make_rule(out, None, &target.name, &depends, &commands, true);
         write_make_rule(
@@ -2332,7 +2646,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let compile_pdb = gt::target_compile_pdb(self.ctx, target, &config);
         let compile_pdb_shell = shell_path_keep_trailing_slash(
             self.ctx,
-            &maybe_relative_cur(self.ctx, dir, &compile_pdb),
+            &maybe_relative_cur_preserve_slashes(self.ctx, dir, &compile_pdb),
         );
         let vars = vec![
             ("LANGUAGE", "CUDA".to_owned()),
@@ -2386,14 +2700,21 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 Some(progress),
             ),
         )];
-        let mut link_command = format!(
+        let link_command = format!(
             "$(CMAKE_COMMAND) -E cmake_link_script {support_rel_cur}/dlink.txt --verbose=$(VERBOSE)"
         );
         if dir != 0 {
-            let cur = shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir);
-            link_command = format!("cd {cur} && {link_command}");
+            let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
+            commands.extend(create_cd_commands(
+                self.ctx,
+                vec![link_command],
+                &target_dir,
+                &self.ctx.interp.home_binary,
+                0,
+            ));
+        } else {
+            commands.push(link_command);
         }
-        commands.push(link_command);
         write_make_rule(out, None, &device_rel_top, &depends, &commands, false);
         write_make_rule(
             out,
@@ -2443,7 +2764,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     out,
                     " \\
 \"{}\"",
-                    quote_output_path(object)
+                    quote_output_path(&if flavor().force_unix_paths {
+                        object.clone()
+                    } else {
+                        shell_separators(object)
+                    })
                 );
             }
             out.push_str("\n\n");
@@ -2521,6 +2846,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         } else {
             super::link::makefile_link_line(self.ctx, target, &config, &language)
         };
+        let link_commands = self.write_link_script(
+            target,
+            objects,
+            externals,
+            &language,
+            support_rel_cur,
+            &line,
+        );
         let use_archive_rules = makefile_use_archive_rules(self.ctx, target, &language);
         let (mut use_response_objects, object_strings) =
             makefile_response_plan(self.ctx, target, objects, externals, &language);
@@ -2568,7 +2901,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
         }
         let link_script = format!("{support_rel_cur}/link.txt");
-        depends.push(format!("{support_rel_top}/link.txt"));
+        if flavor().use_link_script {
+            depends.push(format!("{support_rel_top}/link.txt"));
+        }
 
         let progress = self.add_progress_file(target, target_rel_top.clone());
         let visible = match target.kind {
@@ -2594,8 +2929,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         )];
         if target.kind == TargetKind::StaticLibrary {
             commands.push(format!(
-                "$(CMAKE_COMMAND) -P {support_rel_cur}/cmake_clean_target.cmake"
+                "$(CMAKE_COMMAND) -P {}",
+                shell_path(
+                    self.ctx,
+                    &format!("{support_rel_cur}/cmake_clean_target.cmake")
+                )
             ));
+            if dir != 0 && !flavor().unix_cd {
+                let target_dir = shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir);
+                let home = shell_path(self.ctx, &self.ctx.interp.home_binary);
+                commands.push(format!("cd {home}"));
+                commands.push(format!("cd {target_dir}"));
+            }
         }
         for stage in [CustomCommandKind::PreBuild, CustomCommandKind::PreLink] {
             for command in target
@@ -2618,9 +2963,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 ));
             }
         }
-        commands.push(format!(
-            "$(CMAKE_COMMAND) -E cmake_link_script {link_script} --verbose=$(VERBOSE)"
-        ));
+        if flavor().use_link_script {
+            commands.push(format!(
+                "$(CMAKE_COMMAND) -E cmake_link_script {} --verbose=$(VERBOSE)",
+                shell_path(self.ctx, &link_script)
+            ));
+        } else {
+            commands.extend(link_commands);
+        }
         if names.output != names.real && !target.is_framework_on_apple() {
             let symlink_rule = if target.kind == TargetKind::Executable {
                 "cmake_symlink_executable"
@@ -2667,10 +3017,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             ));
         }
         if dir != 0 {
-            let cur = shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir);
-            for command in commands.iter_mut().skip(1) {
-                *command = format!("cd {cur} && {command}");
-            }
+            let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
+            commands = create_cd_commands(
+                self.ctx,
+                commands,
+                &target_dir,
+                &self.ctx.interp.home_binary,
+                1,
+            );
         }
         write_make_rule(out, None, &target_rel_top, &depends, &commands, false);
         if output_full != target_full {
@@ -2702,14 +3056,6 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 );
             }
         }
-        self.write_link_script(
-            target,
-            objects,
-            externals,
-            &language,
-            support_rel_cur,
-            &line,
-        );
         let driver = format!(
             "{support_rel_top}/{}",
             if need_relink_before_install(self.ctx, target, &language) {
@@ -2774,7 +3120,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         language: &str,
         _support_rel_cur: &str,
         line: &super::link::LinkLine,
-    ) {
+    ) -> Vec<String> {
+        LINK_SCRIPT_SHELL.with(|cell| cell.set(flavor().use_link_script));
         let config = self.ctx.config.clone();
         let dir = target.makefile;
         let names = gt::names(self.ctx, target, &config);
@@ -3026,7 +3373,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 },
             ));
         }
-        let mut text = String::new();
+        let mut link_commands = Vec::new();
         let archive_create_var = feature_rule(format!("CMAKE_{language}_ARCHIVE_CREATE"));
         let archive_append_var = feature_rule(format!("CMAKE_{language}_ARCHIVE_APPEND"));
         let archive_finish_var = feature_rule(format!("CMAKE_{language}_ARCHIVE_FINISH"));
@@ -3055,8 +3402,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             if !nm.is_empty() {
                 command.push_str(&format!(" --nm={}", shell_path(self.ctx, &nm)));
             }
-            text.push_str(&command);
-            text.push('\n');
+            link_commands.push(command);
             let mut list = String::new();
             if mdi.windows_export_all_symbols {
                 for object in objects.iter().chain(externals.iter()) {
@@ -3075,39 +3421,39 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if use_archive_rules {
             let limit = (super::ninja::command_line_length_limit() / 2).max(1) as usize;
             let chunks = makefile_object_strings(&entries, limit);
-            let expand_part = |part: &str, objects_value: String, text: &mut String| {
-                let mut part_vars = vars.clone();
-                for (name, value) in part_vars.iter_mut() {
-                    if *name == "OBJECTS" {
-                        *value = objects_value.clone();
+            let expand_part =
+                |part: &str, objects_value: String, commands_out: &mut Vec<String>| {
+                    let mut part_vars = vars.clone();
+                    for (name, value) in part_vars.iter_mut() {
+                        if *name == "OBJECTS" {
+                            *value = objects_value.clone();
+                        }
                     }
-                }
-                let expanded = flags::expand_rule_for_step(
-                    self.ctx,
-                    target,
-                    language,
-                    flags::RuleStep::Link,
-                    &format!("{launcher}{part}"),
-                    &part_vars,
-                );
-                if !expanded.is_empty() && !expanded.starts_with(':') {
-                    text.push_str(&expanded);
-                    text.push('\n');
-                }
-            };
+                    let expanded = flags::expand_rule_for_step(
+                        self.ctx,
+                        target,
+                        language,
+                        flags::RuleStep::Link,
+                        &format!("{launcher}{part}"),
+                        &part_vars,
+                    );
+                    if !expanded.is_empty() && !expanded.starts_with(':') {
+                        commands_out.push(expanded);
+                    }
+                };
             let mut chunks_iter = chunks.into_iter();
             if let Some(first) = chunks_iter.next() {
                 for part in archive_create.split(';').filter(|part| !part.is_empty()) {
-                    expand_part(part, first.clone(), &mut text);
+                    expand_part(part, first.clone(), &mut link_commands);
                 }
                 for chunk in chunks_iter {
                     for part in archive_append.split(';').filter(|part| !part.is_empty()) {
-                        expand_part(part, chunk.clone(), &mut text);
+                        expand_part(part, chunk.clone(), &mut link_commands);
                     }
                 }
             }
             for part in archive_finish.split(';').filter(|part| !part.is_empty()) {
-                expand_part(part, String::new(), &mut text);
+                expand_part(part, String::new(), &mut link_commands);
             }
         } else {
             for part in template.split(';').filter(|s| !s.is_empty()) {
@@ -3120,8 +3466,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     &vars,
                 );
                 if !expanded.is_empty() && !expanded.starts_with(':') {
-                    text.push_str(&expanded);
-                    text.push('\n');
+                    link_commands.push(expanded);
                 }
             }
             let use_lwyu = matches!(
@@ -3155,13 +3500,21 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     &vars,
                 );
                 if !expanded.is_empty() && !expanded.starts_with(':') {
-                    text.push_str(&expanded);
-                    text.push('\n');
+                    link_commands.push(expanded);
                 }
             }
         }
-        let path = format!("{}/link.txt", gt::support_directory(self.ctx, target));
-        let _ = crate::fsutil::write_if_different(Path::new(&path), &text);
+        if flavor().use_link_script {
+            let mut text = String::new();
+            for command in &link_commands {
+                text.push_str(command);
+                text.push('\n');
+            }
+            let path = format!("{}/link.txt", gt::support_directory(self.ctx, target));
+            let _ = crate::fsutil::write_if_different(Path::new(&path), &text);
+        }
+        LINK_SCRIPT_SHELL.with(|cell| cell.set(false));
+        link_commands
     }
 
     fn write_clean_and_depend(
@@ -3174,17 +3527,20 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         out: &mut String,
     ) {
         let clean = format!("{support_rel_top}/clean");
-        let mut command = format!("$(CMAKE_COMMAND) -P {support_rel_cur}/cmake_clean.cmake");
-        if target.makefile != 0 {
-            command = format!(
-                "cd {} && {command}",
-                shell_path(
-                    self.ctx,
-                    &self.ctx.interp.makefiles[target.makefile].binary_dir
-                )
-            );
-        }
-        write_make_rule(out, None, &clean, &[], &[command], true);
+        let command = format!(
+            "$(CMAKE_COMMAND) -P {}",
+            shell_path(self.ctx, &format!("{support_rel_cur}/cmake_clean.cmake"))
+        );
+        let commands = create_cd_commands(
+            self.ctx,
+            vec![command],
+            &self.ctx.interp.makefiles[target.makefile]
+                .binary_dir
+                .clone(),
+            &self.ctx.interp.home_binary,
+            0,
+        );
+        write_make_rule(out, None, &clean, &[], &commands, true);
         let dep_target = format!("{support_rel_top}/depend");
         let mut depend_inputs: Vec<String> = custom_outputs
             .iter()
@@ -3194,13 +3550,15 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         depend_inputs.dedup();
         let mf = &self.ctx.interp.makefiles[target.makefile];
         let mut command = String::new();
+        #[cfg(not(windows))]
         command.push_str(&format!(
             "cd {} && ",
             shell_path(self.ctx, &self.ctx.interp.home_binary)
         ));
         let _ = write!(
             command,
-            "$(CMAKE_COMMAND) -E cmake_depends \"Unix Makefiles\" {} {} {} {} {}",
+            "$(CMAKE_COMMAND) -E cmake_depends \"{}\" {} {} {} {} {}",
+            flavor().name,
             shell_path(self.ctx, &self.ctx.interp.home_source),
             shell_path(self.ctx, &mf.source_dir),
             shell_path(self.ctx, &self.ctx.interp.home_binary),
@@ -3215,8 +3573,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
 
     fn write_flags(&self, target: &Target) {
         let config = self.ctx.config.clone();
-        let mut out = String::from(
-            "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"Unix Makefiles\" Generator, CMake Version 4.1\n\n",
+        let mut out = format!(
+            "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"{}\" Generator, CMake Version 4.1\n\n",
+            flavor().name
         );
         let source_list = gt::sources(self.ctx, target, &config);
         let mut languages_set = std::collections::BTreeSet::new();
@@ -3229,11 +3588,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             let compiler = self
                 .ctx
                 .var_safe(target.makefile, &format!("CMAKE_{lang}_COMPILER"));
-            let _ = writeln!(
-                out,
-                "# compile {lang} with {}",
-                shell_path(self.ctx, &compiler)
-            );
+            let _ = writeln!(out, "# compile {lang} with {compiler}");
         }
         for lang in &languages {
             let vars = flags::compile_target_vars(self.ctx, target, &config, lang);
@@ -3303,7 +3658,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
         }
         let path = format!("{}/flags.make", gt::support_directory(self.ctx, target));
-        let _ = crate::fsutil::write_if_different(Path::new(&path), &out);
+        let _ = write_encoded_makefile(self.ctx, Path::new(&path), &out);
     }
 
     fn have_fortran_sources(&self, target: &Target) -> bool {
@@ -3618,20 +3973,25 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let depend = &format!(
             "# Empty dependencies file for {target_name}.\n# This may be replaced when dependencies are built.\n"
         );
-        let _ =
-            crate::fsutil::write_if_different(Path::new(&format!("{support}/depend.make")), depend);
+        let _ = write_encoded_makefile(
+            self.ctx,
+            Path::new(&format!("{support}/depend.make")),
+            depend,
+        );
         if compiler {
             let compiler_make = &format!(
                 "# Empty compiler generated dependencies file for {target_name}.\n# This may be replaced when dependencies are built.\n"
             );
-            let _ = crate::fsutil::write_if_different(
+            let _ = write_encoded_makefile(
+                self.ctx,
                 Path::new(&format!("{support}/compiler_depend.make")),
                 compiler_make,
             );
             let ts = &format!(
                 "# CMAKE generated file: DO NOT EDIT!\n# Timestamp file for compiler generated dependencies management for {target_name}.\n"
             );
-            let _ = crate::fsutil::write_if_different(
+            let _ = write_encoded_makefile(
+                self.ctx,
                 Path::new(&format!("{support}/compiler_depend.ts")),
                 ts,
             );
@@ -3754,13 +4114,17 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             TargetKind::ObjectLibrary | TargetKind::InterfaceLibrary
         ) {
             artifacts.push(format!("{directory}/{}", names.pdb));
-            artifacts.push(gt::full_path(
-                self.ctx,
-                target,
-                &config,
-                ArtifactType::Runtime,
-                false,
-            ));
+            let runtime_path =
+                gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, false);
+            artifacts.push(runtime_path.clone());
+            if cfg!(windows)
+                && matches!(
+                    target.kind,
+                    TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary
+                )
+            {
+                artifacts.push(format!("{runtime_path}.manifest"));
+            }
             if !names.shared_object.is_empty() {
                 artifacts.push(format!("{directory}/{}", names.shared_object));
             }
@@ -3938,8 +4302,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &[],
             &mut build,
         );
-        let _ =
-            crate::fsutil::write_if_different(Path::new(&format!("{support}/build.make")), &build);
+        let _ = write_encoded_makefile(
+            self.ctx,
+            Path::new(&format!("{support}/build.make")),
+            &flavor_makefile_text(&build),
+        );
 
         // Utility targets use dependency scanning only for their custom
         // commands.  The DependInfo file is intentionally empty of languages.
@@ -3947,14 +4314,16 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let depend = "# Empty custom commands generated dependencies file for ".to_string()
             + &target.name
             + ".\n# This may be replaced when dependencies are built.\n";
-        let _ = crate::fsutil::write_if_different(
+        let _ = write_encoded_makefile(
+            self.ctx,
             Path::new(&format!("{support}/compiler_depend.make")),
             &depend,
         );
         let ts = "# CMAKE generated file: DO NOT EDIT!\n# Timestamp file for custom commands dependencies management for ".to_string()
             + &target.name
             + ".\n";
-        let _ = crate::fsutil::write_if_different(
+        let _ = write_encoded_makefile(
+            self.ctx,
             Path::new(&format!("{support}/compiler_depend.ts")),
             &ts,
         );
@@ -4378,8 +4747,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if !self.regenerate() {
             return;
         }
-        let mut out = String::from(
-            "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"Unix Makefiles\" Generator, CMake Version 4.1\n\n# The generator used is:\nset(CMAKE_DEPENDS_GENERATOR \"Unix Makefiles\")\n\n# The top level Makefile was generated from the following files:\nset(CMAKE_MAKEFILE_DEPENDS\n  \"CMakeCache.txt\"\n",
+        let mut out = format!(
+            "# CMAKE generated file: DO NOT EDIT!\n# Generated by \"{}\" Generator, CMake Version 4.1\n\n# The generator used is:\nset(CMAKE_DEPENDS_GENERATOR \"{}\")\n\n# The top level Makefile was generated from the following files:\nset(CMAKE_MAKEFILE_DEPENDS\n  \"CMakeCache.txt\"\n",
+            flavor().name,
+            flavor().name
         );
         let mut lfiles = Vec::new();
         for mf in self.ctx.interp.makefiles.iter() {
@@ -4484,11 +4855,23 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let regenerate = self.regenerate();
         let mut out = build_file_header("");
         apply_verbose_default(self.ctx, &mut out);
+        insert_entry_rules(
+            &mut out,
+            "# Default target executed when no arguments are given to make.\ndefault_target: all\n.PHONY : default_target\n\n",
+        );
         out = out
-            .replace("# Delete rule output on recipe failure.\n.DELETE_ON_ERROR:\n\n", "# Default target executed when no arguments are given to make.\ndefault_target: all\n.PHONY : default_target\n\n")
-            .replace("@CMAKE_COMMAND@", &shell_path(self.ctx, &self.ctx.interp.cmake_command))
-            .replace("@CMAKE_SOURCE_DIR@", &shell_path(self.ctx, &self.ctx.interp.home_source))
-            .replace("@CMAKE_BINARY_DIR@", &shell_path(self.ctx, &self.ctx.interp.home_binary));
+            .replace(
+                "@CMAKE_COMMAND@",
+                &shell_path(self.ctx, &self.ctx.interp.cmake_command),
+            )
+            .replace(
+                "@CMAKE_SOURCE_DIR@",
+                &shell_path(self.ctx, &self.ctx.interp.home_source),
+            )
+            .replace(
+                "@CMAKE_BINARY_DIR@",
+                &shell_path(self.ctx, &self.ctx.interp.home_binary),
+            );
         apply_instrumentation_variable(self.ctx, &mut out);
         let mut targets = Vec::new();
         for mf in self.ctx.interp.makefiles.iter() {
@@ -4648,16 +5031,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 &format!("{}/CMakeFiles", self.ctx.interp.home_binary),
             );
             let mut commands = vec![
-                format!(
-                    "$(MAKE) $(MAKESILENT) -f {} {}",
-                    shell_path(self.ctx, &format!("{r}/build.make")),
-                    shell_path(self.ctx, &format!("{r}/depend"))
-                ),
-                format!(
-                    "$(MAKE) $(MAKESILENT) -f {} {}",
-                    shell_path(self.ctx, &format!("{r}/build.make")),
-                    shell_path(self.ctx, &format!("{r}/build"))
-                ),
+                recursive_make_call(self.ctx, &format!("{r}/build.make"), &format!("{r}/depend")),
+                recursive_make_call(self.ctx, &format!("{r}/build.make"), &format!("{r}/build")),
             ];
             let target_messages = self
                 .ctx
@@ -4694,10 +5069,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
                         self.progress_count_in_target(t)
                     ),
-                    format!(
-                        "$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                        shell_path(self.ctx, &format!("{r}/all"))
-                    ),
+                    recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &format!("{r}/all")),
                     format!("$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"),
                 ],
                 true,
@@ -4722,10 +5094,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 &format!("{r}/codegen"),
                 &codegen_deps,
                 &[
-                    format!(
-                        "$(MAKE) $(MAKESILENT) -f {} {}",
-                        shell_path(self.ctx, &format!("{r}/build.make")),
-                        shell_path(self.ctx, &format!("{r}/codegen"))
+                    recursive_make_call(
+                        self.ctx,
+                        &format!("{r}/build.make"),
+                        &format!("{r}/codegen"),
                     ),
                     format!(
                         "@$(CMAKE_COMMAND) -E cmake_echo_color \"--switch=$(COLOR)\" --progress-dir={progress_dir} --progress-num={numtext} \"Finished codegen for target {}\"",
@@ -4739,10 +5111,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 Some("clean rule for target."),
                 &format!("{r}/clean"),
                 &[],
-                &[format!(
-                    "$(MAKE) $(MAKESILENT) -f {} {}",
-                    shell_path(self.ctx, &format!("{r}/build.make")),
-                    shell_path(self.ctx, &format!("{r}/clean"))
+                &[recursive_make_call(
+                    self.ctx,
+                    &format!("{r}/build.make"),
+                    &format!("{r}/clean"),
                 )],
                 true,
             );
@@ -4759,7 +5131,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             ));
         }
         let path = format!("{}/CMakeFiles/Makefile2", self.ctx.interp.home_binary);
-        let _ = crate::fsutil::write_generated(Path::new(&path), &out);
+        let _ = write_encoded_makefile_generated(self.ctx, Path::new(&path), &out);
     }
 
     fn object_keeps_source_extension(&self, target: &Target, source: &gt::SourceInfo) -> bool {
@@ -4788,30 +5160,52 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         };
         let mut out = build_file_header("");
         apply_verbose_default(self.ctx, &mut out);
+        let not_parallel = if flavor().watcom_wmake || flavor().borland_make {
+            ""
+        } else {
+            "# Allow only one \"make -f Makefile2\" at a time, but pass parallelism.\n.NOTPARALLEL:\n\n"
+        };
+        insert_entry_rules(
+            &mut out,
+            &format!(
+                "# Default target executed when no arguments are given to make.\ndefault_target: all\n.PHONY : default_target\n\n{not_parallel}"
+            ),
+        );
         out = out
-            .replace("# Delete rule output on recipe failure.\n.DELETE_ON_ERROR:\n\n", "# Default target executed when no arguments are given to make.\ndefault_target: all\n.PHONY : default_target\n\n# Allow only one \"make -f Makefile2\" at a time, but pass parallelism.\n.NOTPARALLEL:\n\n")
-            .replace("@CMAKE_COMMAND@", &shell_path(self.ctx, &self.ctx.interp.cmake_command))
-            .replace("@CMAKE_SOURCE_DIR@", &shell_path(self.ctx, &self.ctx.interp.home_source))
-            .replace("@CMAKE_BINARY_DIR@", &shell_path(self.ctx, &self.ctx.interp.home_binary));
+            .replace(
+                "@CMAKE_COMMAND@",
+                &shell_path(self.ctx, &self.ctx.interp.cmake_command),
+            )
+            .replace(
+                "@CMAKE_SOURCE_DIR@",
+                &shell_path(self.ctx, &self.ctx.interp.home_source),
+            )
+            .replace(
+                "@CMAKE_BINARY_DIR@",
+                &shell_path(self.ctx, &self.ctx.interp.home_binary),
+            );
         apply_instrumentation_variable(self.ctx, &mut out);
         out.push_str("#=============================================================================\n# Targets provided globally by CMake.\n\n");
         let cmake = shell_path(self.ctx, &self.ctx.interp.cmake_command);
-        let ctest = format!(
-            "{}/ctest",
-            self.ctx
-                .interp
-                .cmake_command
-                .rsplit_once('/')
-                .map_or("", |(d, _)| d)
-        );
-        let cpack = format!(
-            "{}/cpack",
-            self.ctx
-                .interp
-                .cmake_command
-                .rsplit_once('/')
-                .map_or("", |(d, _)| d)
-        );
+        let tool_dir = crate::util::filename_path(&self.ctx.interp.cmake_command);
+        let exe_suffix = crate::configure::host_executable_suffix();
+        let ctest = format!("{tool_dir}/ctest{exe_suffix}");
+        let cpack = format!("{tool_dir}/cpack{exe_suffix}");
+        let cmake_gui = format!("{tool_dir}/cmake-gui{exe_suffix}");
+        let has_cmake_gui = crate::platform::file_exists(&cmake_gui);
+        let edit_cache_command = if has_cmake_gui {
+            format!(
+                "{} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
+                shell_path(self.ctx, &cmake_gui)
+            )
+        } else {
+            format!("{cmake} -E echo No\\ interactive\\ CMake\\ dialog\\ available.")
+        };
+        let edit_cache_message = if has_cmake_gui {
+            "Running CMake cache editor..."
+        } else {
+            "No interactive CMake dialog available..."
+        };
         let special =
             |out: &mut String, name: &str, echo: &str, commands: &[String], deps: &[String]| {
                 write_make_rule(
@@ -4903,10 +5297,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         special(
             &mut out,
             "edit_cache",
-            "No interactive CMake dialog available...",
-            &[format!(
-                "{cmake} -E echo No\\ interactive\\ CMake\\ dialog\\ available."
-            )],
+            edit_cache_message,
+            &[edit_cache_command],
             &[],
         );
         special(
@@ -5034,30 +5426,34 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 format!("{dir_rel}/{rule}")
             }
         };
-        let cdroot = if dir == 0 {
-            String::new()
-        } else {
-            format!(
-                "cd {} && ",
-                shell_path(self.ctx, &self.ctx.interp.home_binary)
+        let cd_to_root = |commands: Vec<String>| {
+            create_cd_commands(
+                self.ctx,
+                commands,
+                &self.ctx.interp.home_binary,
+                &cur_binary,
+                0,
             )
         };
+        let mut all_commands = vec![
+            format!(
+                "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
+                quote_output_path(&shell_separators(&format!(
+                    "{cur_binary}//CMakeFiles/progress.marks"
+                )))
+            ),
+            recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("all")),
+        ];
+        all_commands = cd_to_root(all_commands);
+        all_commands.push(format!(
+            "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"
+        ));
         write_make_rule(
             &mut out,
             Some("The main all target"),
             "all",
             &regenerate_dep,
-            &[
-                format!(
-                    "{cdroot}$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
-                    quote_output_path(&format!("{cur_binary}//CMakeFiles/progress.marks"))
-                ),
-                format!(
-                    "{cdroot}$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                    shell_path(self.ctx, &recurse("all"))
-                ),
-                format!("$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"),
-            ],
+            &all_commands,
             true,
         );
         let codegen_enabled = self
@@ -5072,17 +5468,22 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 Some("The main codegen target"),
                 "codegen",
                 &regenerate_dep,
-                &[
-                    format!(
-                        "{cdroot}$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
-                        quote_output_path(&format!("{cur_binary}//CMakeFiles/progress.marks"))
-                    ),
-                    format!(
-                        "{cdroot}$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                        shell_path(self.ctx, &recurse("codegen"))
-                    ),
-                    format!("$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"),
-                ],
+                &{
+                    let mut commands = vec![
+                        format!(
+                            "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} {}",
+                            quote_output_path(&shell_separators(&format!(
+                                "{cur_binary}//CMakeFiles/progress.marks"
+                            )))
+                        ),
+                        recursive_make_call(self.ctx, "CMakeFiles/Makefile2", &recurse("codegen")),
+                    ];
+                    commands = cd_to_root(commands);
+                    commands.push(format!(
+                        "$(CMAKE_COMMAND) -E cmake_progress_start {progress_dir} 0"
+                    ));
+                    commands
+                },
                 true,
             );
         }
@@ -5091,10 +5492,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             Some("The main clean target"),
             "clean",
             &[],
-            &[format!(
-                "{cdroot}$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                shell_path(self.ctx, &recurse("clean"))
-            )],
+            &cd_to_root(vec![recursive_make_call(
+                self.ctx,
+                "CMakeFiles/Makefile2",
+                &recurse("clean"),
+            )]),
             true,
         );
         write_make_rule(
@@ -5110,10 +5512,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             Some("Prepare targets for installation."),
             "preinstall",
             &["all".into()],
-            &[format!(
-                "{cdroot}$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                shell_path(self.ctx, &recurse("preinstall"))
-            )],
+            &cd_to_root(vec![recursive_make_call(
+                self.ctx,
+                "CMakeFiles/Makefile2",
+                &recurse("preinstall"),
+            )]),
             true,
         );
         write_make_rule(
@@ -5121,16 +5524,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             Some("Prepare targets for installation."),
             "preinstall/fast",
             &[],
-            &[format!(
-                "{cdroot}$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                shell_path(self.ctx, &recurse("preinstall"))
-            )],
+            &cd_to_root(vec![recursive_make_call(
+                self.ctx,
+                "CMakeFiles/Makefile2",
+                &recurse("preinstall"),
+            )]),
             true,
         );
-        let depend_commands = check_build_system_commands(self.ctx, "CMakeFiles/Makefile.cmake", 1)
-            .into_iter()
-            .map(|command| format!("{cdroot}{command}"))
-            .collect::<Vec<_>>();
+        let depend_commands = cd_to_root(check_build_system_commands(
+            self.ctx,
+            "CMakeFiles/Makefile.cmake",
+            1,
+        ));
         if regenerate {
             write_make_rule(
                 &mut out,
@@ -5185,9 +5590,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                                 Some("Build rule for target."),
                                 &t.name,
                                 &regenerate_dep,
-                                &[format!(
-                                    "$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                                    t.name
+                                &[recursive_make_call(
+                                    self.ctx,
+                                    "CMakeFiles/Makefile2",
+                                    &t.name,
                                 )],
                                 true,
                             );
@@ -5197,10 +5603,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                                 Some("Convenience name for target."),
                                 &format!("{r}/rule"),
                                 &[],
-                                &[format!(
-                                    "{cdroot}$(MAKE) $(MAKESILENT) -f CMakeFiles/Makefile2 {}",
-                                    shell_path(self.ctx, &format!("{r}/rule"))
-                                )],
+                                &cd_to_root(vec![recursive_make_call(
+                                    self.ctx,
+                                    "CMakeFiles/Makefile2",
+                                    &format!("{r}/rule"),
+                                )]),
                                 true,
                             );
                             write_make_rule(
@@ -5217,11 +5624,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                             Some("fast build rule for target."),
                             &format!("{}/fast", t.name),
                             &[],
-                            &[format!(
-                                "{cdroot}$(MAKE) $(MAKESILENT) -f {} {}",
-                                shell_path(self.ctx, &format!("{r}/build.make")),
-                                shell_path(self.ctx, &format!("{r}/build"))
-                            )],
+                            &cd_to_root(vec![recursive_make_call(
+                                self.ctx,
+                                &format!("{r}/build.make"),
+                                &format!("{r}/build"),
+                            )]),
                             true,
                         );
                     }
@@ -5329,16 +5736,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             } else {
                 output.to_owned()
             };
-            let commands: Vec<String> = entries
-                .iter()
-                .map(|(target_dir, _)| {
-                    format!(
-                        "{cdroot}$(MAKE) $(MAKESILENT) -f {} {}",
-                        shell_path(self.ctx, &format!("{target_dir}/build.make")),
-                        shell_path(self.ctx, &format!("{target_dir}/{output}"))
-                    )
-                })
-                .collect();
+            let commands: Vec<String> = cd_to_root(
+                entries
+                    .iter()
+                    .map(|(target_dir, _)| {
+                        recursive_make_call(
+                            self.ctx,
+                            &format!("{target_dir}/build.make"),
+                            &format!("{target_dir}/{output}"),
+                        )
+                    })
+                    .collect(),
+            );
             write_make_rule(out, Some(comment), output, &[], &commands, true);
             help_target
         };
@@ -5377,30 +5786,43 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 ));
             }
         }
-        out.push_str("# Help Target\nhelp:\n\t@echo \"The following are some of the valid targets for this Makefile:\"\n\t@echo \"... all (the default if no target is provided)\"\n\t@echo \"... clean\"\n");
+        out.push_str("# Help Target\nhelp:\n");
+        for line in [
+            "The following are some of the valid targets for this Makefile:",
+            "... all (the default if no target is provided)",
+            "... clean",
+        ] {
+            let _ = writeln!(out, "\t@{}", self.echo(line, "", None));
+        }
         if regenerate {
-            out.push_str("\t@echo \"... depend\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... depend", "", None));
         }
         if codegen_enabled {
-            out.push_str("\t@echo \"... codegen\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... codegen", "", None));
         }
-        out.push_str("\t@echo \"... edit_cache\"\n");
+        let _ = writeln!(out, "\t@{}", self.echo("... edit_cache", "", None));
         if install_enabled {
-            out.push_str("\t@echo \"... install\"\n\t@echo \"... install/local\"\n");
-            if install_strip_enabled(self.ctx) {
-                out.push_str("\t@echo \"... install/strip\"\n");
+            for line in ["... install", "... install/local"] {
+                let _ = writeln!(out, "\t@{}", self.echo(line, "", None));
             }
-            out.push_str("\t@echo \"... list_install_components\"\n");
+            if install_strip_enabled(self.ctx) {
+                let _ = writeln!(out, "\t@{}", self.echo("... install/strip", "", None));
+            }
+            let _ = writeln!(
+                out,
+                "\t@{}",
+                self.echo("... list_install_components", "", None)
+            );
         }
         if package {
-            out.push_str("\t@echo \"... package\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... package", "", None));
         }
         if package_source {
-            out.push_str("\t@echo \"... package_source\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... package_source", "", None));
         }
-        out.push_str("\t@echo \"... rebuild_cache\"\n");
+        let _ = writeln!(out, "\t@{}", self.echo("... rebuild_cache", "", None));
         if testing {
-            out.push_str("\t@echo \"... test\"\n");
+            let _ = writeln!(out, "\t@{}", self.echo("... test", "", None));
         }
         let mut utility_names = std::collections::BTreeSet::new();
         let mut global_names = std::collections::BTreeSet::new();
@@ -5441,24 +5863,28 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             .chain(utility_names)
             .chain(project_names)
         {
-            let _ = writeln!(out, "\t@echo \"... {n}\"");
+            let _ = writeln!(out, "\t@{}", self.echo(&format!("... {n}"), "", None));
         }
         for o in help_objects {
-            let _ = writeln!(out, "\t@echo \"... {o}\"");
+            let _ = writeln!(out, "\t@{}", self.echo(&format!("... {o}"), "", None));
         }
-        let check_commands = check_build_system_commands(self.ctx, "CMakeFiles/Makefile.cmake", 0)
-            .iter()
-            .map(|command| format!("\t{cdroot}{command}\n"))
-            .collect::<String>();
+        let check_commands = cd_to_root(check_build_system_commands(
+            self.ctx,
+            "CMakeFiles/Makefile.cmake",
+            0,
+        ))
+        .iter()
+        .map(|command| format!("\t{command}\n"))
+        .collect::<String>();
         out.push_str(".PHONY : help\n\n\n\n#=============================================================================\n# Special targets to cleanup operation of make.\n\n");
         if regenerate {
             out.push_str(&format!("# Special rule to run CMake to check the build system integrity.\n# No rule that depends on this can have commands that come from listfiles\n# because they might be regenerated.\ncmake_check_build_system:\n{check_commands}.PHONY : cmake_check_build_system\n\n"));
         }
         let path = format!("{}/Makefile", self.ctx.interp.makefiles[dir].binary_dir);
         if dir == 0 {
-            let _ = crate::fsutil::write_generated(Path::new(&path), &out);
+            let _ = write_encoded_makefile_generated(self.ctx, Path::new(&path), &out);
         } else {
-            let _ = crate::fsutil::write_if_different(Path::new(&path), &out);
+            let _ = write_encoded_makefile(self.ctx, Path::new(&path), &out);
         }
     }
 
@@ -5524,7 +5950,11 @@ fn makefile_link_libraries(line: &super::link::LinkLine) -> String {
             if result.is_empty() {
                 result.push(' ');
             }
-            result.push_str(value);
+            if flavor().windows_shell && !value.starts_with(['/', '-']) {
+                result.push_str(&value.replace('/', "\\"));
+            } else {
+                result.push_str(value);
+            }
         }
         result
     }

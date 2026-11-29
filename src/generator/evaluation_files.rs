@@ -11,7 +11,6 @@
 //!   write the outputs, and report files produced by different commands.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::PermissionsExt;
 
 use super::ctx::GenCtx;
 use crate::interp::Interp;
@@ -202,7 +201,7 @@ pub fn generate(ctx: &GenCtx) {
             if permissions == 0
                 && let Ok(meta) = std::fs::metadata(&input_name)
             {
-                permissions = meta.permissions().mode() & 0o7777;
+                permissions = crate::platform::metadata_mode(&meta) & 0o7777;
             }
             match std::fs::read(&input_name) {
                 Ok(bytes) => {
@@ -317,7 +316,13 @@ pub fn generate(ctx: &GenCtx) {
                     }
                 }
                 let path = std::path::Path::new(&output);
-                if crate::fsutil::write_if_different(path, &text).is_err() {
+                // Binary when NEWLINE_STYLE gave the newline characters.
+                let written = if file.newline.is_empty() {
+                    crate::fsutil::write_if_different(path, &text)
+                } else {
+                    crate::fsutil::write_if_different_binary(path, &crate::bytes::encode(&text))
+                };
+                if written.is_err() {
                     ctx.error(
                         dir_backtrace.clone(),
                         format!("Could not open file for write in copy operation {output}"),
@@ -325,10 +330,7 @@ pub fn generate(ctx: &GenCtx) {
                     continue;
                 }
                 if permissions != 0 {
-                    let _ = std::fs::set_permissions(
-                        path,
-                        std::fs::Permissions::from_mode(permissions),
-                    );
+                    let _ = crate::platform::set_permissions(&output, permissions);
                 }
             }
         }

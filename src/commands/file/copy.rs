@@ -3,7 +3,6 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
 use std::time::Duration;
 
@@ -632,7 +631,7 @@ impl Copier {
         if copy {
             let _ = fs::remove_file(destination);
             let _ = mkdir(&filename_path(&unix_slashes(destination)));
-            symlink(target, destination)?;
+            crate::platform::create_symlink(target, destination)?;
         }
         Ok(())
     }
@@ -705,9 +704,9 @@ impl Copier {
             }
             if !self.always {
                 if let Ok(meta) = fs::metadata(destination) {
-                    let _ = fs::set_permissions(
+                    let _ = crate::platform::set_permissions(
                         destination,
-                        fs::Permissions::from_mode(meta.permissions().mode() | 0o200),
+                        crate::platform::metadata_mode(&meta) | 0o200,
                     );
                 }
                 if let Err(error) = copy_times(source, destination) {
@@ -778,7 +777,7 @@ impl Copier {
 
     fn set_permissions(&self, destination: &str, bits: u32) -> CmdResult {
         if bits != 0 {
-            if let Err(error) = fs::set_permissions(destination, fs::Permissions::from_mode(bits)) {
+            if let Err(error) = crate::platform::set_permissions(destination, bits) {
                 return err(format!(
                     "{} cannot set permissions on \"{destination}\": {}.",
                     self.name(),
@@ -806,7 +805,7 @@ fn source_mode(source: &str, requested: u32) -> u32 {
     if requested != 0 {
         requested
     } else {
-        fs::metadata(source).map_or(0, |meta| meta.permissions().mode())
+        crate::platform::get_permissions(source).unwrap_or(0)
     }
 }
 
@@ -832,13 +831,13 @@ fn mkdir_mode(path: &str, mode: Option<u32>) -> io::Result<()> {
         return if meta.is_dir() {
             Ok(())
         } else {
-            Err(io::Error::from_raw_os_error(libc::EEXIST))
+            Err(crate::platform::errno_error(libc::EEXIST))
         };
     }
     // KWSys creates each literal prefix, including directories before `..`.
     let create = |dir: &str| match fs::create_dir(dir) {
         Ok(()) => match mode {
-            Some(mode) => fs::set_permissions(dir, fs::Permissions::from_mode(mode)),
+            Some(mode) => crate::platform::set_permissions(dir, mode),
             None => Ok(()),
         },
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists && Path::new(dir).is_dir() => {

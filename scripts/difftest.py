@@ -23,8 +23,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-ORACLE = Path("/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
-DATA_ROOT = os.path.realpath("/tmp/cmake-rust-validation.hSLgEZHR/kitware")
+ORACLE = Path(
+    os.environ.get("CMAKE_RUST_ORACLE", "/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
+)
+DATA_ROOT = os.path.realpath(
+    os.environ.get("CMAKE_RUST_DATA_ROOT", "/tmp/cmake-rust-validation.hSLgEZHR/kitware")
+)
+TEST_PATH = os.environ.get("CMAKE_RUST_TEST_PATH", "/usr/bin:/bin")
 
 
 def run(binary, script, args, env_extra):
@@ -36,7 +41,7 @@ def run(binary, script, args, env_extra):
         if data.is_dir():
             shutil.copytree(data, work / "data", symlinks=True)
         env = {
-            "PATH": "/usr/bin:/bin",
+            "PATH": TEST_PATH,
             "HOME": str(work),
             "LANG": "C",
             "LC_ALL": "C",
@@ -55,9 +60,14 @@ def run(binary, script, args, env_extra):
         except subprocess.TimeoutExpired:
             code, out, err = "timeout", b"", b""
         def norm(data):
-            data = (data.replace(os.fsencode(work), b"<WORK>")
-                        .replace(os.fsencode(binary.parent.parent), b"<PREFIX>")
-                        .replace(os.fsencode(DATA_ROOT), b"<ROOT>"))
+            # Each path in its native and forward-slash spellings, longest
+            # first (CMake reports Windows paths with '/').
+            paths = ((work, b"<WORK>"), (binary.parent.parent, b"<PREFIX>"),
+                     (Path(DATA_ROOT), b"<ROOT>"))
+            for path, token in sorted(paths, key=lambda item: -len(os.fsencode(item[0]))):
+                native = os.fsencode(path)
+                for spelling in (native, native.replace(b"\\", b"/")):
+                    data = data.replace(spelling, token)
             # cmGeneratedFileStream temporaries end in a random hex suffix.
             return re.sub(rb"\.tmp[0-9a-f]{5}\b", b".tmp<R>", data)
         return code, norm(out), norm(err)

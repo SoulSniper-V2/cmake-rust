@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -33,6 +34,172 @@ struct SourceBreakpoint {
     line: i64,
     valid: bool,
 }
+
+#[cfg(windows)]
+mod pipe {
+    use std::ffi::CString;
+    use std::io::{self, Read, Write};
+
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, DUPLICATE_SAME_ACCESS, DuplicateHandle, INVALID_HANDLE_VALUE,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{PIPE_ACCESS_DUPLEX, ReadFile, WriteFile};
+    use windows_sys::Win32::System::Pipes::{
+        ConnectNamedPipe, CreateNamedPipeA, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE,
+        PIPE_UNLIMITED_INSTANCES,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+
+    /// Blocking byte-mode Windows named-pipe endpoint, matching the pipe
+    /// transport upstream's cmDebuggerPipeConnection uses on Windows.
+    pub struct PipeStream {
+        handle: windows_sys::Win32::Foundation::HANDLE,
+    }
+
+    unsafe impl Send for PipeStream {}
+    unsafe impl Sync for PipeStream {}
+
+    impl PipeStream {
+        fn new(handle: windows_sys::Win32::Foundation::HANDLE) -> Self {
+            Self { handle }
+        }
+
+        pub fn try_clone(&self) -> io::Result<Self> {
+            let process = unsafe { GetCurrentProcess() };
+            let mut duplicate = std::ptr::null_mut();
+            // SAFETY: process and handle are valid; duplicate is a valid out
+            // pointer and receives ownership of the new handle on success.
+            if unsafe {
+                DuplicateHandle(
+                    process,
+                    self.handle,
+                    process,
+                    &mut duplicate,
+                    0,
+                    0,
+                    DUPLICATE_SAME_ACCESS,
+                )
+            } == 0
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Self::new(duplicate))
+            }
+        }
+
+        pub fn shutdown(&self, _shutdown: std::net::Shutdown) -> io::Result<()> {
+            use windows_sys::Win32::System::Pipes::DisconnectNamedPipe;
+            // SAFETY: handle is a connected server endpoint. Disconnecting it
+            // wakes the blocked reader, which is what the Unix shutdown does.
+            if unsafe { DisconnectNamedPipe(self.handle) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        }
+    }
+
+    impl Drop for PipeStream {
+        fn drop(&mut self) {
+            // SAFETY: this object uniquely owns the handle.
+            unsafe { CloseHandle(self.handle) };
+        }
+    }
+
+    impl Read for PipeStream {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let mut count = 0u32;
+            // SAFETY: buffer is writable for its length and handle is valid.
+            if unsafe {
+                ReadFile(
+                    self.handle,
+                    buffer.as_mut_ptr(),
+                    buffer.len().min(u32::MAX as usize) as u32,
+                    &mut count,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(count as usize)
+            }
+        }
+    }
+
+    impl Write for PipeStream {
+        fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
+            let mut count = 0u32;
+            // SAFETY: buffer is readable for its length and handle is valid.
+            if unsafe {
+                WriteFile(
+                    self.handle,
+                    buffer.as_ptr(),
+                    buffer.len().min(u32::MAX as usize) as u32,
+                    &mut count,
+                    std::ptr::null_mut(),
+                )
+            } == 0
+            {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(count as usize)
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    pub struct PipeListener {
+        stream: PipeStream,
+    }
+
+    impl PipeListener {
+        pub fn bind(path: &str) -> io::Result<Self> {
+            let name = CString::new(crate::bytes::encode(path)).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "pipe path contains NUL")
+            })?;
+            // SAFETY: name is NUL-terminated and no security attributes are
+            // passed. 64 KiB in each direction matches libuv's pipe transport.
+            let handle = unsafe {
+                CreateNamedPipeA(
+                    name.as_ptr().cast(),
+                    PIPE_ACCESS_DUPLEX,
+                    PIPE_TYPE_BYTE | PIPE_READMODE_BYTE,
+                    PIPE_UNLIMITED_INSTANCES,
+                    65536,
+                    65536,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            if handle == INVALID_HANDLE_VALUE {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(Self {
+                    stream: PipeStream::new(handle),
+                })
+            }
+        }
+
+        pub fn accept(&self) -> io::Result<(PipeStream, ())> {
+            // SAFETY: this listener owns a valid named-pipe server handle.
+            if unsafe { ConnectNamedPipe(self.stream.handle, std::ptr::null_mut()) } == 0 {
+                let error = io::Error::last_os_error();
+                // ERROR_PIPE_CONNECTED means a client arrived before the call.
+                if error.raw_os_error() != Some(535) {
+                    return Err(error);
+                }
+            }
+            self.stream.try_clone().map(|stream| (stream, ()))
+        }
+    }
+}
+
+#[cfg(windows)]
+use pipe::{PipeListener as UnixListener, PipeStream as UnixStream};
 
 struct FunctionLocation {
     start: i64,

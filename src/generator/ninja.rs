@@ -247,16 +247,25 @@ pub fn write_build(out: &mut String, build: &Build, command_line_limit: i64) -> 
 /// `cmSystemTools::CalculateCommandLineLengthLimit` on Linux:
 /// min(MAX_ARG_STRLEN = PAGE_SIZE * 32, ARG_MAX - 1000).
 pub fn command_line_length_limit() -> i64 {
-    // SAFETY: sysconf is always safe to call.
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as i64;
-    let mut limit = page * 32;
-    // SAFETY: as above.
-    let arg_max = unsafe { libc::sysconf(libc::_SC_ARG_MAX) } as i64;
-    if arg_max != -1 {
-        let arg_max = if arg_max < 1000 { 0 } else { arg_max - 1000 };
-        limit = limit.min(arg_max);
+    #[cfg(windows)]
+    {
+        // cmSystemTools::CalculateCommandLineLengthLimit: cmd.exe's 8191
+        // WCHAR limit is the constraining command line length on Windows.
+        8191
     }
-    limit
+    #[cfg(unix)]
+    {
+        // SAFETY: sysconf is always safe to call.
+        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as i64;
+        let mut limit = page * 32;
+        // SAFETY: as above.
+        let arg_max = unsafe { libc::sysconf(libc::_SC_ARG_MAX) } as i64;
+        if arg_max != -1 {
+            let arg_max = if arg_max < 1000 { 0 } else { arg_max - 1000 };
+            limit = limit.min(arg_max);
+        }
+        limit
+    }
 }
 
 /// What a dependency on a target means (`cmNinjaTargetDepends`).

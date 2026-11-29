@@ -1,11 +1,16 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::io::{self, Read};
+#[cfg(unix)]
 use std::os::fd::AsRawFd;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(unix)]
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+#[cfg(windows)]
+use std::sync::mpsc::Receiver;
 use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -129,20 +134,58 @@ pub(super) fn executable(name: &str, dir: &Path, config: &str, log: &mut Log) ->
         }
     }
     for attempt in &attempts {
+        #[cfg(unix)]
         if dir.join(attempt).is_file() {
             return collapse_full_path(attempt, &dir.to_string_lossy());
+        }
+        #[cfg(windows)]
+        {
+            // cmCTestTestHandler::FindExecutable tries the exact name and
+            // then the platform executable extension for every attempted
+            // configuration path.
+            for candidate in [attempt.clone(), format!("{attempt}.exe")] {
+                if dir.join(&candidate).is_file() {
+                    return collapse_full_path(&candidate, &dir.to_string_lossy());
+                }
+            }
         }
     }
     if path.is_empty()
         && let Some(paths) = std::env::var_os("PATH")
     {
         for entry in std::env::split_paths(&paths) {
-            let candidate = dir.join(entry).join(basename);
-            if candidate
-                .metadata()
-                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+            #[cfg(unix)]
             {
-                return collapse_full_path(&candidate.to_string_lossy(), &dir.to_string_lossy());
+                let candidate = dir.join(entry).join(basename);
+                if candidate
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+                {
+                    return collapse_full_path(
+                        &candidate.to_string_lossy(),
+                        &dir.to_string_lossy(),
+                    );
+                }
+            }
+            #[cfg(windows)]
+            {
+                // kwsys FindProgram tries .com, then .exe, then the bare
+                // name in every PATH entry. Quotes are stripped from PATH
+                // entries on Windows.
+                let entry = entry.to_string_lossy().replace('"', "");
+                for candidate in [
+                    format!("{basename}.com"),
+                    format!("{basename}.exe"),
+                    basename.to_owned(),
+                ] {
+                    let candidate = dir.join(&entry).join(candidate);
+                    if candidate.is_file() {
+                        return collapse_full_path(
+                            &candidate.to_string_lossy(),
+                            &dir.to_string_lossy(),
+                        );
+                    }
+                }
             }
         }
     }
@@ -150,7 +193,10 @@ pub(super) fn executable(name: &str, dir: &Path, config: &str, log: &mut Log) ->
         "Could not find executable {name}\nLooked in the following places:\n"
     ));
     for attempt in attempts {
+        #[cfg(unix)]
         log.output(&format!("{attempt}\n{attempt}\n"));
+        #[cfg(windows)]
+        log.output(&format!("{attempt}\n{attempt}.exe\n"));
     }
     String::new()
 }
@@ -247,7 +293,7 @@ fn environment(test: &Test, options: &Options) -> Result<Environment, Vec<String
                 let separator = if current.is_empty() || op.starts_with("string") {
                     ""
                 } else if op.starts_with("path") {
-                    ":"
+                    if cfg!(windows) { ";" } else { ":" }
                 } else {
                     ";"
                 };
@@ -280,6 +326,7 @@ fn environment(test: &Test, options: &Options) -> Result<Environment, Vec<String
     Ok(base)
 }
 
+#[cfg(unix)]
 pub(super) fn timeout_signal(name: &str) -> Option<i32> {
     match name {
         "SIGINT" => Some(libc::SIGINT),
@@ -291,10 +338,17 @@ pub(super) fn timeout_signal(name: &str) -> Option<i32> {
     }
 }
 
+/// TIMEOUT_SIGNAL_NAME is not supported on Windows.
+#[cfg(windows)]
+pub(super) fn timeout_signal(_name: &str) -> Option<i32> {
+    None
+}
+
 pub(super) fn property_errors(test: &Test) -> String {
     test.property_errors.join("\n")
 }
 
+#[cfg(unix)]
 pub(super) fn processors_available() -> BTreeSet<usize> {
     // SAFETY: the mask is initialized before use and sched_getaffinity writes
     // at most size_of::<cpu_set_t>() bytes into it.
@@ -307,6 +361,25 @@ pub(super) fn processors_available() -> BTreeSet<usize> {
             .filter(|cpu| libc::CPU_ISSET(*cpu, &set))
             .collect()
     }
+}
+
+/// `cmAffinity::GetProcessorsAvailable` through GetProcessAffinityMask.
+#[cfg(windows)]
+pub(super) fn processors_available() -> BTreeSet<usize> {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask};
+
+    let mut process_mask = 0usize;
+    let mut system_mask = 0usize;
+    // SAFETY: both masks are valid output objects for the current process.
+    if unsafe { GetProcessAffinityMask(GetCurrentProcess(), &mut process_mask, &mut system_mask) }
+        == 0
+    {
+        return BTreeSet::new();
+    }
+    // libuv's uv_cpumask_size is sizeof(DWORD_PTR) * 8 on Windows.
+    (0..usize::BITS as usize)
+        .filter(|cpu| process_mask & (1usize << cpu) != 0)
+        .collect()
 }
 
 fn environment_measurement(test: &Test, resource_env: &BTreeMap<String, String>) -> String {
@@ -405,6 +478,150 @@ fn environment_measurement(test: &Test, resource_env: &BTreeMap<String, String>)
         lines.push("#CTEST_RESOURCE_GROUP_COUNT=".into());
     }
     lines.join("\n")
+}
+
+enum ChildOutput {
+    #[cfg(unix)]
+    Pipe(std::io::PipeReader),
+    #[cfg(windows)]
+    Channel(Receiver<PipeMessage>),
+}
+
+#[cfg(windows)]
+enum PipeMessage {
+    Data(Vec<u8>),
+    End,
+}
+
+enum OutputPoll {
+    Data(usize),
+    End,
+    Wait,
+}
+
+/// Reads available output, waiting at most `wait` when none is ready.
+fn poll_output(reader: &mut ChildOutput, buffer: &mut [u8], wait: Duration) -> OutputPoll {
+    #[cfg(unix)]
+    {
+        let ChildOutput::Pipe(reader) = reader;
+        match reader.read(buffer) {
+            Ok(0) => OutputPoll::End,
+            Ok(len) => OutputPoll::Data(len),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                std::thread::sleep(wait);
+                OutputPoll::Wait
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => OutputPoll::Wait,
+            Err(_) => OutputPoll::End,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let ChildOutput::Channel(receiver) = reader;
+        match receiver.recv_timeout(wait) {
+            Ok(PipeMessage::Data(data)) => {
+                let len = data.len().min(buffer.len());
+                buffer[..len].copy_from_slice(&data[..len]);
+                OutputPoll::Data(len)
+            }
+            Ok(PipeMessage::End) => OutputPoll::End,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => OutputPoll::Wait,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => OutputPoll::End,
+        }
+    }
+}
+
+/// Assign a child to libuv's kill-on-parent-close job object equivalent.
+#[cfg(windows)]
+fn assign_to_job(pid: u32) {
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SET_QUOTA, PROCESS_TERMINATE,
+    };
+
+    static JOB: OnceLock<usize> = OnceLock::new();
+    let job = *JOB.get_or_init(|| {
+        // SAFETY: null attributes/name create an unnamed job object.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return 0;
+        }
+        let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: job is live and info is a valid input object of the given size.
+        if unsafe {
+            SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        } == 0
+        {
+            unsafe { CloseHandle(job) };
+            return 0;
+        }
+        job as usize
+    });
+    if job == 0 {
+        return;
+    }
+    // SAFETY: OpenProcess only queries the operating system.
+    let process = unsafe { OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, 0, pid) };
+    if process.is_null() {
+        return;
+    }
+    // As in libuv, failure (usually because the parent is already in an
+    // incompatible job) is intentionally ignored.
+    // SAFETY: both handles are live; process is closed before returning.
+    unsafe {
+        AssignProcessToJobObject(job as _, process);
+        CloseHandle(process);
+    }
+}
+
+/// Set the process affinity chosen by cmCTestMultiProcessHandler. The
+/// selected CPUs come from GetProcessAffinityMask, so validation cannot fail;
+/// libuv applies the mask while the child is suspended, which Rust's process
+/// API cannot express. Applying it immediately after spawn is the closest
+/// behavior available without reimplementing CreateProcess.
+#[cfg(windows)]
+fn set_child_affinity(pid: u32, affinity: &[usize]) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        GetProcessAffinityMask, OpenProcess, PROCESS_SET_INFORMATION, SetProcessAffinityMask,
+    };
+
+    // SAFETY: OpenProcess only queries the operating system.
+    let process = unsafe { OpenProcess(PROCESS_SET_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return;
+    }
+    let mut old_mask = 0usize;
+    let mut system_mask = 0usize;
+    let mut mask = 0usize;
+    for cpu in affinity {
+        if *cpu < usize::BITS as usize {
+            mask |= 1usize << cpu;
+        }
+    }
+    // SAFETY: process is open and all mask pointers are valid output objects.
+    unsafe {
+        if mask != 0
+            && GetProcessAffinityMask(process, &mut old_mask, &mut system_mask) != 0
+            && mask & !old_mask == 0
+        {
+            SetProcessAffinityMask(process, mask);
+        }
+        CloseHandle(process);
+    }
 }
 
 pub(super) struct Invocation {
@@ -619,17 +836,21 @@ impl Invocation {
         });
     }
 
-    fn start_child(&self) -> io::Result<(std::process::Child, std::io::PipeReader)> {
+    fn start_child(&self) -> io::Result<(std::process::Child, ChildOutput)> {
         let (reader, writer) = std::io::pipe()?;
-        let fd = reader.as_raw_fd();
-        // SAFETY: reader is valid for both fcntl calls; only its read end is nonblocking.
-        unsafe {
-            let flags = libc::fcntl(fd, libc::F_GETFL);
-            if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
-                return Err(io::Error::last_os_error());
+        #[cfg(unix)]
+        {
+            let fd = reader.as_raw_fd();
+            // SAFETY: reader is valid for both fcntl calls; only its read end is nonblocking.
+            unsafe {
+                let flags = libc::fcntl(fd, libc::F_GETFL);
+                if flags == -1 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) == -1 {
+                    return Err(io::Error::last_os_error());
+                }
             }
         }
         let mut command = Command::new(&self.exe);
+        #[cfg(unix)]
         if !self.affinity.is_empty() {
             let affinity = self.affinity.clone();
             // SAFETY: this runs in the single-threaded child after fork and
@@ -654,8 +875,9 @@ impl Invocation {
             .current_dir(&self.dir)
             .stdin(Stdio::inherit())
             .stdout(writer.try_clone()?)
-            .stderr(writer)
-            .process_group(0);
+            .stderr(writer);
+        #[cfg(unix)]
+        command.process_group(0);
         for (name, value) in &self.env {
             if let Some(value) = value {
                 command.env(name, value);
@@ -663,7 +885,47 @@ impl Invocation {
                 command.env_remove(name);
             }
         }
-        command.spawn().map(|child| (child, reader))
+        let child = command.spawn()?;
+        #[cfg(unix)]
+        {
+            Ok((child, ChildOutput::Pipe(reader)))
+        }
+        #[cfg(windows)]
+        {
+            assign_to_job(child.id());
+            if !self.affinity.is_empty() {
+                set_child_affinity(child.id(), &self.affinity);
+            }
+            // Windows anonymous pipes have no fcntl-style nonblocking read
+            // mode. libuv uses threaded/overlapped pipe reads; use a small
+            // reader thread and poll its channel from the timeout loop.
+            let (pipe_send, pipe_recv) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mut reader = reader;
+                let mut buffer = [0u8; 8192];
+                loop {
+                    match reader.read(&mut buffer) {
+                        Ok(0) => {
+                            let _ = pipe_send.send(PipeMessage::End);
+                            break;
+                        }
+                        Ok(len) => {
+                            if pipe_send
+                                .send(PipeMessage::Data(buffer[..len].to_vec()))
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(_) => {
+                            let _ = pipe_send.send(PipeMessage::End);
+                            break;
+                        }
+                    }
+                }
+            });
+            Ok((child, ChildOutput::Channel(pipe_recv)))
+        }
     }
 
     fn run(self, test: &Test, send: &Sender<Event>) -> ResultData {
@@ -710,9 +972,13 @@ impl Invocation {
         let mut buffer = [0; 8192];
         while !eof || status.is_none() {
             if !eof {
-                match reader.read(&mut buffer) {
-                    Ok(0) => eof = true,
-                    Ok(len) => {
+                // Wake in time to enforce the timeout at its deadline, like
+                // upstream's select() on the remaining interval.
+                let remaining = timeout - timeout_start.elapsed().as_secs_f64();
+                let wait = Duration::from_secs_f64(remaining.clamp(0.0, 0.002));
+                match poll_output(&mut reader, &mut buffer, wait) {
+                    OutputPoll::End => eof = true,
+                    OutputPoll::Data(len) => {
                         if let Some(alternate) = output.read(&buffer[..len]) {
                             timeout = alternate;
                             measurement_start = Instant::now();
@@ -720,14 +986,7 @@ impl Invocation {
                             alternate_used = true;
                         }
                     }
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                        // Wake in time to enforce the timeout at its deadline,
-                        // like upstream's select() on the remaining interval.
-                        let remaining = timeout - timeout_start.elapsed().as_secs_f64();
-                        std::thread::sleep(Duration::from_secs_f64(remaining.clamp(0.0, 0.002)));
-                    }
-                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-                    Err(_) => eof = true,
+                    OutputPoll::Wait => {}
                 }
             } else {
                 std::thread::sleep(Duration::from_millis(2));
@@ -745,19 +1004,25 @@ impl Invocation {
                     && !self.stop_at_timeout
                     && let Some((name, number, grace)) = &self.signal
                 {
+                    #[cfg(unix)]
                     // SAFETY: pid identifies the current child.
                     unsafe {
                         libc::kill(pid, *number);
                     }
                     timeout_signal = Some(name.clone());
+                    #[cfg(windows)]
+                    let _ = number;
                     timeout_start = Instant::now();
                     timeout = *grace;
                 } else {
                     if status.is_none() {
+                        #[cfg(unix)]
                         // SAFETY: the outstanding child leads its own process group.
                         unsafe {
                             libc::kill(-pid, libc::SIGKILL);
                         }
+                        #[cfg(windows)]
+                        crate::platform::terminate_process_tree(pid as u32);
                     }
                     // cmProcess::OnTimeout resets the pipe reader when the
                     // timeout expires, discarding output still buffered in
@@ -896,6 +1161,69 @@ impl<'a> ProcessOutput<'a> {
     }
 }
 
+#[cfg(unix)]
+fn exit_fault(status: &std::process::ExitStatus) -> Option<&'static str> {
+    status.signal().map(|signal| match signal {
+        libc::SIGSEGV | libc::SIGBUS => "SEGFAULT",
+        libc::SIGILL => "ILLEGAL",
+        libc::SIGINT => "INTERRUPT",
+        libc::SIGFPE => "NUMERICAL",
+        libc::SIGABRT => "Subprocess aborted",
+        libc::SIGKILL => "Subprocess killed",
+        _ => "OTHER_FAULT",
+    })
+}
+
+/// `cmProcess::GetExitException` for Windows exception exit statuses.
+#[cfg(windows)]
+fn exit_fault(status: &std::process::ExitStatus) -> Option<&'static str> {
+    use windows_sys::Win32::Foundation::{
+        STATUS_ACCESS_VIOLATION, STATUS_ARRAY_BOUNDS_EXCEEDED, STATUS_CONTROL_C_EXIT,
+        STATUS_FLOAT_DENORMAL_OPERAND, STATUS_FLOAT_DIVIDE_BY_ZERO, STATUS_FLOAT_INEXACT_RESULT,
+        STATUS_FLOAT_INVALID_OPERATION, STATUS_FLOAT_OVERFLOW, STATUS_FLOAT_STACK_CHECK,
+        STATUS_FLOAT_UNDERFLOW, STATUS_ILLEGAL_INSTRUCTION, STATUS_IN_PAGE_ERROR,
+        STATUS_INTEGER_DIVIDE_BY_ZERO, STATUS_INTEGER_OVERFLOW, STATUS_INVALID_DISPOSITION,
+        STATUS_INVALID_HANDLE, STATUS_NONCONTINUABLE_EXCEPTION, STATUS_PRIVILEGED_INSTRUCTION,
+        STATUS_STACK_OVERFLOW,
+    };
+
+    let code = status.code()? as u32;
+    if code & 0xF000_0000 != 0xC000_0000 {
+        return None;
+    }
+    Some(match code {
+        x if x == STATUS_ACCESS_VIOLATION as u32
+            || x == STATUS_IN_PAGE_ERROR as u32
+            || x == STATUS_INVALID_HANDLE as u32
+            || x == STATUS_NONCONTINUABLE_EXCEPTION as u32
+            || x == STATUS_INVALID_DISPOSITION as u32
+            || x == STATUS_ARRAY_BOUNDS_EXCEEDED as u32
+            || x == STATUS_STACK_OVERFLOW as u32 =>
+        {
+            "SEGFAULT"
+        }
+        x if x == STATUS_FLOAT_DENORMAL_OPERAND as u32
+            || x == STATUS_FLOAT_DIVIDE_BY_ZERO as u32
+            || x == STATUS_FLOAT_INEXACT_RESULT as u32
+            || x == STATUS_FLOAT_INVALID_OPERATION as u32
+            || x == STATUS_FLOAT_OVERFLOW as u32
+            || x == STATUS_FLOAT_STACK_CHECK as u32
+            || x == STATUS_FLOAT_UNDERFLOW as u32
+            || x == STATUS_INTEGER_DIVIDE_BY_ZERO as u32
+            || x == STATUS_INTEGER_OVERFLOW as u32 =>
+        {
+            "NUMERICAL"
+        }
+        x if x == STATUS_CONTROL_C_EXIT as u32 => "INTERRUPT",
+        x if x == STATUS_ILLEGAL_INSTRUCTION as u32
+            || x == STATUS_PRIVILEGED_INSTRUCTION as u32 =>
+        {
+            "ILLEGAL"
+        }
+        _ => "OTHER_FAULT",
+    })
+}
+
 fn classify(
     test: &Test,
     output: &str,
@@ -944,16 +1272,8 @@ fn classify(
     let mut completion = String::from("Completed");
     let result = if expired {
         Status::Timeout
-    } else if let Some(signal) = status.signal() {
-        Status::Signal(match signal {
-            libc::SIGSEGV | libc::SIGBUS => "SEGFAULT",
-            libc::SIGILL => "ILLEGAL",
-            libc::SIGINT => "INTERRUPT",
-            libc::SIGFPE => "NUMERICAL",
-            libc::SIGABRT => "Subprocess aborted",
-            libc::SIGKILL => "Subprocess killed",
-            _ => "OTHER_FAULT",
-        })
+    } else if let Some(signal) = exit_fault(&status) {
+        Status::Signal(signal)
     } else {
         let code = status.code().unwrap_or(-1);
         let skip_code = test

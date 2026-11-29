@@ -864,18 +864,13 @@ pub(super) fn stop_time(text: &str) -> Option<SystemTime> {
     {
         return None;
     }
-    let now = unsafe { libc::time(std::ptr::null_mut()) };
-    let mut gm_tm: libc::tm = unsafe { std::mem::zeroed() };
-    let mut local_tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: now is a valid time_t and both tm values are writable.
-    unsafe {
-        libc::gmtime_r(&now, &mut gm_tm);
-        libc::localtime_r(&now, &mut local_tm);
-    }
+    let now = crate::timeutil::time();
+    let mut gm_tm = crate::timeutil::gmtime(now)?;
+    let mut local_tm = crate::timeutil::localtime(now)?;
     let gm_hour = gm_tm.tm_hour;
-    // SAFETY: gm_tm is a valid tm.  As upstream does, mktime interprets
+    // As upstream does, mktime interprets
     // the UTC broken-down time in the local timezone to infer date wrap.
-    let gm_time = unsafe { libc::mktime(&mut gm_tm) };
+    let gm_time = crate::timeutil::mktime(&mut gm_tm);
     let local_hour = local_tm.tm_hour;
     let mut offset_hours = local_hour - gm_hour;
     if gm_time > now && gm_hour < local_hour {
@@ -891,8 +886,7 @@ pub(super) fn stop_time(text: &str) -> Option<SystemTime> {
     // cm_get_date treats a numeric +HH00 zone as seconds west of UTC.
     // Since upstream formats the signed whole-hour offset in the input,
     // the UTC conversion adds the negated offset to the local civil time.
-    // SAFETY: local_tm is a valid tm for timegm.
-    let civil = unsafe { libc::timegm(&mut local_tm) };
+    let civil = crate::timeutil::timegm(&mut local_tm);
     if civil < 0 {
         return None;
     }

@@ -20,7 +20,11 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from difftest import DATA_ROOT, ORACLE, ROOT
+from difftest import DATA_ROOT, ORACLE, ROOT, TEST_PATH
+
+
+class Unrepresentable(Exception):
+    """A case argument that the platform cannot pass on a command line."""
 
 
 def run(binary, case, *, oracle):
@@ -31,15 +35,24 @@ def run(binary, case, *, oracle):
             if isinstance(value, dict) and "hex" in value:
                 # os.fsdecode uses surrogateescape on POSIX, so subprocess
                 # encodes the argument back to the exact original bytes.
-                return os.fsdecode(bytes.fromhex(value["hex"]))
+                try:
+                    return os.fsdecode(bytes.fromhex(value["hex"]))
+                except UnicodeDecodeError as error:
+                    # Windows command lines are UTF-16: a non-UTF-8 byte
+                    # argument cannot reach either executable.
+                    raise Unrepresentable(str(error)) from None
             return value.replace("{work}", str(work)).replace("{cmake}", str(binary))
 
         def normalize(data):
-            data = (data.replace(os.fsencode(binary), b"<CMAKE>")
-                        .replace(os.fsencode(binary.parent.parent), b"<PREFIX>")
-                        .replace(os.fsencode(work), b"<WORK>")
-                        .replace(os.fsencode(work).replace(b"/", b"\\"), b"<WORK>")
-                        .replace(os.fsencode(DATA_ROOT), b"<ROOT>"))
+            # Each path in both spellings: native and with forward slashes
+            # (CMake reports Windows paths with '/').
+            # Longest first, so a path inside another is not split by it.
+            paths = ((binary, b"<CMAKE>"), (binary.parent.parent, b"<PREFIX>"),
+                     (work, b"<WORK>"), (Path(DATA_ROOT), b"<ROOT>"))
+            for path, token in sorted(paths, key=lambda item: -len(os.fsencode(item[0]))):
+                native = os.fsencode(path)
+                for spelling in (native, native.replace(b"\\", b"/"), native.replace(b"/", b"\\")):
+                    data = data.replace(spelling, token)
             # cmGeneratedFileStream temporaries end in a random hex suffix.
             return re.sub(rb"\.tmp[0-9a-f]{5}\b", b".tmp<R>", data)
 
@@ -60,7 +73,7 @@ def run(binary, case, *, oracle):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.symlink_to(expand(target))
         env = {
-            "PATH": "/usr/bin:/bin",
+            "PATH": TEST_PATH,
             "HOME": str(work),
             "LANG": "C",
             "LC_ALL": "C",
@@ -79,6 +92,10 @@ def run(binary, case, *, oracle):
                 )
             except subprocess.TimeoutExpired:
                 result[f"step {index}"] = "timeout"
+                continue
+            except OSError as error:
+                # For example an earlier step removed this step's cwd.
+                result[f"step {index}"] = f"spawn error: {error.strerror}"
                 continue
             # Configure/generate wall time is the one nondeterministic field
             # of a project run; RunCMake's expectations accept any value too.
@@ -134,13 +151,21 @@ def main():
 
     def compare(item):
         name, case = item
-        return name, run(args.oracle.resolve(), case, oracle=True), run(
-            args.candidate.resolve(), case, oracle=False
-        )
+        try:
+            return name, run(args.oracle.resolve(), case, oracle=True), run(
+                args.candidate.resolve(), case, oracle=False
+            )
+        except Unrepresentable:
+            return name, None, None
 
     failures = 0
+    skipped = 0
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         for name, expected, actual in pool.map(compare, cases):
+            if expected is None:
+                skipped += 1
+                print(f"SKIP {name} (argument not representable on this platform)")
+                continue
             failed = expected != actual or any(value == "timeout" for value in actual.values())
             failures += failed
             print(f"{'FAIL' if failed else 'PASS'} {name}")
@@ -160,7 +185,8 @@ def main():
                             print(f"    {line}")
                     else:
                         print(f"    oracle={before!r}\n    candidate={after!r}")
-    print(f"{len(cases) - failures}/{len(cases)} passed")
+    note = f" ({skipped} skipped)" if skipped else ""
+    print(f"{len(cases) - skipped - failures}/{len(cases) - skipped} passed{note}")
     return bool(failures)
 
 

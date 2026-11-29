@@ -65,48 +65,24 @@ fn parse_epoch(text: &str) -> Option<i64> {
 }
 
 fn current_time() -> (i64, u32) {
-    let mut tv = libc::timeval {
-        tv_sec: 0,
-        tv_usec: 0,
-    };
-    // SAFETY: `tv` is a valid out pointer.
-    unsafe { libc::gettimeofday(&mut tv, std::ptr::null_mut()) };
-    (tv.tv_sec, tv.tv_usec as u32)
+    crate::timeutil::now_unix_micros()
 }
 
 fn break_down(time: i64, utc: bool) -> Option<libc::tm> {
-    let raw = time as libc::time_t;
-    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-    // SAFETY: `tm` is a valid out pointer; the *_r functions write to it.
-    let ptr = unsafe {
-        if utc {
-            libc::gmtime_r(&raw, &mut tm)
-        } else {
-            libc::localtime_r(&raw, &mut tm)
-        }
-    };
-    if ptr.is_null() { None } else { Some(tm) }
+    if utc {
+        crate::timeutil::gmtime(time)
+    } else {
+        crate::timeutil::localtime(time)
+    }
 }
 
 /// `strftime` into a 16-byte buffer for one `%X` component.
 fn strftime_component(tm: &libc::tm, flag: u8) -> String {
     let format = CString::new(format!("%{}", flag as char)).unwrap();
-    let mut buffer = [0u8; 16];
-    // SAFETY: `format` is NUL-terminated, `tm` is a valid struct tm, and the
-    // buffer is 16 bytes.
-    let size = unsafe {
-        libc::strftime(
-            buffer.as_mut_ptr() as *mut libc::c_char,
-            buffer.len(),
-            format.as_ptr(),
-            tm,
-        )
-    };
-    crate::bytes::decode(&buffer[..size.min(buffer.len())])
+    crate::bytes::decode(&crate::timeutil::strftime(&format, tm))
 }
-
 /// `cmTimestamp::CreateTimestampFromTimeT`.
-fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
+pub(crate) fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
     let format = if format.is_empty() {
         if utc {
             "%Y-%m-%dT%H:%M:%SZ".to_owned()
@@ -130,7 +106,14 @@ fn create_timestamp(time: i64, micros: u32, format: &str, utc: bool) -> String {
             // unknown flags pass through as literal "%X".
             match c2 {
                 b'a' | b'A' | b'b' | b'B' | b'd' | b'H' | b'I' | b'j' | b'm' | b'M' | b'S'
-                | b'U' | b'V' | b'w' | b'y' | b'Y' | b'%' | b'Z' | b'z' => {
+                | b'U' | b'V' | b'w' | b'y' | b'Y' | b'%' => {
+                    result.extend_from_slice(strftime_component(&tm, c2).as_bytes());
+                }
+                // Without glibc, 'struct tm' may not carry the time zone, so
+                // upstream hard-codes the UTC result of %Z and %z.
+                b'Z' if utc && !cfg!(target_env = "gnu") => result.extend_from_slice(b"GMT"),
+                b'z' if utc && !cfg!(target_env = "gnu") => result.extend_from_slice(b"+0000"),
+                b'Z' | b'z' => {
                     result.extend_from_slice(strftime_component(&tm, c2).as_bytes());
                 }
                 b's' => {
@@ -215,12 +198,14 @@ pub fn handle_timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
 // RANDOM (`HandleRandomCommand` + glibc rand())
 
 /// glibc `random()` TYPE_3 generator (what `rand()`/`srand()` use).
+#[cfg(not(windows))]
 struct GlibcRand {
     state: [u32; 31],
     fptr: usize,
     rptr: usize,
 }
 
+#[cfg(not(windows))]
 impl GlibcRand {
     fn new(seed: u32) -> GlibcRand {
         let mut state = [0u32; 31];
@@ -266,9 +251,37 @@ impl GlibcRand {
     }
 }
 
+/// The Microsoft C runtime `rand()`/`srand()` (the MSVC build's generator):
+/// a 32-bit LCG returning bits 16..30, with `RAND_MAX` 0x7fff.
+#[cfg(windows)]
+struct MsvcRand {
+    state: u32,
+}
+
+#[cfg(windows)]
+impl MsvcRand {
+    fn new(seed: u32) -> MsvcRand {
+        MsvcRand { state: seed }
+    }
+
+    fn next(&mut self) -> u32 {
+        self.state = self.state.wrapping_mul(214_013).wrapping_add(2_531_011);
+        (self.state >> 16) & 0x7fff
+    }
+}
+
+#[cfg(windows)]
+type CRand = MsvcRand;
+#[cfg(windows)]
+const RAND_MAX: f64 = 32_767.0;
+#[cfg(not(windows))]
+type CRand = GlibcRand;
+#[cfg(not(windows))]
+const RAND_MAX: f64 = 2_147_483_647.0;
+
 thread_local! {
     /// The `static bool seeded` + global `rand()` state.
-    static RAND_STATE: RefCell<Option<GlibcRand>> = const { RefCell::new(None) };
+    static RAND_STATE: RefCell<Option<CRand>> = const { RefCell::new(None) };
 }
 
 fn random_seed() -> u32 {
@@ -334,16 +347,12 @@ pub fn handle_random(interp: &mut Interp, args: &[String]) -> CmdResult {
     RAND_STATE.with(|state| {
         let mut slot = state.borrow_mut();
         if slot.is_none() || force_seed {
-            *slot = Some(GlibcRand::new(if force_seed {
-                seed
-            } else {
-                random_seed()
-            }));
+            *slot = Some(CRand::new(if force_seed { seed } else { random_seed() }));
         }
         let rand = slot.as_mut().unwrap();
         let mut bytes = Vec::with_capacity(length as usize);
         for _ in 0..length {
-            let idx = (sizeof_alphabet * f64::from(rand.next()) / (2_147_483_647.0 + 1.0)) as usize;
+            let idx = (sizeof_alphabet * f64::from(rand.next()) / (RAND_MAX + 1.0)) as usize;
             bytes.push(alphabet[idx]);
         }
         result = crate::bytes::decode(&bytes);

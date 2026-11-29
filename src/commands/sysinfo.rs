@@ -119,6 +119,25 @@ fn site_name(interp: &mut Interp, args: &[String]) -> CmdResult {
     let command = interp
         .read_definition("HOSTNAME")
         .unwrap_or_else(find_hostname_program);
+    // Windows: the ComputerName registry value; no hostname command runs.
+    #[cfg(windows)]
+    {
+        let _ = command;
+        let name = crate::platform::read_registry_value(
+            "HKEY_LOCAL_MACHINE\\System\\CurrentControlSet\\Control\\ComputerName\\ComputerName;ComputerName",
+            crate::platform::KeyWow64::Default,
+        )
+        .unwrap_or_else(|| "unknown".to_owned());
+        interp.add_cache_def(
+            output,
+            Some(&name),
+            Some("Name of the computer/site where compile is being run"),
+            CacheType::String,
+            false,
+        );
+        return Ok(());
+    }
+    #[cfg_attr(windows, allow(unreachable_code))]
     let name = if is_off(&command) {
         None
     } else {
@@ -147,6 +166,7 @@ fn site_name(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn find_hostname_program() -> String {
+    #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;
 
     let search = std::env::var_os("PATH").unwrap_or_default();
@@ -163,10 +183,30 @@ fn find_hostname_program() -> String {
             .into_iter()
             .map(std::path::PathBuf::from),
         )
-        .map(|dir| dir.join("hostname"))
+        .map(|dir| {
+            #[cfg(windows)]
+            {
+                dir.join("hostname.exe")
+            }
+            #[cfg(unix)]
+            {
+                dir.join("hostname")
+            }
+        })
         .find(|path| {
-            path.metadata()
-                .is_ok_and(|info| info.is_file() && info.permissions().mode() & 0o111 != 0)
+            path.metadata().is_ok_and(|info| {
+                if !info.is_file() {
+                    return false;
+                }
+                #[cfg(unix)]
+                {
+                    info.permissions().mode() & 0o111 != 0
+                }
+                #[cfg(windows)]
+                {
+                    true
+                }
+            })
         })
         .map(|path| path.to_string_lossy().into_owned())
         .unwrap_or_default()
@@ -504,6 +544,7 @@ pub(crate) fn instrumentation_static_info() -> serde_json::Value {
 }
 
 impl HostInformation {
+    #[cfg(unix)]
     fn read() -> Self {
         let mut info = Self::default();
         // SAFETY: uname writes a complete utsname on success. Its fields
@@ -571,6 +612,111 @@ impl HostInformation {
         info
     }
 
+    #[cfg(windows)]
+    fn read() -> Self {
+        use windows_sys::Win32::System::SystemInformation::{
+            ComputerNameDnsFullyQualified, ComputerNamePhysicalDnsHostname, GetComputerNameExA,
+            GetLogicalProcessorInformation, GetSystemInfo, GlobalMemoryStatusEx, MEMORYSTATUSEX,
+            RelationProcessorCore, SYSTEM_INFO, SYSTEM_LOGICAL_PROCESSOR_INFORMATION,
+        };
+        use windows_sys::Win32::System::Threading::{
+            IsProcessorFeaturePresent, PF_MMX_INSTRUCTIONS_AVAILABLE,
+            PF_XMMI_INSTRUCTIONS_AVAILABLE, PF_XMMI64_INSTRUCTIONS_AVAILABLE,
+        };
+
+        let mut info = Self::default();
+        let computer_name = |kind| -> String {
+            let mut size = 0u32;
+            // SAFETY: null output is valid when querying the required size.
+            unsafe { GetComputerNameExA(kind, std::ptr::null_mut(), &mut size) };
+            if size == 0 {
+                return String::new();
+            }
+            let mut buffer = vec![0u8; size as usize];
+            // SAFETY: buffer has the size requested by the first call.
+            if unsafe { GetComputerNameExA(kind, buffer.as_mut_ptr(), &mut size) } == 0 {
+                return String::new();
+            }
+            buffer.truncate(size as usize);
+            crate::bytes::decode(&buffer)
+        };
+        let host = computer_name(ComputerNamePhysicalDnsHostname);
+        info.os.insert("OS_NAME", "Windows".into());
+        info.os.insert("OS_RELEASE", String::new());
+        info.os.insert("OS_VERSION", String::new());
+        info.os.insert("OS_PLATFORM", std::env::consts::ARCH.into());
+        info.os.insert("HOSTNAME", host);
+        info.os
+            .insert("FQDN_WINDOWS", computer_name(ComputerNameDnsFullyQualified));
+
+        // SAFETY: sys_info is a valid output object.
+        let mut system_info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
+        unsafe { GetSystemInfo(&mut system_info) };
+        info.logical = system_info.dwNumberOfProcessors.max(1) as usize;
+        info.physical = info.logical;
+        let mut length = 0u32;
+        // SAFETY: null with zero length queries the needed byte count.
+        unsafe { GetLogicalProcessorInformation(std::ptr::null_mut(), &mut length) };
+        if length != 0 {
+            let count =
+                length as usize / std::mem::size_of::<SYSTEM_LOGICAL_PROCESSOR_INFORMATION>();
+            let mut entries = vec![
+                SYSTEM_LOGICAL_PROCESSOR_INFORMATION {
+                    ProcessorMask: 0,
+                    Relationship: 0,
+                    Anonymous: unsafe { std::mem::zeroed() },
+                };
+                count
+            ];
+            // SAFETY: entries spans exactly `length` writable bytes.
+            if unsafe { GetLogicalProcessorInformation(entries.as_mut_ptr(), &mut length) } != 0 {
+                let physical = entries
+                    .iter()
+                    .filter(|entry| entry.Relationship == RelationProcessorCore)
+                    .count();
+                if physical != 0 {
+                    info.physical = physical;
+                }
+            }
+        }
+
+        let mut memory: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
+        memory.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: memory is valid and has its length initialized.
+        if unsafe { GlobalMemoryStatusEx(&mut memory) } != 0 {
+            info.memory
+                .insert("MemTotal".into(), memory.ullTotalPhys / 1024);
+            info.memory
+                .insert("MemFree".into(), memory.ullAvailPhys / 1024);
+            info.memory
+                .insert("MemAvailable".into(), memory.ullAvailPhys / 1024);
+            info.memory
+                .insert("SwapTotal".into(), memory.ullTotalPageFile / 1024);
+            info.memory
+                .insert("SwapFree".into(), memory.ullAvailPageFile / 1024);
+        }
+
+        let mut flags = Vec::new();
+        // SAFETY: IsProcessorFeaturePresent is side-effect free.
+        unsafe {
+            if IsProcessorFeaturePresent(PF_MMX_INSTRUCTIONS_AVAILABLE) != 0 {
+                flags.push("mmx");
+            }
+            if IsProcessorFeaturePresent(PF_XMMI_INSTRUCTIONS_AVAILABLE) != 0 {
+                flags.push("sse");
+            }
+            if IsProcessorFeaturePresent(PF_XMMI64_INSTRUCTIONS_AVAILABLE) != 0 {
+                flags.push("sse2");
+            }
+        }
+        info.cpu.insert("flags".into(), flags.join(" "));
+        info.cpu.insert(
+            "model name".into(),
+            std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default(),
+        );
+        info
+    }
+
     fn query(&self, key: &str) -> Option<String> {
         let memory = |key: &str| self.memory.get(key).copied().unwrap_or(0);
         let flag = |flag: &str| {
@@ -633,6 +779,7 @@ impl HostInformation {
     }
 }
 
+#[cfg(unix)]
 fn fully_qualified_name(hostname: &str) -> String {
     let mut addresses = std::ptr::null_mut();
     // SAFETY: on success getifaddrs returns a linked list owned by this
@@ -676,6 +823,44 @@ fn fully_qualified_name(hostname: &str) -> String {
         }
         libc::freeifaddrs(addresses);
         result
+    }
+}
+
+#[cfg(windows)]
+fn fully_qualified_name(hostname: &str) -> String {
+    use windows_sys::Win32::System::SystemInformation::{
+        ComputerNameDnsFullyQualified, GetComputerNameExA,
+    };
+    let mut size = 0u32;
+    // SAFETY: null output is valid when querying the required size.
+    unsafe {
+        GetComputerNameExA(
+            ComputerNameDnsFullyQualified,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if size == 0 {
+        return hostname.to_owned();
+    }
+    let mut buffer = vec![0u8; size as usize];
+    // SAFETY: buffer has the size requested by the first call.
+    if unsafe {
+        GetComputerNameExA(
+            ComputerNameDnsFullyQualified,
+            buffer.as_mut_ptr(),
+            &mut size,
+        )
+    } == 0
+    {
+        return hostname.to_owned();
+    }
+    buffer.truncate(size as usize);
+    let fqdn = crate::bytes::decode(&buffer);
+    if fqdn.is_empty() {
+        hostname.to_owned()
+    } else {
+        fqdn
     }
 }
 
