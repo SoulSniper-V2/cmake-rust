@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(cmp0118_old_manual C)
+cmake_policy(SET CMP0118 OLD)
+add_subdirectory(gen)
+add_subdirectory(use)

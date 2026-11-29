@@ -1,0 +1,3 @@
+events-stat.log
+events-shared.log
+events-module.log
