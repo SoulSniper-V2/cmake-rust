@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_compile(OK SOURCE_FROM_CONTENT useinc.c "#include \"probe inc.h\"\nint main(void){return PROBE_VALUE-4;}\n" CMAKE_FLAGS "-DINCLUDE_DIRECTORIES=${CMAKE_CURRENT_SOURCE_DIR}/include dir" OUTPUT_VARIABLE out)
+message(STATUS "ok=${OK}")
+if(NOT OK)
+ message(STATUS "out=[${out}]")
+endif()

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_run(RUNRES COMPILERES SOURCE_FROM_CONTENT split.c "#include <stdio.h>\nint main(void){fputs(\"out-line\\n\",stdout);fputs(\"err-line\\n\",stderr);return 3;}\n" COMPILE_OUTPUT_VARIABLE cout RUN_OUTPUT_VARIABLE rout)
+message(STATUS "compile=${COMPILERES} run=[${RUNRES}]")
+message(STATUS "run-output=[${rout}]")
+string(REGEX MATCH "cmTC_[A-Za-z0-9]+" tcid "${cout}")
+message(STATUS "compile-id=${tcid}")

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_compile(OK PROJECT broken SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/broken BINARY_DIR ${CMAKE_BINARY_DIR}/broken-build TARGET tool NO_CACHE LOG_DESCRIPTION "whole project failure" OUTPUT_VARIABLE out)
+message(STATUS "ok=${OK}")
+string(REGEX MATCH "error:" err "${out}")
+message(STATUS "err=[${err}]")
