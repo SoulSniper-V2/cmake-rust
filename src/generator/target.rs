@@ -802,7 +802,13 @@ pub fn support_directory(ctx: &GenCtx, target: &Target) -> String {
     let binary_dir = ctx.interp.makefiles[target.makefile]
         .binary_dir
         .trim_end_matches('/');
-    format!("{binary_dir}/CMakeFiles/{}.dir", target.name)
+    if super::visualstudio::is_visual_studio(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+        // cmLocalVisualStudioGenerator::GetObjectOutputRoot is the current
+        // binary directory rather than its CMakeFiles subdirectory.
+        format!("{binary_dir}/{}.dir", target.name)
+    } else {
+        format!("{binary_dir}/CMakeFiles/{}.dir", target.name)
+    }
 }
 
 /// `cmCommonTargetGenerator::ComputeTargetCompilePDB` (single-config).
