@@ -102,6 +102,7 @@ pub(super) struct Options {
     pub scripts: Vec<(PathBuf, bool)>,
     pub definitions: std::collections::BTreeMap<String, String>,
     pub script: bool,
+    pub script_configuration: std::collections::BTreeMap<String, String>,
     pub dashboard: Vec<String>,
     pub model: String,
     pub actions: Vec<String>,

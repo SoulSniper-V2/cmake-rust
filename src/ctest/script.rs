@@ -1847,6 +1847,18 @@ fn ctest_start(interp: &mut Interp, args: &[String]) -> CmdResult {
         state.tag = tag.clone();
         state.site = site;
         state.build_name = build_name;
+        for (key, value) in [
+            ("SourceDirectory", state.source_dir.clone()),
+            ("BuildDirectory", state.binary_dir.clone()),
+            ("Site", state.site.clone()),
+            ("BuildName", state.build_name.clone()),
+        ] {
+            if value.is_empty() {
+                state.configuration.remove(key);
+            } else {
+                state.configuration.insert(key.into(), value);
+            }
+        }
     }
     if interp
         .ext
@@ -1925,6 +1937,7 @@ fn test_options(interp: &Interp, binary: &Path) -> Options {
     options.dashboard_model = state.group.clone();
     options.dashboard_site = state.site.clone();
     options.dashboard_build_name = state.build_name.clone();
+    options.script_configuration = state.configuration.clone();
     options.change_id = interp.get_safe("CTEST_CHANGE_ID");
     options.labels_for_subprojects =
         crate::util::expand_list(&interp.get_safe("CTEST_LABELS_FOR_SUBPROJECTS"), false);
@@ -2542,7 +2555,7 @@ fn ctest_configure(interp: &mut Interp, args: &[String]) -> CmdResult {
         crate::bytes::encode(&output),
     );
     let kib = output.len() / 1024;
-    let dots = output.len().div_ceil(1024).max(1);
+    let dots = output.len().div_ceil(1024);
     handler_output(
         interp,
         &format!(
@@ -2719,8 +2732,8 @@ fn ctest_build(interp: &mut Interp, args: &[String]) -> CmdResult {
         temporary.join(step_log_name("Build", &state.tag)),
         crate::bytes::encode(&output),
     );
-    let kib = output.len() / 1024;
-    let dots = output.len().div_ceil(1024).max(1);
+    let kib = (output.len() + 512) / 1024;
+    let dots = output.len().div_ceil(1024);
     handler_output(
         interp,
         &format!("    {} Size of output: {kib}K\n", ".".repeat(dots)),

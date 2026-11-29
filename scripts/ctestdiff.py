@@ -139,6 +139,7 @@ def cases():
         ("empty-v", ["-S", "empty.cmake", "-V"]),
         ("output-log", ["-S", "pass.cmake", "-V", "--output-log", "console.log"]),
         ("configure-build", ["-S", "scriptbuild.cmake", "-V"]),
+        ("empty-attrs", ["-S", "emptyattrs.cmake", "-V"]),
         ("empty-binary", ["-S", "emptybin.cmake"]),
         ("empty-binary-error", ["-S", "emptybinfail.cmake"]),
         ("command-test-v", ["-D", "ExperimentalTest", "-V"]),
