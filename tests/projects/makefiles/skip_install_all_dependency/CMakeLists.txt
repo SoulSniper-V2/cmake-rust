@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(mksi C)
+option(CMAKE_SKIP_INSTALL_ALL_DEPENDENCY "skip install dependency" ON)
+add_library(si STATIC si.c)
+install(TARGETS si)
