@@ -2820,8 +2820,9 @@ mod tests {
     #[test]
     fn windows_generator_help_registers_makefile_flavors() {
         let help = windows_generator_documentation(super::GENERATORS);
+        let registrations = help.replacen("* ", "  ", 1);
         for line in [
-            "* NMake Makefiles              = Generates NMake makefiles.",
+            "  NMake Makefiles              = Generates NMake makefiles.",
             "  NMake Makefiles JOM          = Generates JOM makefiles.",
             "  MSYS Makefiles               = Generates MSYS makefiles.",
             "  MinGW Makefiles              = Generates a make file for use with",
@@ -2832,10 +2833,26 @@ mod tests {
             "  Kate - MinGW Makefiles       = Generates Kate project files (deprecated).",
             "  Sublime Text 2 - NMake Makefiles",
         ] {
-            assert!(help.contains(line), "missing {line}");
+            assert!(registrations.contains(line), "missing {line}");
         }
         assert!(
-            help.contains("  Unix Makefiles               = Generates standard UNIX makefiles.")
+            registrations
+                .contains("  Unix Makefiles               = Generates standard UNIX makefiles.")
+        );
+
+        // cmake::AppendGlobalGeneratorsDocumentation stars the generator
+        // selected by cmake::EvaluateDefaultGlobalGenerator: the newest
+        // registered Visual Studio instance, or NMake when none is present.
+        let default = crate::generator::visualstudio::default_windows_generator();
+        let starred = help
+            .lines()
+            .filter(|line| line.starts_with("* "))
+            .collect::<Vec<_>>();
+        assert_eq!(starred.len(), 1, "expected exactly one default generator");
+        assert!(
+            starred[0].starts_with(&format!("* {default}")),
+            "expected {default} to be the default, got {}",
+            starred[0]
         );
     }
 }
