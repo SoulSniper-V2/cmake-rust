@@ -1,0 +1,19 @@
+{
+  "generator": "Ninja",
+  "config_args": [],
+  "build_configs": [
+    ""
+  ],
+  "install_runs": [
+    {}
+  ],
+  "consumer": {
+    "test_install_tree": true,
+    "test_build_tree": false,
+    "uses_user_registry": false,
+    "pkg_name": "helperpkg",
+    "dep_pkg_name": null,
+    "config": "",
+    "cps_mode": false
+  }
+}
