@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0102OLD NONE)
+cmake_policy(SET CMP0102 OLD)
+mark_as_advanced(NOT_DEFINED_ANYWHERE)
+message(STATUS "done")
