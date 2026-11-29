@@ -1151,7 +1151,7 @@ fn host_system_information(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn registry_query(interp: &mut Interp, result: &str, args: &[String]) -> CmdResult {
-    let Some((_, args)) = args.split_first() else {
+    let Some((args_key, args)) = args.split_first() else {
         return err("missing <key> specification.");
     };
     let mut options = BTreeMap::new();
@@ -1202,6 +1202,7 @@ fn registry_query(interp: &mut Interp, result: &str, args: &[String]) -> CmdResu
         interp.issue(MessageType::FatalError, &errors);
         return Ok(());
     }
+    let _ = args_key;
     let view = options.get("VIEW").copied().unwrap_or_default();
     if !matches!(
         view,
@@ -1218,13 +1219,135 @@ fn registry_query(interp: &mut Interp, result: &str, args: &[String]) -> CmdResu
         return err("given mutually exclusive sub-options VALUE, VALUE_NAMES or SUBKEYS.");
     }
     interp.set_def(result, "");
+    #[cfg(windows)]
+    let registry_error = {
+        let key = args_key;
+        let value_name = options.get("VALUE").copied().unwrap_or("");
+        match windows_registry_read_value(key, value_name) {
+            Ok(value) => {
+                interp.set_def(result, value);
+                String::new()
+            }
+            Err(error) => error,
+        }
+    };
+    #[cfg(not(windows))]
+    let registry_error = "No Registry on this platform.".to_owned();
     if let Some(error) = options
         .get("ERROR_VARIABLE")
         .filter(|name| !name.is_empty())
     {
-        interp.set_def(*error, "No Registry on this platform.");
+        interp.set_def(*error, registry_error);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn windows_registry_read_value(key: &str, value_name: &str) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        HKEY_USERS, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_QWORD, REG_SZ, RegCloseKey,
+        RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    let split = key.find(['\\', '/']).map_or(key.len(), |index| index);
+    let root = &key[..split];
+    let subkey = if split == key.len() {
+        ""
+    } else {
+        &key[split + 1..]
+    };
+    let root: HKEY = if root.eq_ignore_ascii_case("HKCU")
+        || root.eq_ignore_ascii_case("HKEY_CURRENT_USER")
+    {
+        HKEY_CURRENT_USER
+    } else if root.eq_ignore_ascii_case("HKLM") || root.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") {
+        HKEY_LOCAL_MACHINE
+    } else if root.eq_ignore_ascii_case("HKCR") || root.eq_ignore_ascii_case("HKEY_CLASSES_ROOT") {
+        HKEY_CLASSES_ROOT
+    } else if root.eq_ignore_ascii_case("HKCC") || root.eq_ignore_ascii_case("HKEY_CURRENT_CONFIG")
+    {
+        HKEY_CURRENT_CONFIG
+    } else if root.eq_ignore_ascii_case("HKU") || root.eq_ignore_ascii_case("HKEY_USERS") {
+        HKEY_USERS
+    } else {
+        return Err(format!("{root}: invalid root key."));
+    };
+    fn wide(text: &str) -> Vec<u16> {
+        text.replace('/', "\\")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+    fn system_error(code: u32) -> String {
+        crate::platform::errno_text(&std::io::Error::from_raw_os_error(code as i32))
+    }
+    let subkey_wide = wide(subkey);
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: all output pointers are valid and subkey_wide is null-terminated.
+    let status = unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, KEY_READ, &mut handle) };
+    if status != ERROR_SUCCESS {
+        return Err(system_error(status));
+    }
+    struct Close(HKEY);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            // SAFETY: the key was opened successfully and is closed once.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+    let _close = Close(handle);
+    let name_wide = wide(value_name);
+    let mut kind = 0;
+    let mut size = 0u32;
+    // SAFETY: querying the size with a null data pointer is valid.
+    let status = unsafe {
+        RegQueryValueExW(
+            handle,
+            name_wide.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(system_error(status));
+    }
+    let mut data = vec![0u8; usize::max(size as usize, 1)];
+    // SAFETY: data has size writable bytes and all other pointers are valid.
+    let status = unsafe {
+        RegQueryValueExW(
+            handle,
+            name_wide.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            data.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(system_error(status));
+    }
+    match kind {
+        REG_SZ | REG_EXPAND_SZ => {
+            let units = size as usize / 2;
+            let wide = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u16>(), units) };
+            let len = wide
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(wide.len());
+            Ok(String::from_utf16_lossy(&wide[..len]))
+        }
+        REG_DWORD if size >= 4 => {
+            Ok(u32::from_le_bytes(data[..4].try_into().expect("four bytes")).to_string())
+        }
+        REG_QWORD if size >= 8 => {
+            Ok(u64::from_le_bytes(data[..8].try_into().expect("eight bytes")).to_string())
+        }
+        other => Err(format!("{other}: unsupported type.")),
+    }
 }
 
 /// `cmBuildCommand`.
