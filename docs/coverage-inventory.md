@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 19902 files.
+Case inputs scanned: 19903 files.
 
 ## Summary
 
@@ -15,7 +15,7 @@ Case inputs scanned: 19902 files.
 | Generator expressions | 120 | 121 |
 | Documented properties | 430 | 588 |
 | Documented variables | 419 | 771 |
-| Executable long options | 117 | 165 |
+| Executable long options | 143 | 165 |
 
 ## Language commands
 
@@ -1101,7 +1101,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `--target-labels` | **UNCOVERED** |
 | `--role` | **UNCOVERED** |
 
-### `ctest` (41/79 covered)
+### `ctest` (67/79 covered)
 
 | Option | Coverage |
 |---|---|
@@ -1109,81 +1109,81 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `--progress` | tests/cli/colors.json |
 | `--debug` | tests/cli/arguments.json |
 | `--output-on-failure` | tests/projects/targets/kitchen_sink/ctest.txt |
-| `--stop-on-failure` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--rerun-failed` | <upstream>/Tests/RunCMake/CMakePresetsWorkflow/BadExitCode-stderr.txt |
+| `--stop-on-failure` | scripts/ctestdiff.py |
+| `--rerun-failed` | scripts/ctestdiff.py |
 | `--no-label-summary` | <upstream>/Tests/RunCMake/GoogleTest/RunCMakeTest.cmake |
 | `--no-subproject-summary` | <upstream>/Tests/RunCMake/ctest_labels_for_subprojects/RunCMakeTest.cmake |
-| `--build-and-test` | <upstream>/Tests/RunCMake/CMakeRoleGlobalProperty/RunCMakeTest.cmake |
-| `--build-target` | **UNCOVERED** |
-| `--build-nocmake` | **UNCOVERED** |
-| `--build-run-dir` | **UNCOVERED** |
-| `--build-two-config` | **UNCOVERED** |
-| `--build-exe-dir` | **UNCOVERED** |
-| `--build-generator` | <upstream>/Tests/RunCMake/CMakeRoleGlobalProperty/RunCMakeTest.cmake |
+| `--build-and-test` | scripts/ctestdiff.py |
+| `--build-target` | scripts/ctestdiff.py |
+| `--build-nocmake` | scripts/ctestdiff.py |
+| `--build-run-dir` | scripts/ctestdiff.py |
+| `--build-two-config` | scripts/ctestdiff.py |
+| `--build-exe-dir` | scripts/ctestdiff.py |
+| `--build-generator` | scripts/ctestdiff.py |
 | `--build-generator-platform` | **UNCOVERED** |
 | `--build-generator-toolset` | **UNCOVERED** |
 | `--build-project` | <upstream>/Tests/RunCMake/CMakeRoleGlobalProperty/RunCMakeTest.cmake |
-| `--build-makeprogram` | **UNCOVERED** |
-| `--build-noclean` | **UNCOVERED** |
-| `--build-config-sample` | **UNCOVERED** |
-| `--build-options` | **UNCOVERED** |
-| `--test-command` | **UNCOVERED** |
-| `--test-timeout` | **UNCOVERED** |
+| `--build-makeprogram` | scripts/ctestdiff.py |
+| `--build-noclean` | scripts/ctestdiff.py |
+| `--build-config-sample` | scripts/ctestdiff.py |
+| `--build-options` | scripts/ctestdiff.py |
+| `--test-command` | scripts/ctestdiff.py |
+| `--test-timeout` | scripts/ctestdiff.py |
 | `--test-load` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--tomorrow-tag` | **UNCOVERED** |
 | `--overwrite` | **UNCOVERED** |
-| `--schedule-random` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--schedule-random-seed` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--schedule-random` | scripts/ctestdiff.py |
+| `--schedule-random-seed` | scripts/ctestdiff.py |
 | `--submit-index` | **UNCOVERED** |
 | `--http1.0` | **UNCOVERED** |
-| `--no-compress-output` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--print-labels` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--no-tests` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--no-compress-output` | scripts/ctestdiff.py |
+| `--print-labels` | scripts/ctestdiff.py |
+| `--no-tests` | scripts/ctestdiff.py |
 | `--launch` | tests/cli/commands.json |
 | `--instrument` | <upstream>/Tests/RunCMake/Instrumentation/check-data-dir.cmake |
 | `--start-instrumentation` | **UNCOVERED** |
 | `--wait-and-collect-instrumentation` | **UNCOVERED** |
 | `--collect-instrumentation` | <upstream>/Tests/RunCMake/Instrumentation/RunCMakeTest.cmake |
 | `--preset` | tests/cli/build-install.json |
-| `--build-config` | **UNCOVERED** |
+| `--build-config` | scripts/ctestdiff.py |
 | `--verbose` | tests/cli/build-install.json |
-| `--extra-verbose` | **UNCOVERED** |
+| `--extra-verbose` | scripts/ctestdiff.py |
 | `--test-output-size-passed` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--test-output-size-failed` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--test-output-truncation` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--parallel` | tests/cli/build-install.json |
 | `--quiet` | tests/projects/makefiles/ctest_arguments/CMakeLists.txt |
 | `--output-log` | tests/projects/makefiles/ctest_arguments/CMakeLists.txt |
-| `--output-junit` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--show-only` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--label-regex` | **UNCOVERED** |
-| `--tests-regex` | **UNCOVERED** |
-| `--exclude-regex` | **UNCOVERED** |
-| `--label-exclude` | **UNCOVERED** |
+| `--output-junit` | scripts/ctestdiff.py |
+| `--show-only` | scripts/ctestdiff.py |
+| `--label-regex` | scripts/ctestdiff.py |
+| `--tests-regex` | scripts/ctestdiff.py |
+| `--exclude-regex` | scripts/ctestdiff.py |
+| `--label-exclude` | scripts/ctestdiff.py |
 | `--fixture-exclude-any` | <upstream>/Tests/RunCMake/ctest_fixtures/RunCMakeTest.cmake |
 | `--fixture-exclude-setup` | <upstream>/Tests/RunCMake/ctest_fixtures/RunCMakeTest.cmake |
 | `--fixture-exclude-cleanup` | <upstream>/Tests/RunCMake/ctest_fixtures/RunCMakeTest.cmake |
-| `--dashboard` | **UNCOVERED** |
-| `--test-model` | **UNCOVERED** |
-| `--test-action` | **UNCOVERED** |
-| `--group` | **UNCOVERED** |
+| `--dashboard` | scripts/ctestdiff.py |
+| `--test-model` | scripts/ctestdiff.py |
+| `--test-action` | scripts/ctestdiff.py |
+| `--group` | scripts/ctestdiff.py |
 | `--script` | <upstream>/Tests/RunCMake/CPack/tests/INSTALL_SCRIPTS/VerifyResult.cmake |
 | `--script-new-process` | **UNCOVERED** |
 | `--add-notes` | **UNCOVERED** |
-| `--tests-information` | **UNCOVERED** |
-| `--union` | **UNCOVERED** |
-| `--tests-from-file` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--exclude-from-file` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--repeat` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--tests-information` | scripts/ctestdiff.py |
+| `--union` | scripts/ctestdiff.py |
+| `--tests-from-file` | scripts/ctestdiff.py |
+| `--exclude-from-file` | scripts/ctestdiff.py |
+| `--repeat` | scripts/ctestdiff.py |
 | `--repeat-until-fail` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--max-width` | **UNCOVERED** |
-| `--interactive-debug-mode` | **UNCOVERED** |
-| `--resource-spec-file` | <upstream>/Tests/RunCMake/CTestResourceAllocation/RunCMakeTest.cmake |
-| `--test-dir` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--max-width` | scripts/ctestdiff.py |
+| `--interactive-debug-mode` | scripts/ctestdiff.py |
+| `--resource-spec-file` | scripts/ctestdiff.py |
+| `--test-dir` | scripts/ctestdiff.py |
 | `--extra-submit` | **UNCOVERED** |
 | `--http-header` | **UNCOVERED** |
-| `--timeout` | <upstream>/Tests/RunCMake/CTestTimeout/RunCMakeTest.cmake |
-| `--stop-time` | **UNCOVERED** |
+| `--timeout` | scripts/ctestdiff.py |
+| `--stop-time` | scripts/ctestdiff.py |
 
 ### `cpack` (13/15 covered)
 
