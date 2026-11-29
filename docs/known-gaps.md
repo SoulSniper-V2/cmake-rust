@@ -119,7 +119,7 @@ re-run and must not be read as current behavior.
 | shape | oracle | pre-port candidate | current candidate |
 | --- | --- | --- | --- |
 | direct public link into static library | 9 | 5 | 9 |
-| executable consuming a public dependency | 11 | 19 | unmeasured |
+| executable consuming a public dependency | 11 | 19 | 13 (at the CheckLinkLibraries/link-language fix) |
 | interface dependency chain (INTERFACE lib + exe) | 4 | 13 | unmeasured |
 | install(EXPORT) of a deprecated target | 9 | 5 | unmeasured |
 | interface-only link, exported, no consumer | 2 | 0 | unmeasured |
