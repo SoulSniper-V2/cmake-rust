@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 19903 files.
+Case inputs scanned: 19928 files.
 
 ## Summary
 
@@ -13,7 +13,7 @@ Case inputs scanned: 19903 files.
 | file/string/list/cmake_path/cmake_language subcommands | 141 | 141 |
 | `cmake -E` commands | 32 | 32 |
 | Generator expressions | 120 | 121 |
-| Documented properties | 430 | 588 |
+| Documented properties | 433 | 588 |
 | Documented variables | 419 | 771 |
 | Executable long options | 143 | 165 |
 
@@ -92,7 +92,7 @@ Case inputs scanned: 19903 files.
 | `install_targets` | tests/scripts/coverage_gap/command-install-targets-script.cmake |
 | `link_directories` | tests/scripts/targets/link_directories.cmake |
 | `project` | tests/cli/arguments.json |
-| `set_source_files_properties` | tests/projects/extra/codeblocks_headers/CMakeLists.txt |
+| `set_source_files_properties` | tests/projects/coverage_gap/external_object_source/CMakeLists.txt |
 | `set_target_properties` | tests/cli/export.json |
 | `set_tests_properties` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
 | `subdirs` | tests/scripts/targets/project_only_commands.cmake |
@@ -1261,7 +1261,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `VS_SOLUTION_ITEMS` | <upstream>/Tests/RunCMake/VS10Project/SolutionItems/CMakeLists.txt |
 | `VS_STARTUP_PROJECT` | <upstream>/Tests/RunCMake/VSSolution/StartupProject.cmake |
 
-### `prop_gbl` (32/42 covered)
+### `prop_gbl` (33/42 covered)
 
 | Property | Coverage |
 |---|---|
@@ -1289,7 +1289,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `FIND_LIBRARY_USE_OPENBSD_VERSIONING` | **UNCOVERED** |
 | `GENERATOR_IS_MULTI_CONFIG` | tests/scripts/property/global-computed.cmake |
 | `GLOBAL_DEPENDS_DEBUG_MODE` | tests/projects/coverage_gap/global_depends_debug_mode/CMakeLists.txt |
-| `GLOBAL_DEPENDS_NO_CYCLES` | **UNCOVERED** |
+| `GLOBAL_DEPENDS_NO_CYCLES` | tests/projects/coverage_gap/global_depends_no_cycles/CMakeLists.txt |
 | `INSTALL_PARALLEL` | <upstream>/Tests/RunCMake/InstallParallel/RunCMakeTest.cmake |
 | `IN_TRY_COMPILE` | tests/scripts/property/global-computed.cmake |
 | `JOB_POOLS` | tests/projects/targets/custom/CMakeLists.txt |
@@ -1319,7 +1319,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CPACK_START_MENU_SHORTCUTS` | **UNCOVERED** |
 | `CPACK_WIX_ACL` | **UNCOVERED** |
 
-### `prop_sf` (32/55 covered)
+### `prop_sf` (34/55 covered)
 
 | Property | Coverage |
 |---|---|
@@ -1331,7 +1331,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMPILE_FLAGS` | tests/projects/install/target_objects/CMakeLists.txt |
 | `COMPILE_OPTIONS` | tests/scripts/property/directory-append-computed.cmake |
 | `CXX_SCAN_FOR_MODULES` | tests/projects/export/modules_map/CMakeLists.txt |
-| `EXTERNAL_OBJECT` | **UNCOVERED** |
+| `EXTERNAL_OBJECT` | tests/projects/coverage_gap/external_object_source/CMakeLists.txt |
 | `Fortran_FORMAT` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
 | `Fortran_PREPROCESS` | tests/projects/targets/fortran_modules/CMakeLists.txt |
 | `GENERATED` | tests/scripts/property/source-generated.cmake |
@@ -1343,7 +1343,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `LOCATION` | tests/cli/export.json |
 | `MACOSX_PACKAGE_LOCATION` | tests/projects/platform/darwin_app/CMakeLists.txt |
 | `OBJECT_DEPENDS` | tests/projects/install/target_objects/CMakeLists.txt |
-| `OBJECT_OUTPUTS` | **UNCOVERED** |
+| `OBJECT_OUTPUTS` | tests/projects/coverage_gap/object_outputs_source/CMakeLists.txt |
 | `SKIP_AUTOGEN` | **UNCOVERED** |
 | `SKIP_AUTOMOC` | tests/projects/autogen/ninja/CMakeLists.txt |
 | `SKIP_AUTORCC` | **UNCOVERED** |
@@ -1515,7 +1515,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `C_STANDARD` | tests/projects/basic/compiler_include_paths/CMakeLists.txt |
 | `C_STANDARD_REQUIRED` | <upstream>/Tests/RunCMake/try_compile/CStandardGNU.cmake |
 | `DEBUGGER_WORKING_DIRECTORY` | <upstream>/Tests/RunCMake/FileAPI/codemodel-v2.cmake |
-| `DEBUG_POSTFIX` | tests/projects/export/cps/CMakeLists.txt |
+| `DEBUG_POSTFIX` | tests/projects/coverage_gap/postfix_config/CMakeLists.txt |
 | `DEFINE_SYMBOL` | <upstream>/Tests/RunCMake/GenerateExportHeader/lib_shared_and_static/CMakeLists.txt |
 | `DEPLOYMENT_ADDITIONAL_FILES` | **UNCOVERED** |
 | `DEPLOYMENT_REMOTE_DIRECTORY` | **UNCOVERED** |
@@ -1709,7 +1709,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `RULE_LAUNCH_COMPILE` | tests/projects/coverage_gap/rule_launch_compile_global/CMakeLists.txt |
 | `RULE_LAUNCH_CUSTOM` | tests/projects/coverage_gap/rule_launch_custom_global/CMakeLists.txt |
 | `RULE_LAUNCH_LINK` | <upstream>/Tests/RunCMake/LinkWarningAsError/WarnError.cmake |
-| `RUNTIME_OUTPUT_DIRECTORY` | tests/projects/coverage_gap/runtime_output_directory_config/CMakeLists.txt |
+| `RUNTIME_OUTPUT_DIRECTORY` | tests/projects/coverage_gap/output_directory_config/CMakeLists.txt |
 | `RUNTIME_OUTPUT_DIRECTORY_CONFIG` | **UNCOVERED** |
 | `RUNTIME_OUTPUT_NAME` | <upstream>/Tests/RunCMake/GenEx-TARGET_FILE/TARGET_FILE_BASE_NAME-imported-target.cmake |
 | `RUNTIME_OUTPUT_NAME_CONFIG` | **UNCOVERED** |

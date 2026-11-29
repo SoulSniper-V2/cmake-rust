@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(OutputNameConfig C)
+add_executable(app main.c)
+add_library(shared SHARED lib.c)
+add_library(static STATIC lib.c)
+set_target_properties(app PROPERTIES OUTPUT_NAME_DEBUG app-debug-name)
+set_target_properties(shared PROPERTIES OUTPUT_NAME_DEBUG shared-debug-name)
+set_target_properties(static PROPERTIES OUTPUT_NAME_DEBUG static-debug-name)
