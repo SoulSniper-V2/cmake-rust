@@ -1,0 +1,176 @@
+[
+ {
+  "name": "pc-toolchain-install-dir",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"tc=${CMAKE_TOOLCHAIN_FILE};prefix=${CMAKE_INSTALL_PREFIX}\")\n",
+   "toolchain.cmake": "set(TOOLCHAIN_SEEN yes)\n",
+   "CMakePresets.json": "{\"version\":7,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"toolchainFile\":\"${sourceDir}/toolchain.cmake\",\"installDir\":\"${sourceDir}/prefix\"}]}\n"
+  }
+ },
+ {
+  "name": "pc-graphviz",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nadd_custom_target(one)\nadd_custom_target(two DEPENDS one)\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"graphviz\":\"${sourceDir}/graph.dot\"}]}\n"
+  },
+  "inspect": [
+   "graph.dot"
+  ]
+ },
+ {
+  "name": "pc-trace-human",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nset(A one)\nmessage(STATUS \"done\")\n",
+   "CMakePresets.json": "{\"version\":7,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"trace\":{\"mode\":\"on\"}}]}\n"
+  }
+ },
+ {
+  "name": "pc-trace-expand",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nset(A one)\nmessage(STATUS \"value ${A}\")\n",
+   "CMakePresets.json": "{\"version\":7,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"trace\":{\"mode\":\"expand\"}}]}\n"
+  }
+ },
+ {
+  "name": "pc-trace-redirect",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nset(A one)\n",
+   "CMakePresets.json": "{\"version\":7,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"trace\":{\"mode\":\"on\",\"redirect\":\"${sourceDir}/trace.txt\"}}]}\n"
+  },
+  "inspect": [
+   "trace.txt"
+  ]
+ },
+ {
+  "name": "pc-trace-source",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\ninclude(inc.cmake)\nset(A one)\n",
+   "inc.cmake": "set(B two)\n",
+   "CMakePresets.json": "{\"version\":7,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"trace\":{\"mode\":\"on\",\"source\":[\"CMakeLists.txt\"]}}]}\n"
+  }
+ },
+ {
+  "name": "pc-environment-null-unsets",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"env=<$ENV{PF_REMOVE}>\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"PF_REMOVE\":null}}]}\n"
+  },
+  "env": {
+   "PF_REMOVE": "present"
+  }
+ },
+ {
+  "name": "pc-penv-process-versus-preset",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"${A}|${B}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"V\":\"preset\"},\"cacheVariables\":{\"A\":\"$penv{V}\",\"B\":\"$env{V}\"}}]}\n"
+  },
+  "env": {
+   "V": "process"
+  }
+ },
+ {
+  "name": "pc-cli-definition-overrides-preset",
+  "argv": [
+   "-DX=cli",
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"${X}|${Y}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"cacheVariables\":{\"X\":\"preset\",\"Y\":\"preset\"}}]}\n"
+  }
+ },
+ {
+  "name": "pc-explicit-binary-dir-overrides",
+  "argv": [
+   "-B",
+   "alt",
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}]}\n"
+  },
+  "inspect": [
+   "b"
+  ]
+ },
+ {
+  "name": "pc-environment-visible",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"env=$ENV{PF_HELLO}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"PF_HELLO\":\"world\"}}]}\n"
+  }
+ },
+ {
+  "name": "pc-warning-fields",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"warnings\":{\"dev\":true,\"deprecated\":false,\"uninitialized\":true,\"unusedCli\":false,\"systemVars\":true}}]}\n"
+  }
+ },
+ {
+  "name": "pc-debug-fields",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nfind_file(NO_SUCH_FILE_hopefully xyz)\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"debug\":{\"output\":true,\"tryCompile\":true,\"find\":true}}]}\n"
+  }
+ },
+ {
+  "name": "pc-vendor-schema-ignored",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\n",
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"vendor\":{\"example.com/thing\":{\"x\":1}},\"$schema\":\"https://example.invalid/schema\"}\n"
+  }
+ }
+]
