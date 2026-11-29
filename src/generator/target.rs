@@ -2756,7 +2756,9 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
         ctx.memo
             .borrow_mut()
             .insert(pass_key.clone(), language.clone());
+        ctx.interp.ext.link_second_pass.set(true);
         let (second, _) = compute();
+        ctx.interp.ext.link_second_pass.set(false);
         ctx.memo.borrow_mut().remove(&pass_key);
         if second != language {
             // cmSystemTools::Error: a bare, unwrapped diagnostic.

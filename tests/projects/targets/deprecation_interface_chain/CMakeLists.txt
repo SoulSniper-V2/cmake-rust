@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+add_library(dep STATIC dep.c)
+set_target_properties(dep PROPERTIES DEPRECATION "Use something newer")
+add_library(iface INTERFACE)
+target_link_libraries(iface INTERFACE dep)
+add_library(use STATIC use.c)
+target_link_libraries(use PUBLIC iface)

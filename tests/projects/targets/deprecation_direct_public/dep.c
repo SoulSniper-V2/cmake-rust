@@ -1,0 +1,1 @@
+void depf(void) {}
