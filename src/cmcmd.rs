@@ -49,8 +49,15 @@ pub(crate) fn process_error(err: &io::Error) -> String {
         return crate::platform::uv_strerror_win32(code as u32).to_owned();
     }
     // Rust reports a program missing from PATH without an OS code; libuv's
-    // search fails with ENOENT.
-    if err.raw_os_error().is_none() && err.kind() == io::ErrorKind::NotFound {
+    // search fails with ENOENT. An empty or otherwise filename-less program
+    // path reaches the same libuv spawn failure rather than Rust's
+    // invalid-input construction error.
+    if err.raw_os_error().is_none()
+        && matches!(
+            err.kind(),
+            io::ErrorKind::NotFound | io::ErrorKind::InvalidInput
+        )
+    {
         return "no such file or directory".to_owned();
     }
     os_error(err).to_ascii_lowercase()

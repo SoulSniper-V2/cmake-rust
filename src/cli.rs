@@ -623,6 +623,13 @@ const VALUE_OPTIONS: &[(&str, &str, bool)] = &[
     ),
 ];
 
+#[cfg(windows)]
+const WINDOWS_VALUE_OPTIONS: &[(&str, &str, bool)] = &[(
+    "--vs-solution-file",
+    "No file specified for --vs-solution-file",
+    false,
+)];
+
 struct CacheArg<'a> {
     name: &'a str,
     value: String,
@@ -913,10 +920,18 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
                 "No script specified for argument -P",
             )?;
             cache_args.push(CacheArg { name: "-P", value });
-        } else if let Some(&(name, error, _)) = VALUE_OPTIONS
-            .iter()
-            .find(|&&(name, _, attached)| matches_value(arg, name, attached))
-        {
+        } else if let Some(&(name, error, _)) = {
+            let option = VALUE_OPTIONS
+                .iter()
+                .find(|&&(name, _, attached)| matches_value(arg, name, attached));
+            #[cfg(windows)]
+            let option = option.or_else(|| {
+                WINDOWS_VALUE_OPTIONS
+                    .iter()
+                    .find(|&&(name, _, attached)| matches_value(arg, name, attached))
+            });
+            option
+        } {
             let values = if name == "--trace-source" {
                 Values::Many
             } else {
@@ -1286,6 +1301,7 @@ fn set_option<'a>(
             }
             options.project_file = Some(value.to_owned());
         }
+        "--vs-solution-file" => options.vs_solution_file = Some(value.to_owned()),
         "-G" => {
             if !known_generator(value) {
                 return Err(format!("Could not create named generator {value}"));
