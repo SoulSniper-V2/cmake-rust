@@ -1,0 +1,842 @@
+//! `.vcxproj` and `.vcxproj.filters` generation.
+
+use std::collections::BTreeSet;
+
+use super::options::{Options, Tool, escape_msbuild, load_flag_table};
+use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different};
+use crate::cache::convert_to_unix_slashes;
+use crate::generator::ctx::GenCtx;
+use crate::generator::flags::compile_target_vars;
+use crate::generator::target::{self, ArtifactType};
+use crate::state::{Target, TargetKind};
+use crate::util::{expand_list, filename_name, relative_path};
+
+fn esc(value: &str) -> String {
+    super::xml::escape_xml(value)
+}
+
+fn attr_esc(value: &str) -> String {
+    super::xml::escape_attr(value)
+}
+
+fn tag(indent: usize, name: &str, value: &str) -> String {
+    let pad = " ".repeat(indent);
+    format!("{pad}<{name}>{}</{name}>\n", esc(value))
+}
+
+fn cond_tag(indent: usize, name: &str, condition: &str, value: &str) -> String {
+    let pad = " ".repeat(indent);
+    format!(
+        "{pad}<{name} Condition=\"{}\">{}</{name}>\n",
+        attr_esc(condition),
+        esc(value)
+    )
+}
+
+pub fn condition(config: &str, platform: &str) -> String {
+    format!("'$(Configuration)|$(Platform)'=='{config}|{platform}'")
+}
+
+#[derive(Clone)]
+pub struct VsTarget<'a> {
+    pub name: String,
+    pub target: Option<&'a Target>,
+    pub dir: String,
+    pub guid: String,
+}
+
+impl<'a> VsTarget<'a> {
+    pub fn new(ctx: &GenCtx<'a>, name: &str, target: Option<&'a Target>, dir: String) -> Self {
+        Self {
+            name: name.to_owned(),
+            target,
+            dir,
+            guid: project_guid(&ctx.interp.home_binary, name),
+        }
+    }
+    pub fn project_path(&self) -> String {
+        format!("{}/{}.vcxproj", self.dir.trim_end_matches('/'), self.name)
+    }
+}
+
+pub struct ProjectWriter<'a> {
+    pub ctx: &'a GenCtx<'a>,
+    pub state: &'a VsGeneratorState,
+    pub configs: &'a [String],
+}
+
+impl<'a> ProjectWriter<'a> {
+    pub fn write_target(
+        &self,
+        project: &VsTarget<'a>,
+        references: &[VsTarget<'a>],
+    ) -> std::io::Result<()> {
+        let target = project.target.expect("normal target");
+        let mut xml = String::from("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+        self.write_header(
+            &mut xml,
+            &project.name,
+            &project.guid,
+            self.configuration_type(target),
+            false,
+        );
+        self.write_path_options(&mut xml, target);
+        for config in self.configs {
+            self.write_item_definition_group(&mut xml, target, config);
+        }
+        self.write_regeneration_rule(&mut xml, target);
+        self.write_sources(&mut xml, target);
+        self.write_project_references(&mut xml, project, references);
+        xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n");
+        xml.push_str("  <ImportGroup Label=\"ExtensionTargets\">\n  </ImportGroup>\n");
+        xml.push_str("</Project>\n");
+        write_if_different(&project.project_path(), xml.as_bytes())?;
+        self.write_filters(project, target)
+    }
+
+    pub fn write_utility(
+        &self,
+        project: &VsTarget<'a>,
+        references: &[VsTarget<'a>],
+        postbuild: Option<(&str, bool)>,
+        rule: UtilityRule<'_>,
+    ) -> std::io::Result<()> {
+        let mut xml = String::from("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+        self.write_header(&mut xml, &project.name, &project.guid, "Utility", true);
+        xml.push_str(
+            "  <PropertyGroup>\n    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>\n",
+        );
+        for config in self.configs {
+            xml.push_str(&cond_tag(
+                4,
+                "IntDir",
+                &condition(config, self.state.platform_name()),
+                "$(Platform)\\$(Configuration)\\$(ProjectName)\\",
+            ));
+        }
+        xml.push_str("  </PropertyGroup>\n");
+        for config in self.configs {
+            xml.push_str(&format!(
+                "  <ItemDefinitionGroup Condition=\"{}\">\n",
+                attr_esc(&condition(config, self.state.platform_name()))
+            ));
+            if let Some((command, utf8)) = postbuild {
+                xml.push_str("    <PostBuildEvent>\n");
+                if utf8 {
+                    xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+                }
+                xml.push_str("      <Message></Message>\n");
+                xml.push_str(&format!(
+                    "      <Command>{}</Command>\n",
+                    esc(&batch_script(config, command))
+                ));
+                xml.push_str("    </PostBuildEvent>\n");
+            } else {
+                self.write_midl(&mut xml, &[]);
+            }
+            xml.push_str("  </ItemDefinitionGroup>\n");
+        }
+        let force_rule = matches!(rule, UtilityRule::Force { .. });
+        match rule {
+            UtilityRule::RegenerateZero { rule_file, inputs } => {
+                let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
+                let command = format!(
+                    "{} -S{} -B{} --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file {}/{}.sln",
+                    windows_slashes(&self.ctx.interp.cmake_command),
+                    self.ctx.interp.home_source,
+                    self.ctx.interp.home_binary,
+                    self.ctx.interp.home_binary,
+                    self.ctx.var_safe(0, "CMAKE_PROJECT_NAME")
+                );
+                self.write_custom_build(
+                    &mut xml,
+                    &rule_file,
+                    "Checking Build System",
+                    &command,
+                    &inputs,
+                    &[stamp],
+                    true,
+                    true,
+                );
+            }
+            UtilityRule::RegenerateNormal { list_file, inputs } => {
+                let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
+                let command = format!(
+                    "{} -S{} -B{} --check-stamp-file {}/CMakeFiles/generate.stamp",
+                    windows_slashes(&self.ctx.interp.cmake_command),
+                    self.ctx.interp.home_source,
+                    self.ctx.interp.home_binary,
+                    self.ctx.interp.home_binary
+                );
+                let message = format!(
+                    "Building Custom Rule {}",
+                    convert_to_unix_slashes(&list_file)
+                );
+                self.write_custom_build(
+                    &mut xml,
+                    &list_file,
+                    &message,
+                    &command,
+                    &inputs,
+                    &[stamp],
+                    false,
+                    true,
+                );
+            }
+            UtilityRule::Force { rule_file, force } => {
+                self.write_custom_build(
+                    &mut xml,
+                    &rule_file,
+                    " ",
+                    "cd .",
+                    &[],
+                    &[force],
+                    true,
+                    false,
+                );
+            }
+            UtilityRule::None | UtilityRule::Phantom(_) => {}
+        }
+        xml.push_str("  <ItemGroup>\n  </ItemGroup>\n");
+        if !force_rule {
+            xml.push_str("  <ItemGroup />\n");
+        }
+        self.write_project_references(&mut xml, project, references);
+        xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n");
+        xml.push_str("  <ImportGroup Label=\"ExtensionTargets\">\n  </ImportGroup>\n");
+        xml.push_str("</Project>\n");
+        write_if_different(&project.project_path(), xml.as_bytes())?;
+        self.write_empty_filters(project)
+    }
+
+    fn configuration_type(&self, target: &Target) -> &'static str {
+        match target.kind {
+            TargetKind::Executable => "Application",
+            TargetKind::StaticLibrary | TargetKind::ObjectLibrary => "StaticLibrary",
+            TargetKind::SharedLibrary | TargetKind::ModuleLibrary => "DynamicLibrary",
+            _ => "Utility",
+        }
+    }
+
+    fn write_header(
+        &self,
+        xml: &mut String,
+        name: &str,
+        guid: &str,
+        config_type: &str,
+        utility: bool,
+    ) {
+        xml.push_str(&format!("<Project DefaultTargets=\"Build\" ToolsVersion=\"{}\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n", self.state.ide_version()));
+        if !self.state.toolset_host_architecture.is_empty() {
+            xml.push_str("  <PropertyGroup>\n");
+            xml.push_str(&tag(
+                4,
+                "PreferredToolArchitecture",
+                &self.state.toolset_host_architecture,
+            ));
+            xml.push_str("  </PropertyGroup>\n");
+        }
+        if matches!(name, "ALL_BUILD" | "PACKAGE" | "ZERO_CHECK") {
+            xml.push_str("  <PropertyGroup>\n    <ResolveNugetPackages>false</ResolveNugetPackages>\n  </PropertyGroup>\n");
+        }
+        xml.push_str("  <ItemGroup Label=\"ProjectConfigurations\">\n");
+        for config in self.configs {
+            xml.push_str(&format!(
+                "    <ProjectConfiguration Include=\"{}|{}\">\n",
+                config,
+                self.state.platform_name()
+            ));
+            xml.push_str(&tag(6, "Configuration", config));
+            xml.push_str(&tag(6, "Platform", self.state.platform_name()));
+            xml.push_str("    </ProjectConfiguration>\n");
+        }
+        xml.push_str("  </ItemGroup>\n");
+        xml.push_str("  <PropertyGroup Label=\"Globals\">\n");
+        xml.push_str(&tag(4, "ProjectGuid", &format!("{{{guid}}}")));
+        xml.push_str(&tag(4, "Keyword", "Win32Proj"));
+        if !self.state.windows_target_platform_version.is_empty() {
+            xml.push_str(&tag(
+                4,
+                "WindowsTargetPlatformVersion",
+                &self.state.windows_target_platform_version,
+            ));
+        }
+        xml.push_str(&tag(4, "Platform", self.state.platform_name()));
+        xml.push_str(&tag(4, "ProjectName", name));
+        xml.push_str(&tag(4, "VCProjectUpgraderObjectName", "NoUpgrade"));
+        xml.push_str("  </PropertyGroup>\n");
+        xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.Default.props\" />\n");
+        for config in self.configs {
+            xml.push_str(&format!(
+                "  <PropertyGroup Condition=\"{}\" Label=\"Configuration\">\n",
+                attr_esc(&condition(config, self.state.platform_name()))
+            ));
+            xml.push_str(&tag(4, "ConfigurationType", config_type));
+            xml.push_str(&tag(4, "CharacterSet", "MultiByte"));
+            xml.push_str(&tag(4, "PlatformToolset", self.state.platform_toolset()));
+            xml.push_str("  </PropertyGroup>\n");
+        }
+        xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.props\" />\n");
+        xml.push_str("  <ImportGroup Label=\"ExtensionSettings\">\n  </ImportGroup>\n");
+        xml.push_str("  <ImportGroup Label=\"PropertySheets\">\n    <Import Project=\"$(UserRootDir)\\Microsoft.Cpp.$(Platform).user.props\" Condition=\"exists('$(UserRootDir)\\Microsoft.Cpp.$(Platform).user.props')\" Label=\"LocalAppDataPlatform\" />\n  </ImportGroup>\n");
+        xml.push_str("  <PropertyGroup Label=\"UserMacros\" />\n");
+        let _ = utility;
+    }
+
+    fn write_path_options(&self, xml: &mut String, target: &Target) {
+        xml.push_str(
+            "  <PropertyGroup>\n    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>\n",
+        );
+        for config in self.configs {
+            let ctx = self.ctx.for_config(config);
+            let outdir = windows_slashes(&format!(
+                "{}/",
+                target::directory(&ctx, target, config, ArtifactType::Runtime)
+            ));
+            let intdir = format!(
+                "{}\\{}",
+                windows_slashes(&crate::util::relative_path(
+                    &self.ctx.interp.makefiles[target.makefile].binary_dir,
+                    &target::support_directory(&ctx, target)
+                )),
+                config
+            );
+            let cond = condition(config, self.state.platform_name());
+            xml.push_str(&cond_tag(4, "OutDir", &cond, &outdir));
+            xml.push_str(&cond_tag(4, "IntDir", &cond, &format!("{intdir}\\")));
+            xml.push_str(&cond_tag(
+                4,
+                "TargetName",
+                &cond,
+                &target::output_name(&ctx, target, config, ArtifactType::Runtime),
+            ));
+            let ext = match target.kind {
+                TargetKind::Executable => ".exe",
+                TargetKind::StaticLibrary | TargetKind::ObjectLibrary => ".lib",
+                TargetKind::SharedLibrary | TargetKind::ModuleLibrary => ".dll",
+                _ => "",
+            };
+            xml.push_str(&cond_tag(4, "TargetExt", &cond, ext));
+        }
+        xml.push_str("  </PropertyGroup>\n");
+    }
+
+    fn cl_options(&self, target: &Target, config: &str) -> Options {
+        let ctx = self.ctx.for_config(config);
+        let linker_lang = target::linker_language(&ctx, target, config);
+        let lang = if linker_lang == "CXX" || linker_lang == "C" {
+            linker_lang.as_str()
+        } else {
+            "C"
+        };
+        let root = self.ctx.var_safe(0, "CMAKE_ROOT");
+        let table = load_flag_table(&root, self.state.platform_toolset(), "CL");
+        let mut options = Options::new(Tool::Compiler, table);
+        options.add_flag("PrecompiledHeader", "NotUsing");
+        options.fix_exception_handling_default();
+        options.add_flag("UseFullPaths", "false");
+        options.add_flag("AssemblerListingLocation", "$(IntDir)");
+        let vars = compile_target_vars(&ctx, target, config, lang);
+        options.parse(&vars.flags);
+        // cmGeneratorTarget::GetCompileDefinitions followed by CMAKE_INTDIR
+        // and the export macro.  The shell-formatted defines are already
+        // evaluated; move the export macro after CMAKE_INTDIR as upstream does.
+        let mut defines = parse_dash_values(&vars.defines, 'D');
+        let export = target
+            .props
+            .get("DEFINE_SYMBOL")
+            .map(str::to_owned)
+            .unwrap_or_else(|| crate::util::make_c_identifier(&format!("{}_EXPORTS", target.name)));
+        if let Some(pos) = defines.iter().position(|d| *d == export) {
+            let value = defines.remove(pos);
+            defines.push(value);
+        }
+        options.add_defines(defines);
+        options.add_includes(parse_dash_values(&vars.includes, 'I'));
+        for required in [
+            "BasicRuntimeChecks",
+            "ForceConformanceInForLoopScope",
+            "MinimalRebuild",
+            "Optimization",
+            "RemoveUnreferencedCodeData",
+            "RuntimeLibrary",
+            "SupportJustMyCode",
+            "TreatWChar_tAsBuiltInType",
+        ] {
+            if !options.has_flag(required) {
+                let value = if required == "BasicRuntimeChecks" {
+                    "Default"
+                } else {
+                    ""
+                };
+                options.add_flag(required, value);
+            }
+        }
+        options.remove_flag("CompileAs");
+        options
+    }
+
+    fn write_item_definition_group(&self, xml: &mut String, target: &Target, config: &str) {
+        xml.push_str(&format!(
+            "  <ItemDefinitionGroup Condition=\"{}\">\n",
+            attr_esc(&condition(config, self.state.platform_name()))
+        ));
+        let options = self.cl_options(target, config);
+        xml.push_str("    <ClCompile>\n");
+        write_options_xml(xml, &options, "C");
+        if !options.using_debug_info() {
+            xml.push_str("      <DebugInformationFormat>\n      </DebugInformationFormat>\n");
+        }
+        xml.push_str("      <ObjectFileName>$(IntDir)</ObjectFileName>\n");
+        xml.push_str(
+            "      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>\n",
+        );
+        xml.push_str("    </ClCompile>\n");
+        self.write_rc(xml, target, config, &options);
+        self.write_midl(xml, &options.includes);
+        match target.kind {
+            TargetKind::StaticLibrary | TargetKind::ObjectLibrary => {
+                xml.push_str("    <Lib>\n");
+                xml.push_str(&format!("      <AdditionalOptions>%(AdditionalOptions) /machine:{}</AdditionalOptions>\n", machine(self.state.platform_name())));
+                xml.push_str("    </Lib>\n");
+            }
+            TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary => {
+                self.write_link(xml, target, config);
+            }
+            _ => {}
+        }
+        xml.push_str("  </ItemDefinitionGroup>\n");
+    }
+
+    fn write_rc(&self, xml: &mut String, target: &Target, config: &str, cl: &Options) {
+        let root = self.ctx.var_safe(0, "CMAKE_ROOT");
+        let mut rc = Options::new(
+            Tool::ResourceCompiler,
+            load_flag_table(&root, self.state.platform_toolset(), "RC"),
+        );
+        let upper = config.to_ascii_uppercase();
+        let flags = format!(
+            "{} {}",
+            self.ctx.var_safe(target.makefile, "CMAKE_RC_FLAGS"),
+            self.ctx
+                .var_safe(target.makefile, &format!("CMAKE_RC_FLAGS_{upper}"))
+        );
+        rc.parse(&flags);
+        rc.defines.extend(cl.defines.iter().cloned());
+        rc.includes.extend(cl.includes.iter().cloned());
+        xml.push_str("    <ResourceCompile>\n");
+        write_defines(xml, &rc, "RC");
+        write_includes(xml, &rc);
+        write_flag_map(xml, &rc);
+        xml.push_str("    </ResourceCompile>\n");
+    }
+
+    fn write_midl(&self, xml: &mut String, includes: &[String]) {
+        xml.push_str("    <Midl>\n");
+        let mut values = includes
+            .iter()
+            .map(|v| windows_slashes(v))
+            .collect::<Vec<_>>();
+        values.insert(0, String::new());
+        let mut text = values.join(";");
+        if includes.is_empty() {
+            text.clear();
+        }
+        text.push_str("%(AdditionalIncludeDirectories)");
+        xml.push_str(&tag(6, "AdditionalIncludeDirectories", &text));
+        xml.push_str("      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>\n      <HeaderFileName>%(Filename).h</HeaderFileName>\n      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>\n      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>\n      <ProxyFileName>%(Filename)_p.c</ProxyFileName>\n");
+        xml.push_str("    </Midl>\n");
+    }
+
+    fn write_link(&self, xml: &mut String, target: &Target, config: &str) {
+        let ctx = self.ctx.for_config(config);
+        xml.push_str("    <Link>\n");
+        let mut deps = Vec::new();
+        for dep in crate::generator::link::target_graph::direct_depends(&ctx, target).iter() {
+            if let Some(dt) = self.ctx.interp.ext.targets.get(&dep.key)
+                && matches!(
+                    dt.kind,
+                    TargetKind::StaticLibrary
+                        | TargetKind::SharedLibrary
+                        | TargetKind::ModuleLibrary
+                        | TargetKind::ObjectLibrary
+                )
+            {
+                let full = target::full_path(&ctx, dt, config, ArtifactType::Import, false);
+                deps.push(windows_slashes(&relative_path(
+                    &self.ctx.interp.makefiles[target.makefile].binary_dir,
+                    &full,
+                )));
+            }
+        }
+        for lib in [
+            "kernel32.lib",
+            "user32.lib",
+            "gdi32.lib",
+            "winspool.lib",
+            "shell32.lib",
+            "ole32.lib",
+            "oleaut32.lib",
+            "uuid.lib",
+            "comdlg32.lib",
+            "advapi32.lib",
+        ] {
+            deps.push(lib.to_owned());
+        }
+        xml.push_str(&tag(6, "AdditionalDependencies", &deps.join(";")));
+        xml.push_str("      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>\n");
+        xml.push_str(&format!(
+            "      <AdditionalOptions>%(AdditionalOptions) /machine:{}</AdditionalOptions>\n",
+            machine(self.state.platform_name())
+        ));
+        xml.push_str("      <DataExecutionPrevention></DataExecutionPrevention>\n");
+        let debug = matches!(config, "Debug" | "RelWithDebInfo");
+        xml.push_str(&tag(
+            6,
+            "GenerateDebugInformation",
+            if debug { "true" } else { "false" },
+        ));
+        xml.push_str("      <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>\n      <ImageHasSafeExceptionHandlers></ImageHasSafeExceptionHandlers>\n");
+        let import = target::full_path(&ctx, target, config, ArtifactType::Import, false);
+        xml.push_str(&tag(6, "ImportLibrary", &convert_to_unix_slashes(&import)));
+        xml.push_str("      <LinkErrorReporting></LinkErrorReporting>\n");
+        let pdb = format!(
+            "{}/{}.pdb",
+            target::directory(&ctx, target, config, ArtifactType::Runtime),
+            target::output_name(&ctx, target, config, ArtifactType::Runtime)
+        );
+        xml.push_str(&tag(
+            6,
+            "ProgramDataBaseFile",
+            &convert_to_unix_slashes(&pdb),
+        ));
+        xml.push_str("      <RandomizedBaseAddress></RandomizedBaseAddress>\n");
+        let subsystem = if target.kind == TargetKind::Executable
+            && !crate::util::is_on_opt(target.props.get("WIN32_EXECUTABLE"))
+        {
+            "Console"
+        } else {
+            ""
+        };
+        xml.push_str(&tag(6, "SubSystem", subsystem));
+        if let Some(version) = target.props.get("VERSION") {
+            let mut parts = version.split('.');
+            if let (Some(a), Some(b)) = (parts.next(), parts.next()) {
+                xml.push_str(&tag(6, "Version", &format!("{a}.{b}")));
+            }
+        }
+        xml.push_str("    </Link>\n");
+        xml.push_str("    <ProjectReference>\n      <LinkLibraryDependencies>false</LinkLibraryDependencies>\n    </ProjectReference>\n");
+    }
+
+    fn list_inputs(&self, target_dir: usize) -> Vec<String> {
+        let mut files = BTreeSet::new();
+        for mf in &self.ctx.interp.makefiles {
+            for file in &mf.list_files {
+                files.insert(file.clone());
+            }
+        }
+        // The CMakeLists.txt represented by the CustomBuild item itself is
+        // not listed as an additional input.
+        files.remove(&format!(
+            "{}/CMakeLists.txt",
+            self.ctx.interp.makefiles[target_dir].source_dir
+        ));
+        files.into_iter().collect()
+    }
+
+    fn write_regeneration_rule(&self, xml: &mut String, target: &Target) {
+        let list_file = format!(
+            "{}/CMakeLists.txt",
+            self.ctx.interp.makefiles[target.makefile].source_dir
+        );
+        let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
+        let command = format!(
+            "{} -S{} -B{} --check-stamp-file {}/CMakeFiles/generate.stamp",
+            windows_slashes(&self.ctx.interp.cmake_command),
+            self.ctx.interp.home_source,
+            self.ctx.interp.home_binary,
+            self.ctx.interp.home_binary
+        );
+        let inputs = self.list_inputs(target.makefile);
+        let message = format!(
+            "Building Custom Rule {}",
+            convert_to_unix_slashes(&list_file)
+        );
+        self.write_custom_build(
+            xml,
+            &list_file,
+            &message,
+            &command,
+            &inputs,
+            &[stamp],
+            false,
+            true,
+        );
+    }
+
+    fn write_custom_build(
+        &self,
+        xml: &mut String,
+        include: &str,
+        message: &str,
+        command: &str,
+        inputs: &[String],
+        outputs: &[String],
+        parallel: bool,
+        utf8: bool,
+    ) {
+        xml.push_str("  <ItemGroup>\n");
+        xml.push_str(&format!(
+            "    <CustomBuild Include=\"{}\">\n",
+            attr_esc(&windows_slashes(include))
+        ));
+        if utf8 {
+            xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+        }
+        for config in self.configs {
+            let cond = condition(config, self.state.platform_name());
+            if parallel {
+                xml.push_str(&cond_tag(6, "BuildInParallel", &cond, "true"));
+            }
+            xml.push_str(&cond_tag(6, "Message", &cond, message));
+            xml.push_str(&format!(
+                "      <Command Condition=\"{}\">{}</Command>\n",
+                attr_esc(&cond),
+                esc(&batch_script(config, command))
+            ));
+            let mut input_text = inputs
+                .iter()
+                .map(|v| windows_slashes(&escape_msbuild(v)))
+                .collect::<Vec<_>>()
+                .join(";");
+            if !input_text.is_empty() {
+                input_text.push(';');
+            }
+            input_text.push_str("%(AdditionalInputs)");
+            xml.push_str(&cond_tag(6, "AdditionalInputs", &cond, &input_text));
+            xml.push_str(&cond_tag(
+                6,
+                "Outputs",
+                &cond,
+                &outputs
+                    .iter()
+                    .map(|v| windows_slashes(v))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ));
+            xml.push_str(&cond_tag(6, "LinkObjects", &cond, "false"));
+            if outputs.iter().any(|o| o.ends_with("_force")) {
+                xml.push_str(&cond_tag(6, "VerifyInputsAndOutputsExist", &cond, "false"));
+            }
+        }
+        xml.push_str("    </CustomBuild>\n  </ItemGroup>\n");
+    }
+
+    fn write_sources(&self, xml: &mut String, target: &Target) {
+        let ctx = self.ctx.for_config(&self.configs[0]);
+        let sources = target::sources(&ctx, target, &self.configs[0]);
+        xml.push_str("  <ItemGroup>\n");
+        for source in sources.iter() {
+            if !matches!(
+                source.kind,
+                target::SourceKind::ObjectSource | target::SourceKind::UnityBatched
+            ) {
+                continue;
+            }
+            let path = windows_slashes(&source.path);
+            match source.language.as_str() {
+                "C" | "CXX" => xml.push_str(&format!(
+                    "    <ClCompile Include=\"{}\" />\n",
+                    attr_esc(&path)
+                )),
+                "RC" => xml.push_str(&format!(
+                    "    <ResourceCompile Include=\"{}\" />\n",
+                    attr_esc(&path)
+                )),
+                _ => xml.push_str(&format!(
+                    "    <ClCompile Include=\"{}\" />\n",
+                    attr_esc(&path)
+                )),
+            }
+        }
+        xml.push_str("  </ItemGroup>\n");
+    }
+
+    fn write_project_references(
+        &self,
+        xml: &mut String,
+        _project: &VsTarget<'a>,
+        references: &[VsTarget<'a>],
+    ) {
+        xml.push_str("  <ItemGroup>\n");
+        for reference in references {
+            xml.push_str(&format!(
+                "    <ProjectReference Include=\"{}\">\n",
+                attr_esc(&windows_slashes(&reference.project_path()))
+            ));
+            xml.push_str(&tag(6, "Project", &format!("{{{}}}", reference.guid)));
+            xml.push_str(&tag(6, "Name", &reference.name));
+            if reference.target.is_none() {
+                xml.push_str("      <ReferenceOutputAssembly>false</ReferenceOutputAssembly>\n      <CopyToOutputDirectory>Never</CopyToOutputDirectory>\n");
+            }
+            xml.push_str("    </ProjectReference>\n");
+        }
+        xml.push_str("  </ItemGroup>\n");
+    }
+
+    fn write_filters(&self, project: &VsTarget<'a>, target: &Target) -> std::io::Result<()> {
+        let mut xml = String::from(
+            "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n",
+        );
+        let ctx = self.ctx.for_config(&self.configs[0]);
+        let sources = target::sources(&ctx, target, &self.configs[0]);
+        xml.push_str("  <ItemGroup>\n");
+        for source in sources.iter() {
+            if matches!(
+                source.kind,
+                target::SourceKind::ObjectSource | target::SourceKind::UnityBatched
+            ) {
+                xml.push_str(&format!(
+                    "    <ClCompile Include=\"{}\" />\n",
+                    attr_esc(&windows_slashes(&source.path))
+                ));
+            } else if matches!(source.kind, target::SourceKind::Header) {
+                xml.push_str(&format!(
+                    "    <ClInclude Include=\"{}\" />\n",
+                    attr_esc(&windows_slashes(&source.path))
+                ));
+            }
+        }
+        xml.push_str("  </ItemGroup>\n  <ItemGroup>\n  </ItemGroup>\n</Project>\n");
+        write_if_different(
+            &format!("{}.filters", project.project_path()),
+            xml.as_bytes(),
+        )
+    }
+
+    fn write_empty_filters(&self, project: &VsTarget<'a>) -> std::io::Result<()> {
+        let xml = "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n  <ItemGroup>\n  </ItemGroup>\n  <ItemGroup>\n  </ItemGroup>\n</Project>\n";
+        write_if_different(
+            &format!("{}.filters", project.project_path()),
+            xml.as_bytes(),
+        )
+    }
+}
+
+pub enum UtilityRule<'a> {
+    None,
+    RegenerateZero {
+        rule_file: String,
+        inputs: Vec<String>,
+    },
+    RegenerateNormal {
+        list_file: String,
+        inputs: Vec<String>,
+    },
+    Force {
+        rule_file: String,
+        force: String,
+    },
+    #[allow(dead_code)]
+    Phantom(std::marker::PhantomData<&'a ()>),
+}
+
+fn machine(platform: &str) -> &'static str {
+    match platform {
+        "x64" => "x64",
+        "ARM64" | "ARM64EC" => "ARM64",
+        "ARM" => "ARM",
+        _ => "x86",
+    }
+}
+
+fn batch_script(_config: &str, command: &str) -> String {
+    format!(
+        "setlocal\n{command}\nif %errorlevel% neq 0 goto :cmEnd\n:cmEnd\nendlocal & call :cmErrorLevel %errorlevel% & goto :cmDone\n:cmErrorLevel\nexit /b %1\n:cmDone\nif %errorlevel% neq 0 goto :VCEnd"
+    )
+}
+
+fn parse_dash_values(flags: &str, kind: char) -> Vec<String> {
+    let mut result = Vec::new();
+    let args = crate::util::parse_windows_command_line(flags);
+    let mut take = false;
+    for arg in args {
+        if take {
+            result.push(arg);
+            take = false;
+        } else if (arg.starts_with("-") || arg.starts_with("/"))
+            && arg.len() >= 2
+            && arg.as_bytes()[1] == kind as u8
+        {
+            if arg.len() == 2 {
+                take = true;
+            } else {
+                result.push(arg[2..].to_owned());
+            }
+        }
+    }
+    result
+}
+
+fn write_includes(xml: &mut String, options: &Options) {
+    if options.includes.is_empty() {
+        return;
+    }
+    let mut text = options
+        .includes
+        .iter()
+        .map(|v| escape_msbuild(&windows_slashes(v)))
+        .collect::<Vec<_>>()
+        .join(";");
+    text.push_str(";%(AdditionalIncludeDirectories)");
+    xml.push_str(&tag(6, "AdditionalIncludeDirectories", &text));
+}
+
+fn write_defines(xml: &mut String, options: &Options, lang: &str) {
+    if options.defines.is_empty() {
+        return;
+    }
+    let mut seen = BTreeSet::new();
+    let mut text = String::from("%(PreprocessorDefinitions)");
+    for define in &options.defines {
+        if !seen.insert(define.clone()) {
+            continue;
+        }
+        let mut define = escape_msbuild(define);
+        if lang == "RC" {
+            define = define.replace('"', "\\\"");
+        }
+        text.push(';');
+        text.push_str(&define);
+    }
+    xml.push_str(&tag(6, "PreprocessorDefinitions", &text));
+}
+
+fn write_flag_map(xml: &mut String, options: &Options) {
+    for (key, value) in &options.flags {
+        let mut joined = value.joined();
+        if joined.contains('\n') {
+            xml.push_str(&format!("      <{key}>{joined}</{key}>\n"));
+        } else {
+            joined = escape_msbuild(&joined);
+            xml.push_str(&tag(6, key, &joined));
+        }
+    }
+}
+
+fn write_options_xml(xml: &mut String, options: &Options, lang: &str) {
+    let mut cloned_includes = options.includes.clone();
+    if !cloned_includes.is_empty() {
+        let mut text = cloned_includes
+            .iter()
+            .map(|v| escape_msbuild(&windows_slashes(v)))
+            .collect::<Vec<_>>()
+            .join(";");
+        text.push_str(";%(AdditionalIncludeDirectories)");
+        xml.push_str(&tag(6, "AdditionalIncludeDirectories", &text));
+    }
+    write_flag_map(xml, options);
+    write_defines(xml, options, lang);
+    cloned_includes.clear();
+}

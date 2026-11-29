@@ -263,7 +263,16 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             } else {
                 std::env::var("CMAKE_CONFIGURATION_TYPES").ok()
             };
-            let def = env.unwrap_or_else(|| "Debug;Release;RelWithDebInfo".to_owned());
+            let default_configs = if crate::generator::visualstudio::is_visual_studio(
+                interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+            ) {
+                // cmGlobalVisualStudio7Generator::EnableLanguage.
+                "Debug;Release;MinSizeRel;RelWithDebInfo"
+            } else {
+                // cmGlobalNinjaGenerator::EnableLanguage.
+                "Debug;Release;RelWithDebInfo"
+            };
+            let def = env.unwrap_or_else(|| default_configs.to_owned());
             interp.add_cache_def(
                 "CMAKE_CONFIGURATION_TYPES",
                 Some(&def),

@@ -199,7 +199,64 @@ pub fn fatal(interp: &mut Interp, text: String) -> bool {
     false
 }
 
+/// `cmGlobalVisualStudio7Generator::GetGUID`: an RFC 4122 version-3
+/// (MD5 name-based) UUID in the CMake namespace, uppercase.
+pub fn project_guid(binary_dir: &str, name: &str) -> String {
+    use md5::{Digest, Md5};
+    const NAMESPACE: [u8; 16] = [
+        0xee, 0x30, 0xc4, 0xbe, 0x51, 0x92, 0x4f, 0xb0, 0xb3, 0x35, 0x72, 0x2a, 0x2d, 0xff, 0xe7,
+        0x60,
+    ];
+    let mut input = NAMESPACE.to_vec();
+    input.extend_from_slice(binary_dir.as_bytes());
+    input.push(b'|');
+    input.extend_from_slice(name.as_bytes());
+    let digest = Md5::digest(&input);
+    let mut uuid = [0u8; 16];
+    uuid.copy_from_slice(&digest[..16]);
+    uuid[6] = (uuid[6] & 0x0f) | (3 << 4);
+    uuid[8] = (uuid[8] & 0x3f) | 0x80;
+    format!(
+        "{:02X}{:02X}{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+        uuid[0],
+        uuid[1],
+        uuid[2],
+        uuid[3],
+        uuid[4],
+        uuid[5],
+        uuid[6],
+        uuid[7],
+        uuid[8],
+        uuid[9],
+        uuid[10],
+        uuid[11],
+        uuid[12],
+        uuid[13],
+        uuid[14],
+        uuid[15]
+    )
+}
+
+pub fn windows_slashes(path: &str) -> String {
+    path.replace('/', "\\")
+}
+
+pub fn write_if_different(path: &str, data: &[u8]) -> std::io::Result<()> {
+    if let Ok(old) = std::fs::read(path)
+        && old == data
+    {
+        return Ok(());
+    }
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, data)
+}
+
+pub mod generate;
 pub mod options;
+pub mod project;
+pub mod sln;
 pub mod xml;
 
 fn split_fields(text: &str) -> Vec<String> {

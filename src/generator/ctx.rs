@@ -907,6 +907,15 @@ impl<'a> GenCtx<'a> {
             // (IDE project file) generator, if one was selected.
             let globals = super::makefile::global_targets(self);
             super::extra::generate(self, &globals);
+        } else if super::visualstudio::is_visual_studio(
+            self.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+        ) {
+            report(super::visualstudio::generate::generate(self));
+            for dir in 0..self.interp.makefiles.len() {
+                report(super::install::write_install_script(self, dir));
+                report(super::tests::write_test_file(self, dir));
+            }
+            report(super::export::write_build_exports(self));
         } else {
             // cmGlobalGenerator::Generate runs every local generator and
             // writes TargetDirectories.txt even after an earlier error (for
