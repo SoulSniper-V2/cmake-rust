@@ -782,11 +782,14 @@ pub fn link_dependency_file(ctx: &GenCtx, target: &Target, language: &str) -> Op
                 .into_owned(),
         );
     }
-    let relative = path
+    let mut relative = path
         .strip_prefix(&ctx.interp.home_binary)
         .unwrap_or(&path)
         .to_string_lossy()
         .into_owned();
+    if cfg!(windows) {
+        relative = relative.replace('\\', "/");
+    }
     // cmGlobalNinjaGenerator::NinjaOutputPath (via ConvertToNinjaPath).
     let mut prefix = ctx
         .var(0, "CMAKE_NINJA_OUTPUT_PATH_PREFIX")

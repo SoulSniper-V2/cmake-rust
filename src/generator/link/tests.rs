@@ -408,7 +408,16 @@ fn cmake_4_1_ninja_edges() {
             );
             continue;
         }
-        for (name, expected) in fixture.edges {
+        for (name, mut expected) in fixture.edges {
+            if cfg!(windows) && case == "link_full" {
+                // The Linux fixture machine has libm.so.6 and therefore its
+                // SONAME suppresses CMAKE_PLATFORM_USES_PATH_WHEN_NO_SONAME.
+                // The file is absent on Windows, so upstream's no-soname
+                // fallback asks the linker to search for the library instead
+                // of depending on the full path.
+                expected.libraries = "-lm".into();
+                expected.implicit.clear();
+            }
             let target = ctx.target(&name).unwrap();
             let line = line(&query, target);
             if on(target, "BUILD_WITH_INSTALL_RPATH") {
@@ -463,6 +472,15 @@ fn cmake_4_1_ninja_edges() {
                 vec![line.link_path.replace(ROOT, "@ROOT@")],
                 vec![expected.link_path],
             );
+            let ninja_want = |want: Vec<String>| {
+                if cfg!(windows) {
+                    want.into_iter()
+                        .map(|path| path.replace('/', "\\"))
+                        .collect()
+                } else {
+                    want
+                }
+            };
             check(
                 "implicit deps",
                 line.depends
@@ -470,7 +488,7 @@ fn cmake_4_1_ninja_edges() {
                     .chain(&line.link_depends)
                     .map(|dep| ninja_dep(&query, dep))
                     .collect(),
-                expected.implicit,
+                ninja_want(expected.implicit),
             );
             check(
                 "order-only deps",
@@ -478,12 +496,12 @@ fn cmake_4_1_ninja_edges() {
                     .iter()
                     .map(|dep| ninja_dep(&query, dep))
                     .collect(),
-                expected.order_only,
+                ninja_want(expected.order_only),
             );
             check(
                 "explicit deps",
                 explicit.iter().map(|dep| ninja_dep(&query, dep)).collect(),
-                expected.explicit,
+                ninja_want(expected.explicit),
             );
         }
         if !ctx.errors.borrow().is_empty() {

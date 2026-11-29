@@ -1188,9 +1188,15 @@ pub(crate) fn ninja_path(ctx: &GenCtx, path: &str) -> String {
     if !prefix.is_empty() && !prefix.ends_with('/') {
         prefix.push('/');
     }
-    if !prefix.is_empty() && !crate::util::is_full_path(&relative) {
+    let path = if !prefix.is_empty() && !crate::util::is_full_path(&relative) {
         format!("{prefix}{relative}")
     } else {
         relative
+    };
+    // cmGlobalNinjaGenerator::ConvertToNinjaPath uses backslashes on Windows.
+    if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path
     }
 }
