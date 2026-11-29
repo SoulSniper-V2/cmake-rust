@@ -1,0 +1,7 @@
+cmake_policy(VERSION 3.24)
+function(f)
+  return(unexpected)
+  message("not reached")
+endfunction()
+f()
+message("done")

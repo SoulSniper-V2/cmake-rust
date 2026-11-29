@@ -1,0 +1,5 @@
+cmake_policy(SET CMP0159 OLD)
+file(WRITE input.txt "none\nx42 end\nx77 end\n")
+set(CMAKE_MATCH_1 original)
+file(STRINGS input.txt lines REGEX "x([0-9]+)")
+message("lines=${lines}|match=<${CMAKE_MATCH_1}>")
