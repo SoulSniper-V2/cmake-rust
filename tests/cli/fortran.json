@@ -11,17 +11,96 @@
       "objects.rsp": "'dir/x y.ddi' dir/other.ddi"
     },
     "steps": [
-      {"argv": ["-E", "cmake_ninja_depends", "--tdi=tdi.json", "--lang=Fortran", "--src=pp.f90", "--obj=dir/x y.o", "--out=dir/x y.ddi", "--dep=dir/scan.d", "--ddi=dir/x y.ddi"]},
-      {"argv": ["-E", "cmake_ninja_depends", "--tdi=tdi.json", "--lang=Fortran", "--pp=other.f90", "--obj=dir/other.o", "--dep=dir/other.d", "--ddi=dir/other.ddi"]},
-      {"argv": ["-E", "cmake_ninja_dyndep", "--tdi=tdi.json", "--lang=Fortran", "--dd=dir/Fortran.dd", "@objects.rsp"]}
+      {
+        "argv": [
+          "-E",
+          "cmake_ninja_depends",
+          "--tdi=tdi.json",
+          "--lang=Fortran",
+          "--src=pp.f90",
+          "--obj=dir/x y.o",
+          "--out=dir/x y.ddi",
+          "--dep=dir/scan.d",
+          "--ddi=dir/x y.ddi"
+        ]
+      },
+      {
+        "argv": [
+          "-E",
+          "cmake_ninja_depends",
+          "--tdi=tdi.json",
+          "--lang=Fortran",
+          "--pp=other.f90",
+          "--obj=dir/other.o",
+          "--dep=dir/other.d",
+          "--ddi=dir/other.ddi"
+        ]
+      },
+      {
+        "argv": [
+          "-E",
+          "cmake_ninja_dyndep",
+          "--tdi=tdi.json",
+          "--lang=Fortran",
+          "--dd=dir/Fortran.dd",
+          "@objects.rsp"
+        ]
+      }
     ],
-    "inspect": ["dir/scan.d", "dir/x y.ddi", "dir/other.ddi", "dir/Fortran.dd", "dir/FortranModules.json"]
+    "inspect": [
+      "dir/scan.d",
+      "dir/x y.ddi",
+      "dir/other.ddi",
+      "dir/Fortran.dd",
+      "dir/FortranModules.json"
+    ]
   },
   {
     "name": "ninja-depends-malformed-json",
     "files": {
-      "tdi.json": "{\"dir-top-bld\":\"bad\\qpath\",\"include-dirs\":[]}"
+      "tdi.json": "[1,2"
     },
-    "argv": ["-E", "cmake_ninja_depends", "--tdi=tdi.json", "--lang=Fortran", "--src=pp.f90", "--obj=x.o", "--out=x.ddi", "--dep=x.d", "--ddi=x.ddi"]
+    "argv": [
+      "-E",
+      "cmake_ninja_depends",
+      "--tdi=tdi.json",
+      "--lang=Fortran",
+      "--src=pp.f90",
+      "--obj=x.o",
+      "--out=x.ddi",
+      "--dep=x.d",
+      "--ddi=x.ddi"
+    ]
+  },
+  {
+    "name": "ninja-depends-missing-tdi",
+    "argv": [
+      "-E",
+      "cmake_ninja_depends",
+      "--tdi=missing.json",
+      "--lang=Fortran",
+      "--src=pp.f90",
+      "--obj=x.o",
+      "--out=x.ddi",
+      "--dep=x.d",
+      "--ddi=x.ddi"
+    ]
+  },
+  {
+    "name": "ninja-depends-tdi-comment",
+    "files": {
+      "tdi.json": "{\"dir-top-bld\":\"b\"} // jsoncpp accepts comments\n"
+    },
+    "argv": [
+      "-E",
+      "cmake_ninja_depends",
+      "--tdi=tdi.json",
+      "--lang=Fortran",
+      "--src=pp.f90",
+      "--obj=x.o",
+      "--out=x.ddi",
+      "--dep=x.d",
+      "--ddi=x.ddi"
+    ]
   }
 ]

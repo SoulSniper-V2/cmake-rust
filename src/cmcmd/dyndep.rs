@@ -12,63 +12,18 @@ use crate::fsutil::{write_generated, write_if_different};
 use crate::generator::ninja::{Build, write_build};
 use crate::util;
 
-fn line_col(data: &[u8], offset: usize) -> (usize, usize) {
-    let before = &data[..offset.min(data.len())];
-    let line = before.iter().filter(|&&byte| byte == b'\n').count() + 1;
-    let column = before
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(offset + 1, |newline| offset - newline);
-    (line, column)
-}
-
-/// jsoncpp Reader::getFormattedErrorMessages for the invalid string escape
-/// serde reports. The token location is the opening quote and the detail
-/// location is just after the offending escape character.
-fn jsoncpp_invalid_escape(data: &[u8]) -> Option<String> {
-    let mut in_string = false;
-    let mut quote_start = 0usize;
-    let mut index = 0usize;
-    while index < data.len() {
-        match data[index] {
-            b'"' if !in_string => {
-                in_string = true;
-                quote_start = index;
-            }
-            b'"' => in_string = false,
-            b'\\' if in_string => {
-                let escape = data.get(index + 1).copied()?;
-                if !matches!(
-                    escape,
-                    b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' | b'u'
-                ) {
-                    let (line, column) = line_col(data, quote_start);
-                    let (detail_line, detail_column) = line_col(data, index + 2);
-                    return Some(format!(
-                        "* Line {line}, Column {column}\n  Bad escape sequence in string\nSee Line {detail_line}, Column {detail_column} for detail.\n"
-                    ));
-                }
-                index += 1;
-            }
-            _ => {}
-        }
-        index += 1;
-    }
-    None
+/// `Json::Reader::parse` of `data` read through `cmsys::ifstream` (an
+/// unreadable file parses as an empty document), with upstream's
+/// `failed to parse <label>` + `getFormattedErrorMessages` diagnostic.
+fn parse_json(command: &str, label: &str, data: &[u8]) -> Result<Value, String> {
+    crate::commands::string::json::parse_jsoncpp(data)
+        .map(|json| crate::commands::string::json::to_serde(&json))
+        .map_err(|messages| format!("-E {command} failed to parse {label}{messages}"))
 }
 
 fn read_json(command: &str, path: &str) -> Result<Value, String> {
-    let data = std::fs::read(path)
-        .map_err(|err| format!("{path}:1: -E {command} failed to open: {err}"))?;
-    serde_json::from_slice(&data).map_err(|err| {
-        if err.classify() == serde_json::error::Category::Syntax
-            && err.to_string().starts_with("invalid escape")
-            && let Some(formatted) = jsoncpp_invalid_escape(&data)
-        {
-            return format!("-E {command} failed to parse {path}{formatted}");
-        }
-        format!("{path}:{}: -E {command} failed to parse: {err}", err.line())
-    })
+    let data = std::fs::read(path).unwrap_or_default();
+    parse_json(command, path, &data)
 }
 
 fn string<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -1203,8 +1158,7 @@ fn collate_cxx(tdi: &Value, dd: &str, paths: &[&String], modmapfmt: &str) -> Res
                 ));
             }
         };
-        let ltm: Value = serde_json::from_slice(&data)
-            .map_err(|e| format!("-E cmake_ninja_dyndep failed to parse {dir}: {e}"))?;
+        let ltm = parse_json("cmake_ninja_dyndep", dir, &data)?;
         if !ltm.is_object() {
             continue;
         }
@@ -1388,8 +1342,7 @@ fn collate_cxx(tdi: &Value, dd: &str, paths: &[&String], modmapfmt: &str) -> Res
                 ));
             }
         };
-        let fmft: Value = serde_json::from_slice(&data)
-            .map_err(|e| format!("-E cmake_ninja_dyndep failed to parse {dir}: {e}"))?;
+        let fmft = parse_json("cmake_ninja_dyndep", dir, &data)?;
         if !fmft.is_object() {
             continue;
         }

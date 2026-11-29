@@ -1079,6 +1079,26 @@ fn codepoint_to_utf8(cp: u32) -> Vec<u8> {
     }
 }
 
+/// A jsoncpp value as a `serde_json::Value` (strings decoded as CMake
+/// values; non-finite reals, which serde cannot hold, become null).
+pub(crate) fn to_serde(value: &Json) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Json::Null => Value::Null,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::Int(i) => Value::from(*i),
+        Json::UInt(u) => Value::from(*u),
+        Json::Real(r) => serde_json::Number::from_f64(*r).map_or(Value::Null, Value::Number),
+        Json::Str(s) => Value::String(crate::bytes::decode(s)),
+        Json::Array(a) => Value::Array(a.iter().map(to_serde).collect()),
+        Json::Object(o) => Value::Object(
+            o.iter()
+                .map(|(k, v)| (crate::bytes::decode(k), to_serde(v)))
+                .collect(),
+        ),
+    }
+}
+
 /// Parse a document with the jsoncpp-compatible reader. On failure the error
 /// message is `getFormattedErrorMessages`-compatible.
 pub(crate) fn parse_jsoncpp(doc: &[u8]) -> Result<Json, String> {
