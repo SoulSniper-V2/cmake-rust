@@ -318,8 +318,11 @@ impl Archive<'_> {
                     needed.push(rest.to_owned());
                 }
             } else {
-                // "^[\t ]*DLL Name: ([^\n]*\.[Dd][Ll][Ll])$"
-                let text = line.trim_start_matches(['\t', ' ']);
+                // "^[\t ]*DLL Name: ([^\n]*\.[Dd][Ll][Ll])$". Unlike the
+                // dumpbin reader, upstream uses cmSystemTools::GetLineFromStream
+                // here, which strips a trailing carriage return before matching.
+                let text = line.strip_suffix('\r').unwrap_or(line);
+                let text = text.trim_start_matches(['\t', ' ']);
                 if let Some(rest) = text.strip_prefix("DLL Name: ")
                     && rest.to_ascii_lowercase().ends_with(".dll")
                 {
@@ -477,9 +480,9 @@ fn ldconfig_paths(interp: &Interp, error: &mut String) -> Option<Vec<String>> {
     Some(paths)
 }
 
-/// `cmRuntimeDependencyArchive::GetGetRuntimeDependenciesCommand`
-/// restricted to the objdump path: `CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND`,
-/// `CMAKE_OBJDUMP`, then a program search for `objdump`.
+/// `cmRuntimeDependencyArchive::GetGetRuntimeDependenciesCommand`:
+/// `CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND`, `CMAKE_OBJDUMP` for objdump,
+/// then kwsys `SystemTools::FindProgram`'s PATH search.
 fn get_dependencies_command(interp: &Interp, search: &str) -> Vec<String> {
     let mut tool_command = interp.get_safe("CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND");
     if tool_command.is_empty() && search == "objdump" {
@@ -490,12 +493,16 @@ fn get_dependencies_command(interp: &Interp, search: &str) -> Vec<String> {
     }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            let mut names = vec![search.to_owned()];
+            // kwsys tries `.com` and then `.exe` before the exact name on
+            // Windows when the requested program has no four-character
+            // extension suffix. Batch files are not executable programs for
+            // this lookup.
+            let mut names = Vec::new();
             if cfg!(windows) && std::path::Path::new(search).extension().is_none() {
+                names.push(format!("{search}.com"));
                 names.push(format!("{search}.exe"));
-                names.push(format!("{search}.bat"));
-                names.push(format!("{search}.cmd"));
             }
+            names.push(search.to_owned());
             for name in names {
                 let candidate = dir.join(name);
                 if candidate.is_file() {
