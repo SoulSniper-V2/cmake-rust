@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+set(CMAKE_PROJECT_INCLUDE_BEFORE before.cmake)
+set(CMAKE_PROJECT_INCLUDE after.cmake)
+project(Hooked LANGUAGES NONE)
+message("order=${order} project=${PROJECT_NAME}")

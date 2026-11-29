@@ -1,0 +1,2 @@
+message("name=${CMAKE_LIST_FILE_NAME} parent=${CMAKE_PARENT_LIST_FILE} current=${CMAKE_CURRENT_LIST_FILE}")
+message("dir=${CMAKE_CURRENT_LIST_DIR} line=${CMAKE_CURRENT_LIST_LINE}")

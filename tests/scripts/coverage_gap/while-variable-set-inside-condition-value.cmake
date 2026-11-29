@@ -1,0 +1,7 @@
+set(values a b c)
+set(i 0)
+while(i LESS 3)
+  list(GET values ${i} x)
+  message("x=${x}")
+  math(EXPR i "${i}+1")
+endwhile()

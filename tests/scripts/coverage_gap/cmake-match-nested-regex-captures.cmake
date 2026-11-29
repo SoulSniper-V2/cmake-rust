@@ -1,0 +1,7 @@
+set(input ab12cd34)
+if(input MATCHES "(([a-z]+)([0-9]+))+")
+  foreach(i RANGE 0 5)
+    message("m${i}=[${CMAKE_MATCH_${i}}]")
+  endforeach()
+  message("count=${CMAKE_MATCH_COUNT}")
+endif()

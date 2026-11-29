@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(ReportUndef LANGUAGES NONE)
+set_property(GLOBAL PROPERTY REPORT_UNDEFINED_PROPERTIES ON)
+get_property(x GLOBAL PROPERTY NO_SUCH_COVERAGE_GAP_PROPERTY)
+message("x=[${x}]")

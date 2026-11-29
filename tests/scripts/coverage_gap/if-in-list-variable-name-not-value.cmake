@@ -1,0 +1,7 @@
+set(needle values)
+set(values needle)
+if(needle IN_LIST values)
+  message("in")
+else()
+  message("out")
+endif()

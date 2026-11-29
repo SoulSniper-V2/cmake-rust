@@ -1,0 +1,6 @@
+set(empty "")
+set(vals a b)
+foreach(x y IN ZIP_LISTS empty vals)
+  message("${x} ${y}")
+endforeach()
+message("done")

@@ -1,0 +1,7 @@
+foreach(v IN ITEMS TRUE ON YES Y 1 42 -1)
+  if(${v})
+    message("${v}=true")
+  else()
+    message("${v}=false")
+  endif()
+endforeach()

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Outer VERSION 1.2 DESCRIPTION "outer" LANGUAGES NONE)
+add_subdirectory(sub)
+message("outer-after pv=${PROJECT_VERSION} cmake=${CMAKE_PROJECT_VERSION} desc=${CMAKE_PROJECT_DESCRIPTION}")
+message("outer-named=${Outer_VERSION} inner-visible=[${Inner_VERSION}]")

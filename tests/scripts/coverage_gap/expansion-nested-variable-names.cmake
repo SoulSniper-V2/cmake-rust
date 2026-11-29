@@ -1,0 +1,8 @@
+set(name key)
+set(key value)
+set(value final)
+message("one=${${name}} two=${${${name}}}")
+set(part1 na)
+set(part2 me)
+set(nakey joined)
+message("join=[${${part1}${part2}key}]")

@@ -1,0 +1,8 @@
+set(x 1 CACHE STRING "doc")
+set_property(CACHE x PROPERTY ADVANCED ON)
+mark_as_advanced(CLEAR x)
+get_property(adv CACHE x PROPERTY ADVANCED)
+message("advanced=${adv}")
+mark_as_advanced(FORCE x)
+get_property(adv CACHE x PROPERTY ADVANCED)
+message("forced=${adv}")

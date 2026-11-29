@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::messages::Frame;
+use crate::util;
 
 use super::dependencies::Components;
 use super::*;
@@ -180,6 +181,18 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
         initial.push(edges);
     }
 
+    let debug_mode = is_on_opt(
+        query
+            .ctx
+            .interp
+            .global_props
+            .get("GLOBAL_DEPENDS_DEBUG_MODE"),
+    );
+    let debug_layout = debug_target_layout(query, &targets);
+    if debug_mode {
+        display_graph(&debug_layout, &initial, "initial");
+    }
+
     let components = self::components(&initial);
     let no_cycles = is_on_opt(
         query
@@ -272,7 +285,15 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
         }
     }
 
+    if debug_mode {
+        display_side_effects(&debug_layout, &cc_side, &lang_side);
+        display_graph(&debug_layout, &intermediate, "intermediate");
+    }
+
     let components = self::components(&intermediate);
+    if debug_mode {
+        display_components(&debug_layout, &intermediate, "intermediate");
+    }
     let mut heads = vec![0; components.members.len()];
     let mut tails = vec![0; components.members.len()];
     let mut result: Vec<Vec<DepEdge>> = vec![Vec::new(); targets.len()];
@@ -335,11 +356,214 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
             }
         }
     }
+    if debug_mode {
+        display_graph(&debug_layout, &result, "final");
+    }
     DepGraph {
         targets,
         edges: result,
         failed: false,
     }
+}
+
+trait DebugEdge {
+    fn to(&self) -> usize;
+    fn strong(&self) -> bool;
+}
+
+impl DebugEdge for Edge {
+    fn to(&self) -> usize {
+        self.to
+    }
+    fn strong(&self) -> bool {
+        self.strong
+    }
+}
+
+impl DebugEdge for DepEdge {
+    fn to(&self) -> usize {
+        self.to
+    }
+    fn strong(&self) -> bool {
+        self.strong
+    }
+}
+
+struct SimpleEdge {
+    to: usize,
+    strong: bool,
+}
+
+impl DebugEdge for SimpleEdge {
+    fn to(&self) -> usize {
+        self.to
+    }
+    fn strong(&self) -> bool {
+        self.strong
+    }
+}
+
+struct DebugLayout {
+    names: Vec<String>,
+    model_to_display: Vec<usize>,
+    display_to_model: Vec<Option<usize>>,
+    custom_commands: Vec<bool>,
+}
+
+fn default_global_target_names(query: &Query<'_, '_>) -> Vec<&'static str> {
+    let interp = query.ctx.interp;
+    let root_binary = &interp.makefiles[0].binary_dir;
+    let mut names = Vec::new();
+    if std::path::Path::new(&format!("{root_binary}/CPackConfig.cmake")).exists() {
+        names.push("package");
+    }
+    if std::path::Path::new(&format!("{root_binary}/CPackSourceConfig.cmake")).exists() {
+        names.push("package_source");
+    }
+    if query
+        .ctx
+        .var(0, "CMAKE_TESTING_ENABLED")
+        .is_some_and(|value| util::is_on(&value))
+    {
+        names.push("test");
+    }
+    names.push("edit_cache");
+    names.push("rebuild_cache");
+    let skip_install = query
+        .ctx
+        .var(0, "CMAKE_SKIP_INSTALL_RULES")
+        .is_some_and(|value| util::is_on(&value));
+    if interp.ext.misc.contains_key("install-target-enabled") && !skip_install {
+        if !query.ctx.multi_config {
+            names.push("list_install_components");
+        }
+        names.push("install");
+        names.push("install/local");
+        if query.ctx.var(0, "CMAKE_STRIP").is_some() {
+            names.push("install/strip");
+        }
+    }
+    names
+}
+
+fn debug_target_layout(query: &Query<'_, '_>, targets: &[&Target]) -> DebugLayout {
+    let interp = query.ctx.interp;
+    let globals = default_global_target_names(query);
+    let mut by_directory = vec![Vec::new(); interp.makefiles.len()];
+    for (index, target) in targets.iter().enumerate() {
+        by_directory[target.makefile].push(index);
+    }
+    let mut names = Vec::new();
+    let mut model_to_display = vec![0; targets.len()];
+    let mut display_to_model = Vec::new();
+    let mut custom_commands = Vec::new();
+    for directory in &by_directory {
+        for &index in directory {
+            model_to_display[index] = names.len();
+            names.push(targets[index].name.clone());
+            display_to_model.push(Some(index));
+            custom_commands.push(false);
+        }
+        for name in &globals {
+            names.push((*name).to_owned());
+            display_to_model.push(None);
+            custom_commands.push(true);
+        }
+    }
+    DebugLayout {
+        names,
+        model_to_display,
+        display_to_model,
+        custom_commands,
+    }
+}
+
+fn display_edges<E: DebugEdge>(layout: &DebugLayout, graph: &[Vec<E>]) -> Vec<Vec<SimpleEdge>> {
+    let mut displayed = Vec::new();
+    displayed.resize_with(layout.names.len(), Vec::new);
+    for (model_index, edges) in graph.iter().enumerate() {
+        let from = layout.model_to_display[model_index];
+        displayed[from] = edges
+            .iter()
+            .map(|edge| SimpleEdge {
+                to: layout.model_to_display[edge.to()],
+                strong: edge.strong(),
+            })
+            .collect();
+    }
+    displayed
+}
+
+fn display_graph<E: DebugEdge>(layout: &DebugLayout, graph: &[Vec<E>], label: &str) {
+    let graph = display_edges(layout, graph);
+    eprintln!("The {label} target dependency graph is:");
+    for (index, name) in layout.names.iter().enumerate() {
+        eprintln!("target {index} is [{name}]");
+        for edge in &graph[index] {
+            eprintln!(
+                "  depends on target {} [{}] ({})",
+                edge.to,
+                layout.names[edge.to],
+                if edge.strong { "strong" } else { "weak" }
+            );
+        }
+    }
+    eprintln!();
+}
+
+fn display_side_effects(
+    layout: &DebugLayout,
+    cc_side: &[BTreeSet<usize>],
+    lang_side: &[HashMap<String, BTreeSet<usize>>],
+) {
+    eprintln!("The side effects are:");
+    for (index, name) in layout.names.iter().enumerate() {
+        eprintln!("target {index} is [{name}]");
+        let model = layout.display_to_model[index];
+        let custom_commands = if let Some(model) = model {
+            cc_side[model].iter().copied().collect::<Vec<_>>()
+        } else if layout.custom_commands[index] {
+            vec![index]
+        } else {
+            Vec::new()
+        };
+        if !custom_commands.is_empty() {
+            eprintln!("  custom commands");
+            for dependee in custom_commands {
+                eprintln!("    from target {dependee} [{}]", layout.names[dependee]);
+            }
+        }
+        if let Some(model) = model {
+            let mut languages = lang_side[model].keys().collect::<Vec<_>>();
+            languages.sort();
+            for language in languages {
+                eprintln!("  language {language}");
+                for dependee in &lang_side[model][language] {
+                    let dependee = layout.model_to_display[*dependee];
+                    eprintln!("    from target {dependee} [{}]", layout.names[dependee]);
+                }
+            }
+        }
+    }
+    eprintln!();
+}
+
+fn display_components<E: DebugEdge>(layout: &DebugLayout, graph: &[Vec<E>], label: &str) {
+    let graph = display_edges(layout, graph);
+    let components = Components::new(
+        &graph
+            .iter()
+            .map(|edges| edges.iter().map(|edge| edge.to).collect())
+            .collect::<Vec<_>>(),
+    );
+    eprintln!("The strongly connected components for the {label} graph are:");
+    for (component, members) in components.members.iter().enumerate() {
+        eprintln!("Component ({component}):");
+        for &index in members {
+            eprintln!("  contains target {index} [{}]", layout.names[index]);
+        }
+    }
+    eprintln!();
 }
 
 pub(crate) fn in_build_system(target: &Target) -> bool {

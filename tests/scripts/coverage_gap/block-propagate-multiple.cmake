@@ -1,0 +1,7 @@
+set(c outer)
+block(PROPAGATE a b)
+  set(a 1)
+  set(b 2)
+  set(c inner)
+endblock()
+message("a=${a} b=${b} c=${c}")

@@ -1,0 +1,6 @@
+set(a variable-value)
+macro(m a)
+  message("formal=[${a}] argc=${ARGC} argv=[${ARGV}]")
+endmacro()
+m(a)
+m(${a})

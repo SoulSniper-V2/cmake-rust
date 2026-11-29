@@ -1,0 +1,5 @@
+set(x outer)
+while(FALSE)
+  set(x inner)
+endwhile()
+message("x=${x}")

@@ -227,6 +227,30 @@ fn rule_launcher(ctx: &GenCtx<'_>, target: &Target, property: &str) -> String {
     }
 }
 
+fn global_custom_launcher(ctx: &GenCtx<'_>, makefile: usize, name: &str, role: &str) -> String {
+    let interp = ctx.interp;
+    let Some(value) = interp.makefiles[makefile]
+        .props
+        .get("RULE_LAUNCH_CUSTOM")
+        .or_else(|| interp.global_props.get("RULE_LAUNCH_CUSTOM"))
+        .filter(|value| !value.is_empty())
+    else {
+        return String::new();
+    };
+    let binary_dir = interp.makefiles[makefile].binary_dir.clone();
+    let mut launcher = value
+        .replace("<OUTPUT>", "")
+        .replace("<TARGET_NAME>", name)
+        .replace("<TARGET_TYPE>", "GLOBAL_TARGET")
+        .replace("<TARGET_LABELS>", "")
+        .replace("<CMAKE_CURRENT_BINARY_DIR>", &shell_path(ctx, &binary_dir))
+        .replace("<ROLE>", role);
+    if !launcher.is_empty() {
+        launcher.push(' ');
+    }
+    launcher
+}
+
 fn package_configs(ctx: &GenCtx<'_>) -> (bool, bool) {
     let root = &ctx.interp.home_binary;
     (
@@ -5221,13 +5245,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         };
         let special =
             |out: &mut String, name: &str, echo: &str, commands: &[String], deps: &[String]| {
+                let launcher = global_custom_launcher(self.ctx, dir, name, "");
                 write_make_rule(
                     out,
                     Some(&format!("Special rule for the target {name}")),
                     name,
                     deps,
                     &std::iter::once(format!("@{}", self.echo(echo, "--cyan", None)))
-                        .chain(commands.iter().cloned())
+                        .chain(
+                            commands
+                                .iter()
+                                .map(|command| format!("{launcher}{command}")),
+                        )
                         .collect::<Vec<_>>(),
                     true,
                 );
@@ -5417,7 +5446,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         }],
                         &[
                             format!("@{}", self.echo(echo, "--cyan", None)),
-                            format!("{install_cmake} {args}-P cmake_install.cmake"),
+                            format!(
+                                "{}{install_cmake} {args}-P cmake_install.cmake",
+                                global_custom_launcher(self.ctx, dir, name, "install")
+                            ),
                         ],
                         true,
                     );

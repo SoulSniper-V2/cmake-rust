@@ -1,0 +1,6 @@
+set(x 1 CACHE STRING "doc")
+get_property(mod CACHE x PROPERTY MODIFIED)
+message("initial=${mod}")
+set(x 2 CACHE STRING "doc" FORCE)
+get_property(mod CACHE x PROPERTY MODIFIED)
+message("after=${mod}")

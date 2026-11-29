@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(RuntimeOutConfig C)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG debug-runtime)
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE release-runtime)
+add_executable(app main.c)

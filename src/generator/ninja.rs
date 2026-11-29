@@ -1557,6 +1557,41 @@ impl<'a> NinjaGenerator<'a> {
         }
     }
 
+    fn global_custom_launcher(&self, global: &GlobalTarget) -> String {
+        let interp = self.ctx.interp;
+        let Some(launcher) = interp.makefiles[global.makefile]
+            .props
+            .get("RULE_LAUNCH_CUSTOM")
+            .or_else(|| interp.global_props.get("RULE_LAUNCH_CUSTOM"))
+            .filter(|value| !value.is_empty())
+        else {
+            return String::new();
+        };
+        let binary_dir = global
+            .working_dir
+            .clone()
+            .unwrap_or_else(|| interp.makefiles[global.makefile].binary_dir.clone());
+        let role = if global.name == "install"
+            || global.name == "install/local"
+            || global.name == "install/strip"
+        {
+            "install"
+        } else {
+            ""
+        };
+        let mut launcher = launcher
+            .replace("<OUTPUT>", "")
+            .replace("<TARGET_NAME>", "TARGET_NAME")
+            .replace("<TARGET_TYPE>", "TARGET_TYPE")
+            .replace("<TARGET_LABELS>", "TARGET_LABELS")
+            .replace("<CMAKE_CURRENT_BINARY_DIR>", &self.shell(&binary_dir))
+            .replace("<ROLE>", role);
+        if !launcher.is_empty() {
+            launcher.push(' ');
+        }
+        launcher
+    }
+
     /// Utility generation for a global target (cmNinjaUtilityTargetGenerator
     /// for GLOBAL_TARGET).
     fn generate_global_target(&mut self, global: &GlobalTarget) {
@@ -1595,6 +1630,7 @@ impl<'a> NinjaGenerator<'a> {
             .collect();
         if !real_lines.is_empty() {
             lines.push(format!("cd {}", self.shell(&binary_dir)));
+            let launcher = self.global_custom_launcher(global);
             for line in real_lines {
                 // cmCustomCommandGenerator: an executable target named by
                 // argv[0] runs from its build location.
@@ -1610,7 +1646,7 @@ impl<'a> NinjaGenerator<'a> {
                     ),
                     None => line[0].clone(),
                 };
-                let mut command = self.shell(&argv0);
+                let mut command = format!("{launcher}{}", self.shell(&argv0));
                 for arg in &line[1..] {
                     // Make-style variable references like $(ARGS) are dropped
                     // by the Ninja generator.

@@ -1,0 +1,7 @@
+function(f)
+  message("first")
+endfunction()
+function(f)
+  message("second")
+endfunction()
+f()

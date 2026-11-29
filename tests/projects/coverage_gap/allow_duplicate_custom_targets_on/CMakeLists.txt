@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(DupeCustom LANGUAGES NONE)
+set_property(GLOBAL PROPERTY ALLOW_DUPLICATE_CUSTOM_TARGETS ON)
+add_custom_target(copy)
+add_custom_target(copy)

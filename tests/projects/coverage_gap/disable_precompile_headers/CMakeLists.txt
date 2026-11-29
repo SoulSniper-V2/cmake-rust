@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(DisablePch C)
+set(CMAKE_DISABLE_PRECOMPILE_HEADERS ON)
+add_executable(app main.c)
+target_precompile_headers(app PRIVATE pch.h)

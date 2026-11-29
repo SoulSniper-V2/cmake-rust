@@ -1,0 +1,5 @@
+foreach(v IN ITEMS TRUE FALSE 1 0)
+  execute_process(COMMAND /usr/bin/printf err ERROR_FILE err.txt ECHO_ERROR_VARIABLE ${v} RESULT_VARIABLE r)
+  file(REMOVE err.txt)
+  message("${v}:r=${r}")
+endforeach()

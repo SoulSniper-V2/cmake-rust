@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(LibraryOutConfig C)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_DEBUG debug-library)
+set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_RELEASE release-library)
+add_library(shared SHARED lib.c)

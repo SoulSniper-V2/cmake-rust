@@ -1,0 +1,6 @@
+set(x cache CACHE STRING "doc")
+set(x normal)
+unset(x)
+message("x=[${x}] cache=[$CACHE{x}]")
+unset(x CACHE)
+message("after cache x=[${x}]")

@@ -1,0 +1,8 @@
+set(x outer)
+foreach(x IN ITEMS a b)
+endforeach()
+message("x=${x}")
+foreach(y IN ITEMS c)
+  set(y changed)
+endforeach()
+message("y=[${y}]")

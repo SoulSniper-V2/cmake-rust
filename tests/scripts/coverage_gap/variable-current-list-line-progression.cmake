@@ -1,0 +1,7 @@
+message("first=${CMAKE_CURRENT_LIST_LINE}")
+message("second=${CMAKE_CURRENT_LIST_LINE}")
+function(f)
+  message("function=${CMAKE_CURRENT_LIST_LINE}")
+endfunction()
+f()
+message("after=${CMAKE_CURRENT_LIST_LINE}")

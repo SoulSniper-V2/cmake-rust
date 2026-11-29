@@ -1,0 +1,6 @@
+foreach(i RANGE 2 8 3)
+  message("i=${i}")
+endforeach()
+foreach(j RANGE 8 2 -3)
+  message("j=${j}")
+endforeach()

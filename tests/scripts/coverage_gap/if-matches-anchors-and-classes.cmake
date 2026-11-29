@@ -1,0 +1,7 @@
+foreach(input IN ITEMS abc a.c "a;c" 123 "")
+  if("${input}" MATCHES "^[a-z][.;]?[a-z0-9]*$")
+    message("[${input}]=match")
+  else()
+    message("[${input}]=no")
+  endif()
+endforeach()

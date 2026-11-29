@@ -1,0 +1,6 @@
+function(f a b)
+  message("argc=${ARGC} argv=[${ARGV}] argn=[${ARGN}]")
+  message("a=[${a}] b=[${b}] v0=[${ARGV0}] v1=[${ARGV1}] v2=[${ARGV2}] v3=[${ARGV3}]")
+endfunction()
+f(one)
+f(one two three four)

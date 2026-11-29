@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(ArchiveOutConfig C)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_DEBUG debug-archive)
+set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY_RELEASE release-archive)
+add_library(static STATIC lib.c)

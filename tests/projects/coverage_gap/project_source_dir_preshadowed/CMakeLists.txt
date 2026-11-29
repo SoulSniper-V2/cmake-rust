@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+set(Shadow_SOURCE_DIR /elsewhere CACHE INTERNAL "")
+set(Shadow_IS_TOP_LEVEL FALSE)
+project(Shadow LANGUAGES NONE)
+message("src=${Shadow_SOURCE_DIR} top=${Shadow_IS_TOP_LEVEL}")

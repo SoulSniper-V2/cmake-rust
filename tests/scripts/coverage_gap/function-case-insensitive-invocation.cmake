@@ -1,0 +1,6 @@
+function(MixedName x)
+  message("called ${x}")
+endfunction()
+mixedname(1)
+MIXEDNAME(2)
+MiXeDnAmE(3)

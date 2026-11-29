@@ -1,0 +1,5 @@
+function(f)
+  message("fn=${CMAKE_CURRENT_FUNCTION} file=${CMAKE_CURRENT_FUNCTION_LIST_FILE} dir=${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+  message("line=${CMAKE_CURRENT_FUNCTION_LIST_LINE}")
+endfunction()
+f()

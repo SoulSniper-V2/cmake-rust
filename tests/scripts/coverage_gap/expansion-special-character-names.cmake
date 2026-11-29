@@ -1,0 +1,5 @@
+set("a b" space)
+set("a-b" dash)
+set("a.b" dot)
+set("a/b" slash)
+message("${a b}|${a-b}|${a.b}|${a/b}")

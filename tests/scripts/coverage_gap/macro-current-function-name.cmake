@@ -1,0 +1,8 @@
+macro(sample_macro)
+  message("current=${CMAKE_CURRENT_FUNCTION}")
+endmacro()
+function(sample_function)
+  sample_macro()
+endfunction()
+sample_macro()
+sample_function()

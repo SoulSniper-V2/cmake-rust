@@ -1,0 +1,5 @@
+set(NAME value)
+set(AT_SIGN "@")
+file(CONFIGURE OUTPUT out.txt CONTENT "@NAME@ ${NAME} @@ESCAPE@@" @ONLY)
+file(READ out.txt x)
+message("x=[${x}]")
