@@ -170,11 +170,11 @@ impl Case {
     }
 
     fn source(&self) -> String {
-        self.root.join("src").to_str().unwrap().to_owned()
+        self.root.join("src").to_str().unwrap().replace('\\', "/")
     }
 
     fn binary(&self) -> String {
-        self.root.join("build").to_str().unwrap().to_owned()
+        self.root.join("build").to_str().unwrap().replace('\\', "/")
     }
 
     /// Configures the case and returns (normalized stderr, error flag).
@@ -228,7 +228,10 @@ impl Case {
         let output = output
             .replace(&binary, "<BINARY_DIR>")
             .replace(&source, "<SOURCE_DIR>")
-            .replace(self.root.to_str().unwrap(), "<WORK_DIR>");
+            .replace(
+                &self.root.to_str().unwrap().replace('\\', "/"),
+                "<WORK_DIR>",
+            );
         (output, interp.error)
     }
 }

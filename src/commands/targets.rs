@@ -2011,8 +2011,8 @@ mod tests {
         }
 
         fn interp(&self) -> Interp {
-            let source = self.0.to_str().unwrap();
-            Interp::new(Mode::Project, source, &format!("{source}/build"), "")
+            let source = self.0.to_str().unwrap().replace('\\', "/");
+            Interp::new(Mode::Project, &source, &format!("{source}/build"), "")
         }
     }
 
@@ -2406,7 +2406,10 @@ add_test(NAME "new test" COMMAND echo "" CONFIGURATIONS Debug Release
         interp.langs.enabled.push("C".to_owned());
         interp.set_def("CMAKE_C_SOURCE_FILE_EXTENSIONS", "c");
         let resolved = resolve_source(&interp, 0, "unit").unwrap();
-        assert_eq!(resolved.path, tree.0.join("unit.c").to_str().unwrap());
+        assert_eq!(
+            resolved.path,
+            tree.0.join("unit.c").to_str().unwrap().replace('\\', "/")
+        );
         assert_eq!(resolved.language.as_deref(), Some("C"));
         assert!(resolved.extension_warning.unwrap().contains("CMP0115"));
         configure(&mut interp, "cmake_minimum_required(VERSION 4.1)");

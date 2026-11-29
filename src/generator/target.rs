@@ -1714,7 +1714,9 @@ fn object_path_max(ctx: &GenCtx, directory: usize) -> usize {
         .var(directory, "CMAKE_OBJECT_PATH_MAX")
         .filter(|value| !value.is_empty())
     else {
-        return 1000;
+        // cmLocalGenerator::ComputeObjectMaxPath: Windows object paths are
+        // constrained to 250 characters unless the project overrides them.
+        return if cfg!(windows) { 250 } else { 1000 };
     };
     let mut max = 0;
     let parsed = std::ffi::CString::new(value.as_str()).is_ok_and(|input| {
@@ -3461,7 +3463,7 @@ pub(super) mod tests {
     fn oracle_ninja_artifacts_and_objects() {
         let fixture = oracle_fixture();
         let root = std::env::temp_dir().join(format!("cmake-rust-objects-{}", std::process::id()));
-        let root_str = root.to_str().unwrap();
+        let root_str = &root.to_str().unwrap().replace('\\', "/");
         let long_source = fixture["objects"]["long"][0]["source"].as_str().unwrap();
         for path in [
             "src/nested/local.c",

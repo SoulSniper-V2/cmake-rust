@@ -431,10 +431,13 @@ mod tests {
         // InitLogicalWorkingDirectory: ToNormalizedPathOnDisk(PWD).
         let dir = std::env::temp_dir().canonicalize().unwrap();
         let spelled = format!("{}//.", dir.display());
-        assert_eq!(logical_from_pwd(Some(spelled), &dir), dir.to_string_lossy());
+        assert_eq!(
+            logical_from_pwd(Some(spelled), &dir),
+            dir.to_string_lossy().replace('\\', "/")
+        );
         assert_eq!(
             logical_from_pwd(Some("rel".into()), &dir),
-            dir.to_string_lossy()
+            dir.to_string_lossy().replace('\\', "/")
         );
     }
 
