@@ -3,7 +3,7 @@
 //! queries. Diagnostics are collected and reported by `gen::generate`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 
 use crate::interp::Interp;
@@ -26,6 +26,95 @@ pub struct GenexOutcome {
     /// `cmGeneratorExpression::GetSourceSensitiveTargets` of the evaluated
     /// expression (target names as `ext.targets` keys).
     pub source_sensitive_targets: BTreeSet<String>,
+    /// `cmCompiledGeneratorExpression::GetHadHeadSensitiveCondition`.
+    pub head_sensitive: bool,
+    /// `cmCompiledGeneratorExpression::GetHadContextSensitiveCondition`.
+    pub context_sensitive: bool,
+    /// `cmCompiledGeneratorExpression::GetHadLinkLanguageSensitiveCondition`.
+    pub link_language_sensitive: bool,
+}
+
+/// A lifetime-independent copy of a `cmLinkItem`, stored in the generation
+/// caches.  Target references are re-resolved against the current target
+/// table whenever a cached computation is read.
+#[derive(Clone, Debug)]
+pub(super) struct StoredLinkItem {
+    pub text: String,
+    pub target: Option<String>,
+    pub feature: String,
+    pub object: bool,
+    pub backtrace: Vec<Frame>,
+}
+
+/// The memoized result of `ComputeLinkImplementationLibraries`.
+#[derive(Clone, Debug, Default)]
+pub(super) struct StoredLinkImplementation {
+    pub libraries: Vec<StoredLinkItem>,
+    pub had_head_sensitive: bool,
+    pub had_context_sensitive: bool,
+    pub had_link_language_sensitive: bool,
+}
+
+/// The memoized result of `ComputeLinkInterfaceLibraries`.
+#[derive(Clone, Debug, Default)]
+pub(super) struct StoredLinkInterface {
+    pub libraries: Vec<StoredLinkItem>,
+    pub include: Vec<StoredLinkItem>,
+    pub exclude: Vec<StoredLinkItem>,
+    pub had_head_sensitive: bool,
+    pub had_context_sensitive: bool,
+    pub had_link_language_sensitive: bool,
+}
+
+/// A cache entry whose computation has started.  Like upstream's
+/// `LibrariesDone = true` assignment before the computation, recursive
+/// reads observe the still-empty entry instead of recomputing it forever.
+#[derive(Clone, Debug)]
+pub(super) enum LinkCacheSlot<T> {
+    Computing,
+    Done(T),
+}
+
+impl<T: Clone> LinkCacheSlot<T> {
+    pub(super) fn done_or_default(&self) -> T
+    where
+        T: Default,
+    {
+        match self {
+            LinkCacheSlot::Computing => T::default(),
+            LinkCacheSlot::Done(value) => value.clone(),
+        }
+    }
+}
+
+/// `cmGeneratorTarget`'s link implementation/interface memoization, stored
+/// at generation-context level because Rust target objects are not stable
+/// owner objects across the mutating pre-generation phases.  Implementation
+/// keys are `(target, upper-case config, compile usage)`; interface maps are
+/// `(owner, upper-case config, compile usage) -> head -> entry`.
+#[derive(Default)]
+pub(super) struct LinkCaches {
+    pub implementations: HashMap<(String, String, bool), LinkCacheSlot<StoredLinkImplementation>>,
+    pub interfaces:
+        HashMap<(String, String, bool), BTreeMap<String, LinkCacheSlot<StoredLinkInterface>>>,
+    /// `LinkImplClosureForLinkMap` and `LinkImplClosureForUsageMap`, keyed
+    /// `(target, upper-case config)`.
+    pub implementation_closures: HashMap<(String, String, bool), Vec<String>>,
+}
+
+impl LinkCaches {
+    /// The link-implementation portion of `cmGeneratorTarget::ClearSourcesCache`.
+    pub(super) fn clear_sources(&mut self, target: &str) {
+        self.implementations
+            .retain(|(owner, _, _), _| owner != target);
+        self.implementation_closures
+            .retain(|(owner, _, _), _| owner != target);
+    }
+
+    /// `cmGeneratorTarget::ClearLinkInterfaceCache`.
+    pub(super) fn clear_interfaces(&mut self, target: &str) {
+        self.interfaces.retain(|(owner, _, _), _| owner != target);
+    }
 }
 
 impl Diagnostic {
@@ -70,11 +159,6 @@ pub struct GenCtx<'a> {
     /// Link-information diagnostics already issued, per configuration:
     /// cmComputeLinkInformation runs once per target and configuration.
     pub link_diagnostics: Rc<RefCell<std::collections::HashSet<String>>>,
-    /// Set while evaluating a link implementation that is not memoized
-    /// (`DiscoverSyntheticTargets`): `cmGeneratorTarget::CheckLinkLibraries`
-    /// only verifies the memoized link structures, so such an evaluation
-    /// never reports link-item verification errors.
-    pub skip_link_checks: Rc<std::cell::Cell<bool>>,
     /// Free-form memo for expensive per-target computations.
     pub memo: Rc<RefCell<HashMap<String, String>>>,
     /// Backtrace table referenced by generator-expression provenance ids.
@@ -88,6 +172,9 @@ pub struct GenCtx<'a> {
     /// Usage requirements per (target, property, config, language), as
     /// cmGeneratorTarget caches its evaluated property entries.
     pub usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
+    /// `cmGeneratorTarget::{LinkImplMap,LinkImplUsageRequirementsOnlyMap,
+    /// LinkInterfaceMap,LinkInterfaceUsageRequirementsOnlyMap}`.
+    pub(super) link_caches: Rc<RefCell<LinkCaches>>,
     /// `cmGlobalGenerator::TargetDependencies`, computed on first use.
     /// Keyed by depender target pointer; dependees are stored by key.
     /// Pointer-free so `GenCtx` stays covariant over `'a`.
@@ -117,6 +204,42 @@ pub struct Caches {
     target_objects: Rc<RefCell<HashMap<(usize, String), String>>>,
     sources: Rc<RefCell<HashMap<String, Rc<Vec<super::target::SourceInfo>>>>>,
     usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
+    link_caches: Rc<RefCell<LinkCaches>>,
+}
+
+impl Caches {
+    /// `cmGeneratorTarget::ClearSourcesCache` for a target whose sources or
+    /// language inputs were mutated.  Besides the computed source list this
+    /// ends every cache epoch derived from those sources: implementation
+    /// closures, compile/link usage requirements, and linker language.
+    pub fn clear_sources_cache(&mut self, interp: &crate::interp::Interp, target: &str) {
+        let Some(object) = interp.ext.targets.get(target) else {
+            return;
+        };
+        let prefix = format!("target:{{}}:{}:{}:", object.makefile, object.name);
+        let source_prefix = prefix.replace("{}", "sources");
+        let language_prefix = prefix.replace("{}", "linker-language");
+        self.sources
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with(&source_prefix));
+        self.memo.borrow_mut().retain(|key, _| {
+            !key.starts_with(&language_prefix)
+                && key != &crate::generator::ctx::second_pass_key(target)
+        });
+        // Usage results keyed by target are the Rust form of upstream's
+        // IncludeDirectoriesCache, CompileOptionsCache,
+        // CompileDefinitionsCache, LinkOptionsCache and LinkDirectoriesCache.
+        let usage_prefix = format!("{target}\0");
+        self.usage
+            .borrow_mut()
+            .retain(|key, _| !key.starts_with(&usage_prefix));
+        self.link_caches.borrow_mut().clear_sources(target);
+    }
+
+    /// `cmGeneratorTarget::ClearLinkInterfaceCache`.
+    pub fn clear_link_interface_cache(&mut self, target: &str) {
+        self.link_caches.borrow_mut().clear_interfaces(target);
+    }
 }
 
 pub(super) type LinkInformationCache =
@@ -124,6 +247,21 @@ pub(super) type LinkInformationCache =
 
 /// Depender target pointer -> its direct dependees.
 pub type DepGraph = HashMap<usize, Rc<Vec<super::link::TargetDepend>>>;
+
+/// Run a computation with the persistent generation caches, then return the
+/// caches to the caller so a later mutating pre-generation phase can resume
+/// them.  This models the cache lifetime of upstream's persistent
+/// `cmGeneratorTarget` objects while respecting Rust's mutable aliasing rules.
+pub fn with_shared_caches<'i, R>(
+    interp: &'i Interp,
+    caches: &mut Caches,
+    f: impl FnOnce(&GenCtx<'i>) -> R,
+) -> R {
+    let ctx = GenCtx::with_caches(interp, std::mem::take(caches));
+    let result = f(&ctx);
+    *caches = ctx.into_caches();
+    result
+}
 
 impl<'a> GenCtx<'a> {
     pub fn new(interp: &'a Interp) -> GenCtx<'a> {
@@ -151,12 +289,12 @@ impl<'a> GenCtx<'a> {
             default_configs: interp.ext.gen_default_configs.clone(),
             errors: Rc::new(RefCell::new(Vec::new())),
             link_diagnostics: Rc::new(RefCell::new(std::collections::HashSet::new())),
-            skip_link_checks: Rc::default(),
             memo: Rc::new(RefCell::new(HashMap::new())),
             backtraces: Rc::new(RefCell::new(Vec::new())),
             target_objects: Rc::new(RefCell::new(HashMap::new())),
             sources: Rc::new(RefCell::new(HashMap::new())),
             usage: Rc::new(RefCell::new(HashMap::new())),
+            link_caches: Rc::default(),
             dep_graph: Rc::default(),
             link_information: Rc::default(),
             directory_contents: Rc::default(),
@@ -175,6 +313,7 @@ impl<'a> GenCtx<'a> {
             target_objects: self.target_objects,
             sources: self.sources,
             usage: self.usage,
+            link_caches: self.link_caches,
         }
     }
 
@@ -185,6 +324,7 @@ impl<'a> GenCtx<'a> {
             target_objects: caches.target_objects,
             sources: caches.sources,
             usage: caches.usage,
+            link_caches: caches.link_caches,
             ..GenCtx::new(interp)
         }
     }
@@ -513,6 +653,9 @@ impl<'a> GenCtx<'a> {
                 }
             },
             source_sensitive_targets: ectx.source_sensitive_targets.clone(),
+            head_sensitive: ectx.head_sensitive,
+            context_sensitive: ectx.context_sensitive,
+            link_language_sensitive: ectx.link_language_sensitive,
         };
         self.report_warnings(&ectx);
         outcome
@@ -622,9 +765,34 @@ impl<'a> GenCtx<'a> {
         (language, compile_usage): (Option<&str>, bool),
         backtrace: &[Frame],
     ) -> String {
-        if !text.contains("$<") {
-            return text.to_owned();
-        }
+        self.genex_with_dag_bt_outcome(
+            text,
+            owner,
+            head,
+            property,
+            root_property,
+            (language, compile_usage),
+            backtrace,
+        )
+        .value
+    }
+
+    /// `genex_with_dag_bt`, also reporting the compiled expression's
+    /// sensitivity flags (`cmCompiledGeneratorExpression::Evaluate`).
+    #[allow(clippy::too_many_arguments)] // mirrors the upstream signature
+    pub fn genex_with_dag_bt_outcome(
+        &self,
+        text: &str,
+        owner: &Target,
+        head: &Target,
+        property: &str,
+        root_property: &str,
+        (language, compile_usage): (Option<&str>, bool),
+        backtrace: &[Frame],
+    ) -> GenexOutcome {
+        // Even a plain or empty string is evaluated by upstream's
+        // interpreter, whose DAG-checker constructor can perform transitive
+        // link-closure lookups.  Do not short-circuit before that point.
         let owner_key = self.target_key(owner);
         let head_key = self.target_key(head);
         let link = matches!(
@@ -634,10 +802,16 @@ impl<'a> GenCtx<'a> {
                 | "INTERFACE_LINK_LIBRARIES_DIRECT"
                 | "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE"
         ) || root_property.starts_with("IMPORTED_LINK_INTERFACE_LIBRARIES");
-        // cmGeneratorTarget::ComputeLinkClosure second pass: link-library
-        // expressions see the first pass's linker language.
+        // Link-library expressions are evaluated with the head's
+        // cmGeneratorTarget::LinkerLanguage member: the hard-coded language
+        // from the constructor (HAS_CXX or LINKER_LANGUAGE), or during the
+        // ComputeLinkClosure second pass the first pass's linker language.
         let second_pass_language = if language.is_none() && link {
-            self.memo.borrow().get(&second_pass_key(&head_key)).cloned()
+            self.memo
+                .borrow()
+                .get(&second_pass_key(&head_key))
+                .cloned()
+                .or_else(|| super::target::fixed_linker_language(head).map(str::to_owned))
         } else {
             None
         };
@@ -701,7 +875,7 @@ impl<'a> GenCtx<'a> {
             );
         }
         self.report_warnings(&ectx);
-        match result {
+        let value = match result {
             Ok(value) => value,
             Err(error) => {
                 if !error.quiet {
@@ -715,6 +889,13 @@ impl<'a> GenCtx<'a> {
                 }
                 String::new()
             }
+        };
+        GenexOutcome {
+            value,
+            source_sensitive_targets: ectx.source_sensitive_targets.clone(),
+            head_sensitive: ectx.head_sensitive,
+            context_sensitive: ectx.context_sensitive,
+            link_language_sensitive: ectx.link_language_sensitive,
         }
     }
 
@@ -833,9 +1014,9 @@ impl<'a> GenCtx<'a> {
         &self,
         autogen: &[super::autogen::Initializer],
     ) -> (bool, Vec<Diagnostic>) {
-        if !super::flags::validate_compile_features(self) {
-            return (false, self.errors.take());
-        }
+        // ComputeTargetCompileFeatures already ran in cmGlobalGenerator::Compute
+        // before automatic-source mutation and dependency tracing; Generate does
+        // not compute the language standards a second time.
         // cmGlobalGenerator::Compute: source resolution diagnostics surface
         // during the pre-generation target computations, and
         // CheckTargetsForMissingSources stops generation before any build

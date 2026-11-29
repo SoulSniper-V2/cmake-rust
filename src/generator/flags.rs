@@ -73,6 +73,15 @@ use crate::util::expand_list;
 pub(super) fn validate_compile_features(ctx: &GenCtx) -> bool {
     for key in ctx.interp.makefiles.iter().flat_map(|mf| &mf.targets) {
         let target = &ctx.interp.ext.targets[key];
+        // GetCompileFeatures uses AddInterfaceEntries with
+        // IncludeRuntimeInterface::Yes even when no feature or interface
+        // feature exists.  That is a full compile-use implementation lookup:
+        // its language phase computes sources and therefore also touches the
+        // link-use implementation.
+        if super::target::can_compile_sources(target) {
+            let query = super::link::Query::with_usage(ctx, &ctx.config, "", true);
+            super::link::implementation_full(&query, target);
+        }
         let items = usage_item_fragments(ctx, target, &ctx.config, "", "COMPILE_FEATURES");
         let debug = expand_list(
             &ctx.var_safe(target.makefile, "CMAKE_DEBUG_TARGET_PROPERTIES"),
@@ -102,6 +111,11 @@ pub(super) fn validate_compile_features(ctx: &GenCtx) -> bool {
             }
         }
     }
+    // Source-resolution and usage-requirement diagnostics raised while
+    // GetCompileFeatures evaluates its implementation are generation errors,
+    // but they do not make cmGeneratorTarget::ComputeCompileFeatures itself
+    // return false.  That result is reserved for the standard resolver's
+    // feature errors (reported above).
     true
 }
 

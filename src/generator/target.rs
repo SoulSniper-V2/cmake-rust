@@ -125,9 +125,20 @@ pub(super) fn clear_sources_cache(ctx: &GenCtx, target: &Target) {
     for config in &ctx.configs {
         let sources = memo_key("sources", target, config);
         ctx.sources.borrow_mut().remove(&sources);
+        // The diagnostic epoch is cleared with KindedSourcesMap too;
+        // otherwise nested link-item diagnostics would be suppressed in the
+        // recomputation that upstream performs after ClearSourcesCache.
+        ctx.interp
+            .ext
+            .computed_sources
+            .borrow_mut()
+            .remove(&sources);
         let language = memo_key("linker-language", target, config);
         ctx.memo.borrow_mut().remove(&language);
     }
+    ctx.link_caches
+        .borrow_mut()
+        .clear_sources(&ctx.target_key(target));
 }
 
 fn cached_string(
@@ -1890,13 +1901,15 @@ fn object_file_name(
     name
 }
 
-/// Default link discovery until the generator's compile/link usage closures
-/// are available. The public *_with_link_closure queries accept those closures.
-pub(super) fn link_closure<'a>(ctx: &GenCtx<'a>, target: &Target, config: &str) -> Vec<&'a Target> {
-    link_closure_entries(ctx, target, config)
-        .into_iter()
-        .map(|(target, _)| target)
-        .collect()
+/// `cmGeneratorTarget::GetLinkImplementationClosure(config, UseTo::Link)`.
+/// Callers that need the dependency closure must use the memoized upstream
+/// computation rather than re-walking raw LINK_LIBRARIES/interface entries.
+pub(super) fn link_closure<'a>(
+    ctx: &GenCtx<'a>,
+    target: &'a Target,
+    config: &str,
+) -> Vec<&'a Target> {
+    super::link::implementation_closure(ctx, target, config, false)
 }
 
 fn link_closure_entries<'a>(
@@ -2173,6 +2186,16 @@ fn collect_sources(
             })
             .collect(),
     );
+    // GetSourceFilePaths performs two real link-implementation lookups even
+    // when no interface source or object library is present:
+    // AddInterfaceEntries uses the compile-time implementation closure and
+    // AddObjectEntries uses the link-time implementation.  Both are the
+    // memoized cmGeneratorTarget computations, not raw property re-reads.
+    let compile_impl_closure = super::link::implementation_closure(ctx, target, config, true);
+    drop(compile_impl_closure);
+    let link_query = super::link::Query::with_usage(ctx, config, "", false);
+    let link_implementation = super::link::implementation(&link_query, target);
+
     // AddInterfaceEntries(INTERFACE_SOURCES) over the compile closure.
     groups.push(
         compile_closure
@@ -2197,15 +2220,14 @@ fn collect_sources(
     // implementation, each carrying its link item's backtrace.
     if target.kind != TargetKind::ObjectLibrary {
         let mut entries = Vec::new();
-        for (items, backtrace) in evaluated_entries(ctx, target, target, "LINK_LIBRARIES") {
-            for item in items {
-                let Some(library) =
-                    target_in_directory(ctx, target.makefile, &item).filter(|dep| {
-                        dep.kind == TargetKind::ObjectLibrary && !std::ptr::eq(*dep, target)
-                    })
-                else {
+        for item in &link_implementation {
+            {
+                let Some(library) = item.target.filter(|dep| {
+                    dep.kind == TargetKind::ObjectLibrary && !std::ptr::eq(*dep, target)
+                }) else {
                     continue;
                 };
+                let backtrace = item.backtrace.clone();
                 let objects = if library.imported {
                     let list = mapped_import_config(library, config).and_then(|info| info.location);
                     expand_list(list.unwrap_or_default(), false)
@@ -2602,7 +2624,7 @@ pub(super) fn closure_languages(ctx: &GenCtx, target: &Target, config: &str) -> 
     target_languages(ctx, target, config, &sources(ctx, target, config), &mut own);
     let mut languages: Vec<String> = own.into_iter().collect();
     // cmTargetCollectLinkLanguages: only static libraries propagate.
-    for provider in link_closure(ctx, target, config) {
+    for provider in super::link::link_language_targets(ctx, target, config) {
         if provider.kind != TargetKind::StaticLibrary {
             continue;
         }
@@ -2736,20 +2758,13 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
     // second pass. Most targets require only the first pass.
     ctx.memo.borrow_mut().insert(key.clone(), String::new());
     let compute = || {
-        let closure = link_closure(ctx, target, config);
+        let closure = super::link::link_language_targets(ctx, target, config);
         let sources = sources(ctx, target, config);
-        let sensitive = std::iter::once(target)
-            .chain(closure.iter().copied())
-            .any(|provider| {
-                ["LINK_LIBRARIES", "INTERFACE_LINK_LIBRARIES"]
-                    .into_iter()
-                    .any(|prop| {
-                        provider.props.get(prop).is_some_and(|value| {
-                            value.contains("$<LINK_LANGUAGE:")
-                                || value.contains("$<LINK_LANG_AND_ID:")
-                        })
-                    })
-            });
+        // cmTargetCollectLinkLanguages reports the sensitivity recorded by
+        // the memoized implementation/interface evaluations themselves.  A
+        // raw substring scan is not sufficient: the condition can be hidden
+        // inside nested generator expressions or imported interface entries.
+        let sensitive = super::link::link_closure_language_sensitive(ctx, target, config);
         (
             select_linker_language(ctx, target, config, &sources, &closure),
             sensitive,
@@ -2762,6 +2777,10 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
         ctx.memo
             .borrow_mut()
             .insert(pass_key.clone(), language.clone());
+        // GetLinkImplementation/GetLinkInterface(..., secondPass = true)
+        // deliberately reset the memoized entries so LINK_LANGUAGE-sensitive
+        // expressions evaluate again with the first-pass language available.
+        super::link::second_pass_link_closure(ctx, target, config);
         let (second, _) = compute();
         ctx.memo.borrow_mut().remove(&pass_key);
         if second != language {

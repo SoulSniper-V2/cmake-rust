@@ -32,8 +32,7 @@ struct SourcesWithOutput {
 
 /// `cmLocalGenerator::TraceDependencies` for every local generator, in
 /// order. Target sources and utilities are updated in place.
-pub fn trace_dependencies(interp: &mut Interp) {
-    let mut caches = Caches::default();
+pub fn trace_dependencies(interp: &mut Interp, mut caches: Caches) -> Caches {
     for dir in 0..interp.makefiles.len() {
         let keys = interp.makefiles[dir].targets.clone();
         for key in keys {
@@ -75,6 +74,7 @@ pub fn trace_dependencies(interp: &mut Interp) {
             apply(interp, &key, traced);
         }
     }
+    caches
 }
 
 /// `cmGlobalGenerator::GetFilenameTargetDepends`: the targets whose

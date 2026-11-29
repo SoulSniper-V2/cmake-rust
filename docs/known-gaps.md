@@ -62,36 +62,69 @@ computations resolve link items and how their results are cached*:
 
 ### Rust-side correspondence today
 
-`src/generator/link.rs` resolves implementation and interface items in
-`implementation()` / `interface()` (the deprecation check mirroring
-`ResolveLinkItem` is at the item resolution, currently emitted from the
-single resolution site around `src/generator/link.rs:901`). The Rust
-generator does not reproduce upstream's pass structure:
+`src/generator/link.rs` now routes implementation and interface item
+resolution through generation-cache entries shaped like upstream's maps:
+implementations are keyed by target, upper-cased configuration and
+compile/link usage; interfaces are keyed by owner, configuration, usage and
+head, with reuse of the first head when the first interface was not
+head-sensitive. Entries are marked in-progress before computation, so
+recursive reads observe the empty in-progress entry instead of recursively
+recomputing forever. Synthetic-target discovery deliberately recomputes its
+top-level implementation in an unmemoized local pass while interfaces reached
+below it still use the persistent caches.
 
-- there is no memoization keyed by (config, usage) or by head target, so
-  every consumer that needs a dependency's interface or implementation
-  re-resolves it and re-emits — this is why consumer scenarios *overcount*
-- several upstream passes that perform real resolutions (compile-feature
-  computation as a distinct pass, RPATH checks, the unmemoized
-  `DiscoverSyntheticTargets` pass, per-language second passes, cache-clear
-  epochs from unity/PCH/autogen) either do not exist as separate Rust
-  computations or reuse already-computed results — this is why direct
-  shapes *undercount*
-- export generation reads raw interface properties instead of driving the
-  memoized interface computation, so interface-only exported targets emit
-  nothing where upstream emits during export generation
+The generation pipeline now preserves these caches across the mutating
+pre-generation phases, computes compile-feature usage requirements before
+`AddAutomaticSources`, and ends the source/interface cache epochs after
+automatic-source mutation. Source-cache invalidation also drops the Rust
+analogues of upstream's implementation closures, linker-language result and
+compile/link usage-property caches. Qt autogen's all-config compile-language
+probe is a real source computation and cache-clearing epoch; source-resolution
+errors raised there still continue to the normal missing-sources pass.
+
+Generator-expression evaluation now preserves an important upstream side
+effect: constructing a root `cmGeneratorExpressionDAGChecker` performs the
+custom-transitive-property lookup even for plain or empty input. For a
+non-built-in property this computes both the link-use and compile-use custom
+transitive closures (in the build or interface form appropriate to the
+property). Compatible-interface checking likewise evaluates an unset
+`INTERFACE_POSITION_INDEPENDENT_CODE` as empty, as upstream's
+`getTypedProperty` does. These are real memoized link computations and are
+part of the resolution frequency; they are not count-fitting emissions.
+
+The remaining structure is still incomplete:
+
+- linker-language second-pass resets now exist for the implementation and
+  transitively visited interface entries, but linker-language selection still
+  uses legacy closure queries rather than upstream's single memoized
+  `ComputeLinkClosure` object
+- linker-language, closure-language and export queries now use the memoized
+  link implementation closure, but `src/generator/target.rs` still has legacy
+  `link_closure_entries` logic in source-interface handling instead of using
+  closure items with their upstream link-item backtraces
+- interface computation is still principally the libraries/direct-include/
+  direct-exclude phase; pieces of `ComputeLinkInterface` such as propagated
+  implementation languages, shared-library runtime dependencies and static
+  library multiplicity are not all represented in that memoized object
+- export generation and some legacy callers still need audit for places where
+  they read raw interface properties rather than driving the memoized
+  interface computation
 
 ### Measured probe counts (warnings per configure, Ninja unless noted)
 
-| shape | oracle | candidate |
-| --- | --- | --- |
-| direct public link into static library | 9 | 5 |
-| executable consuming a public dependency | 11 | 19 |
-| interface dependency chain (INTERFACE lib + exe) | 4 | 13 |
-| install(EXPORT) of a deprecated target | 9 | 5 |
-| interface-only link, exported, no consumer | 2 | 0 |
-| executable PRIVATE link | 7 | 7 |
-| direct public link, Ninja Multi-Config | 21 | 15 |
+The `pre-port` column is the candidate measurement recorded before the
+structural cache work. Rows without a current measurement have not been
+re-run and must not be read as current behavior.
+
+| shape | oracle | pre-port candidate | current candidate |
+| --- | --- | --- | --- |
+| direct public link into static library | 9 | 5 | 9 |
+| executable consuming a public dependency | 11 | 19 | 13 (at the CheckLinkLibraries/link-language fix) |
+| interface dependency chain (INTERFACE lib + exe) | 4 | 13 | unmeasured |
+| install(EXPORT) of a deprecated target | 9 | 5 | unmeasured |
+| interface-only link, exported, no consumer | 2 | 0 | unmeasured |
+| executable PRIVATE link | 7 | 7 | unmeasured |
+| direct public link, Ninja Multi-Config | 21 | 15 | unmeasured |
 
 More surgical oracle data points from earlier probing (single-config,
 deprecated target is a static library in all cases): executable PRIVATE 7,
@@ -102,16 +135,12 @@ scale linearly per link item.
 
 ### What a faithful port requires
 
-Route every computation that needs link items through a `GenCtx`-level
-cache keyed exactly like upstream ((config, usage) for implementations;
-(config, usage, head) with head-insensitive reuse for interfaces), perform
-the same distinct passes upstream performs at the same points — compile
-features, dependency analysis, link information, RPATH checks, the
-unmemoized synthetic-discovery pass, per-config evaluation — implement the
-cache-clear epochs of `AddAutomaticSources`/autogen, and let export
-generation drive the memoized interface computation. Each emission must
-come from a real resolution pass; aggregating counts into one computation
-is curve-fitting and was explicitly rejected. A multiplicative fit based
-on the probes above (reverted commits `3a0ffa4`/`ce0bc8c` on
+Finish routing every computation that needs link items through the
+upstream-shaped caches, replace the remaining legacy link-closure queries,
+complete the non-library phases of `ComputeLinkInterface`, and let export generation drive
+the memoized interface computation. Each emission must come from a real
+resolution pass; aggregating counts into one computation is curve-fitting
+and was explicitly rejected. A multiplicative fit based on the probes above
+(reverted commits `3a0ffa4`/`ce0bc8c` on
 `t3/install-export-interaction-diffs`) matches the probed shapes but is
 wrong in unprobed ones and must not be restored.
