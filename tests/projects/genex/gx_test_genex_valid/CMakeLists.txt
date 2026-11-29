@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+enable_testing()
+add_executable(testexe main.c)
+add_test(NAME t COMMAND testexe "cfg=$<CONFIG>" "$<LIST:GET,a$<SEMICOLON>b,1>")
+set_tests_properties(t PROPERTIES ENVIRONMENT "A=$<CONFIG>;B=$<PLATFORM_ID>" WORKING_DIRECTORY "$<TARGET_FILE_DIR:testexe>")

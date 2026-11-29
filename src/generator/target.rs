@@ -2769,6 +2769,10 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
         ctx.memo
             .borrow_mut()
             .insert(pass_key.clone(), language.clone());
+        // GetLinkImplementation/GetLinkInterface(..., secondPass = true)
+        // deliberately reset the memoized entries so LINK_LANGUAGE-sensitive
+        // expressions evaluate again with the first-pass language available.
+        super::link::second_pass_link_closure(ctx, target, config);
         let (second, _) = compute();
         ctx.memo.borrow_mut().remove(&pass_key);
         if second != language {

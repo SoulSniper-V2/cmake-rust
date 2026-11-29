@@ -94,9 +94,10 @@ part of the resolution frequency; they are not count-fitting emissions.
 
 The remaining structure is still incomplete:
 
-- linker-language second passes do not yet reset and recompute the memoized
-  implementation/interface entries with `secondPass == true`; only the
-  first-pass sensitivity recorded in those entries is currently propagated
+- linker-language second-pass resets now exist for the implementation and
+  transitively visited interface entries, but linker-language selection still
+  uses legacy closure queries rather than upstream's single memoized
+  `ComputeLinkClosure` object
 - `src/generator/target.rs` still has legacy `link_closure_entries` /
   `link_closure` logic used by linker-language and source-related queries
   instead of being wholly downstream of the upstream-shaped link closure
@@ -135,8 +136,7 @@ scale linearly per link item.
 
 Finish routing every computation that needs link items through the
 upstream-shaped caches, replace the remaining legacy link-closure queries,
-implement `secondPass == true` reset/recompute semantics, complete the
-non-library phases of `ComputeLinkInterface`, and let export generation drive
+complete the non-library phases of `ComputeLinkInterface`, and let export generation drive
 the memoized interface computation. Each emission must come from a real
 resolution pass; aggregating counts into one computation is curve-fitting
 and was explicitly rejected. A multiplicative fit based on the probes above

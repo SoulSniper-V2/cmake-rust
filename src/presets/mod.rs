@@ -468,11 +468,7 @@ impl Expander<'_> {
                                 return ExpandResult::Error;
                             }
                             // cmSystemTools::GetSystemName
-                            out.push_str(if cfg!(target_os = "macos") {
-                                "Darwin"
-                            } else {
-                                "Linux"
-                            });
+                            out.push_str(crate::platform::system_name());
                             return ExpandResult::Ok;
                         }
                         "fileDir" if file.is_some() => {

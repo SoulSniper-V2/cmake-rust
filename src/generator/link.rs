@@ -1144,7 +1144,11 @@ fn materialize_interface<'i>(ctx: &GenCtx<'i>, stored: &StoredLinkInterface) -> 
 /// Upstream memoizes the resolved items per target, upper-cased
 /// configuration, and `UseTo`; recursive reads observe the in-progress empty
 /// entry because `LibrariesDone` is set before computation.
-pub(crate) fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
+fn implementation_impl<'i>(
+    query: &Query<'_, 'i>,
+    head: &Target,
+    second_pass: bool,
+) -> Vec<Item<'i>> {
     if !target::can_compile_sources(head) {
         return Vec::new();
     }
@@ -1153,6 +1157,14 @@ pub(crate) fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<It
         query.config.to_ascii_uppercase(),
         query.compile_usage,
     );
+    if second_pass {
+        query
+            .ctx
+            .link_caches
+            .borrow_mut()
+            .implementations
+            .remove(&key);
+    }
     let cached = {
         let caches = query.ctx.link_caches.borrow();
         caches.implementations.get(&key).cloned()
@@ -1237,6 +1249,16 @@ pub(crate) fn link_closure_language_sensitive(ctx: &GenCtx, target: &Target, con
         .any(|dep| visit_interface(&query, dep, target, &mut visited))
 }
 
+pub(crate) fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
+    implementation_impl(query, head, false)
+}
+
+/// `GetLinkImplementation(..., secondPass = true)`: reset this target's
+/// memoized entry before recomputing it.
+fn implementation_second_pass<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
+    implementation_impl(query, head, true)
+}
+
 /// `cmGeneratorTarget::GetLinkImplementation` rather than
 /// `GetLinkImplementationLibraries`: after the libraries are available the
 /// implementation's language phase computes the target sources.  Source
@@ -1316,7 +1338,12 @@ pub(crate) fn implementation_closure<'i>(
 /// `cmGeneratorTarget::GetLinkInterfaceLibraries(config, head, usage)`.
 /// Interfaces are memoized per head target; an entry whose expression did
 /// not depend on the head is reused for later heads, as upstream does.
-pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interface<'i> {
+fn interface_impl<'i>(
+    query: &Query<'_, 'i>,
+    owner: &Target,
+    head: &Target,
+    second_pass: bool,
+) -> Interface<'i> {
     if owner.kind == TargetKind::Executable && !on(owner, "ENABLE_EXPORTS") {
         return Interface::default();
     }
@@ -1340,7 +1367,16 @@ pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target
             heads.get(&effective_head_key).cloned()
         })
     };
-    if let Some(slot) = cached {
+    if second_pass {
+        query
+            .ctx
+            .link_caches
+            .borrow_mut()
+            .interfaces
+            .entry(map_key.clone())
+            .or_default()
+            .remove(&effective_head_key);
+    } else if let Some(slot) = cached {
         let stored = slot.done_or_default();
         return materialize_interface(query.ctx, &stored);
     }
@@ -1381,6 +1417,56 @@ pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target
         .or_default()
         .insert(effective_head_key, LinkCacheSlot::Done(stored));
     computed.interface
+}
+
+pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interface<'i> {
+    interface_impl(query, owner, head, false)
+}
+
+/// `GetLinkInterface(..., secondPass = true)`.
+fn interface_second_pass<'i>(
+    query: &Query<'_, 'i>,
+    owner: &Target,
+    head: &Target,
+) -> Interface<'i> {
+    interface_impl(query, owner, head, true)
+}
+
+/// Recompute the link closure for `ComputeLinkClosure`'s second pass.  The
+/// head implementation is reset first; each visited interface is reset as it
+/// is reached, and static/shared library implementations beneath it are
+/// reset for the implementation reads performed by `ComputeLinkInterface`.
+pub(crate) fn second_pass_link_closure(ctx: &GenCtx, target: &Target, config: &str) {
+    fn visit<'i>(
+        query: &Query<'_, 'i>,
+        owner: &'i Target,
+        head: &'i Target,
+        visited: &mut HashSet<String>,
+    ) {
+        if !visited.insert(query.ctx.target_key(owner)) {
+            return;
+        }
+        let iface = interface_second_pass(query, owner, head);
+        if matches!(
+            owner.kind,
+            TargetKind::StaticLibrary | TargetKind::SharedLibrary
+        ) {
+            implementation_second_pass(query, owner);
+        }
+        for dep in iface.libraries.iter().filter_map(|item| item.target) {
+            visit(query, dep, head, visited);
+        }
+    }
+
+    let query = Query::with_usage(ctx, config, "", false);
+    implementation_second_pass(&query, target);
+    let mut visited = HashSet::from([ctx.target_key(target)]);
+    for dep in implementation(&query, target)
+        .iter()
+        .filter_map(|item| item.target)
+    {
+        visit(&query, dep, target, &mut visited);
+    }
 }
 
 fn compute_interface<'i>(
