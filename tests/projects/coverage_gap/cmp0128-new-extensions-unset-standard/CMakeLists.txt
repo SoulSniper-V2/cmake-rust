@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0128NEW C)
+cmake_policy(SET CMP0128 NEW)
+set(CMAKE_C_EXTENSIONS OFF)
+add_executable(app main.c)
