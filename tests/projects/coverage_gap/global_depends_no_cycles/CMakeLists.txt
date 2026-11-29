@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(GlobalDependsNoCycles C)
+set_property(GLOBAL PROPERTY GLOBAL_DEPENDS_NO_CYCLES TRUE)
+add_library(one STATIC one.c)
+add_library(two STATIC two.c)
+target_link_libraries(one PRIVATE two)
+target_link_libraries(two PRIVATE one)

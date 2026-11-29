@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(PostfixConfig C)
+add_executable(app main.c)
+add_library(shared SHARED lib.c)
+add_library(static STATIC lib.c)
+set_target_properties(app PROPERTIES DEBUG_POSTFIX -app-debug)
+set_target_properties(shared PROPERTIES DEBUG_POSTFIX -shared-debug)
+set_target_properties(static PROPERTIES DEBUG_POSTFIX -static-debug)

@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(OutputDirectoryConfig C)
+add_executable(app main.c)
+add_library(shared SHARED lib.c)
+add_library(static STATIC lib.c)
+set_target_properties(app PROPERTIES RUNTIME_OUTPUT_DIRECTORY_DEBUG runtime-debug)
+set_target_properties(shared PROPERTIES LIBRARY_OUTPUT_DIRECTORY_DEBUG library-debug)
+set_target_properties(static PROPERTIES ARCHIVE_OUTPUT_DIRECTORY_DEBUG archive-debug)

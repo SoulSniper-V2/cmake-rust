@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(UnityBuildVariables C)
+set(CMAKE_UNITY_BUILD ON)
+set(CMAKE_UNITY_BUILD_BATCH_SIZE 2)
+set(CMAKE_UNITY_BUILD_UNIQUE_ID custom_unity)
+set(CMAKE_UNITY_BUILD_RELOCATABLE ON)
+add_library(items STATIC one.c two.c three.c four.c)

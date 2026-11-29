@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(ExternalObjectSource C)
+file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/generated.c "not really an object\n")
+set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/generated.c PROPERTIES EXTERNAL_OBJECT TRUE)
+add_executable(app main.c object.o object.obj generated.c)

@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 19902 files.
+Case inputs scanned: 19937 files.
 
 ## Summary
 
@@ -13,9 +13,9 @@ Case inputs scanned: 19902 files.
 | file/string/list/cmake_path/cmake_language subcommands | 141 | 141 |
 | `cmake -E` commands | 32 | 32 |
 | Generator expressions | 120 | 121 |
-| Documented properties | 430 | 588 |
-| Documented variables | 419 | 771 |
-| Executable long options | 117 | 165 |
+| Documented properties | 433 | 588 |
+| Documented variables | 426 | 771 |
+| Executable long options | 143 | 165 |
 
 ## Language commands
 
@@ -92,7 +92,7 @@ Case inputs scanned: 19902 files.
 | `install_targets` | tests/scripts/coverage_gap/command-install-targets-script.cmake |
 | `link_directories` | tests/scripts/targets/link_directories.cmake |
 | `project` | tests/cli/arguments.json |
-| `set_source_files_properties` | tests/projects/extra/codeblocks_headers/CMakeLists.txt |
+| `set_source_files_properties` | tests/projects/coverage_gap/external_object_source/CMakeLists.txt |
 | `set_target_properties` | tests/cli/export.json |
 | `set_tests_properties` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
 | `subdirs` | tests/scripts/targets/project_only_commands.cmake |
@@ -1101,7 +1101,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `--target-labels` | **UNCOVERED** |
 | `--role` | **UNCOVERED** |
 
-### `ctest` (41/79 covered)
+### `ctest` (67/79 covered)
 
 | Option | Coverage |
 |---|---|
@@ -1109,81 +1109,81 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `--progress` | tests/cli/colors.json |
 | `--debug` | tests/cli/arguments.json |
 | `--output-on-failure` | tests/projects/targets/kitchen_sink/ctest.txt |
-| `--stop-on-failure` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--rerun-failed` | <upstream>/Tests/RunCMake/CMakePresetsWorkflow/BadExitCode-stderr.txt |
+| `--stop-on-failure` | scripts/ctestdiff.py |
+| `--rerun-failed` | scripts/ctestdiff.py |
 | `--no-label-summary` | <upstream>/Tests/RunCMake/GoogleTest/RunCMakeTest.cmake |
 | `--no-subproject-summary` | <upstream>/Tests/RunCMake/ctest_labels_for_subprojects/RunCMakeTest.cmake |
-| `--build-and-test` | <upstream>/Tests/RunCMake/CMakeRoleGlobalProperty/RunCMakeTest.cmake |
-| `--build-target` | **UNCOVERED** |
-| `--build-nocmake` | **UNCOVERED** |
-| `--build-run-dir` | **UNCOVERED** |
-| `--build-two-config` | **UNCOVERED** |
-| `--build-exe-dir` | **UNCOVERED** |
-| `--build-generator` | <upstream>/Tests/RunCMake/CMakeRoleGlobalProperty/RunCMakeTest.cmake |
+| `--build-and-test` | scripts/ctestdiff.py |
+| `--build-target` | scripts/ctestdiff.py |
+| `--build-nocmake` | scripts/ctestdiff.py |
+| `--build-run-dir` | scripts/ctestdiff.py |
+| `--build-two-config` | scripts/ctestdiff.py |
+| `--build-exe-dir` | scripts/ctestdiff.py |
+| `--build-generator` | scripts/ctestdiff.py |
 | `--build-generator-platform` | **UNCOVERED** |
 | `--build-generator-toolset` | **UNCOVERED** |
 | `--build-project` | <upstream>/Tests/RunCMake/CMakeRoleGlobalProperty/RunCMakeTest.cmake |
-| `--build-makeprogram` | **UNCOVERED** |
-| `--build-noclean` | **UNCOVERED** |
-| `--build-config-sample` | **UNCOVERED** |
-| `--build-options` | **UNCOVERED** |
-| `--test-command` | **UNCOVERED** |
-| `--test-timeout` | **UNCOVERED** |
+| `--build-makeprogram` | scripts/ctestdiff.py |
+| `--build-noclean` | scripts/ctestdiff.py |
+| `--build-config-sample` | scripts/ctestdiff.py |
+| `--build-options` | scripts/ctestdiff.py |
+| `--test-command` | scripts/ctestdiff.py |
+| `--test-timeout` | scripts/ctestdiff.py |
 | `--test-load` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--tomorrow-tag` | **UNCOVERED** |
 | `--overwrite` | **UNCOVERED** |
-| `--schedule-random` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--schedule-random-seed` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--schedule-random` | scripts/ctestdiff.py |
+| `--schedule-random-seed` | scripts/ctestdiff.py |
 | `--submit-index` | **UNCOVERED** |
 | `--http1.0` | **UNCOVERED** |
-| `--no-compress-output` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--print-labels` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--no-tests` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--no-compress-output` | scripts/ctestdiff.py |
+| `--print-labels` | scripts/ctestdiff.py |
+| `--no-tests` | scripts/ctestdiff.py |
 | `--launch` | tests/cli/commands.json |
 | `--instrument` | <upstream>/Tests/RunCMake/Instrumentation/check-data-dir.cmake |
 | `--start-instrumentation` | **UNCOVERED** |
 | `--wait-and-collect-instrumentation` | **UNCOVERED** |
 | `--collect-instrumentation` | <upstream>/Tests/RunCMake/Instrumentation/RunCMakeTest.cmake |
 | `--preset` | tests/cli/build-install.json |
-| `--build-config` | **UNCOVERED** |
+| `--build-config` | scripts/ctestdiff.py |
 | `--verbose` | tests/cli/build-install.json |
-| `--extra-verbose` | **UNCOVERED** |
+| `--extra-verbose` | scripts/ctestdiff.py |
 | `--test-output-size-passed` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--test-output-size-failed` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--test-output-truncation` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `--parallel` | tests/cli/build-install.json |
 | `--quiet` | tests/projects/makefiles/ctest_arguments/CMakeLists.txt |
 | `--output-log` | tests/projects/makefiles/ctest_arguments/CMakeLists.txt |
-| `--output-junit` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--show-only` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--label-regex` | **UNCOVERED** |
-| `--tests-regex` | **UNCOVERED** |
-| `--exclude-regex` | **UNCOVERED** |
-| `--label-exclude` | **UNCOVERED** |
+| `--output-junit` | scripts/ctestdiff.py |
+| `--show-only` | scripts/ctestdiff.py |
+| `--label-regex` | scripts/ctestdiff.py |
+| `--tests-regex` | scripts/ctestdiff.py |
+| `--exclude-regex` | scripts/ctestdiff.py |
+| `--label-exclude` | scripts/ctestdiff.py |
 | `--fixture-exclude-any` | <upstream>/Tests/RunCMake/ctest_fixtures/RunCMakeTest.cmake |
 | `--fixture-exclude-setup` | <upstream>/Tests/RunCMake/ctest_fixtures/RunCMakeTest.cmake |
 | `--fixture-exclude-cleanup` | <upstream>/Tests/RunCMake/ctest_fixtures/RunCMakeTest.cmake |
-| `--dashboard` | **UNCOVERED** |
-| `--test-model` | **UNCOVERED** |
-| `--test-action` | **UNCOVERED** |
-| `--group` | **UNCOVERED** |
+| `--dashboard` | scripts/ctestdiff.py |
+| `--test-model` | scripts/ctestdiff.py |
+| `--test-action` | scripts/ctestdiff.py |
+| `--group` | scripts/ctestdiff.py |
 | `--script` | <upstream>/Tests/RunCMake/CPack/tests/INSTALL_SCRIPTS/VerifyResult.cmake |
 | `--script-new-process` | **UNCOVERED** |
 | `--add-notes` | **UNCOVERED** |
-| `--tests-information` | **UNCOVERED** |
-| `--union` | **UNCOVERED** |
-| `--tests-from-file` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--exclude-from-file` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--repeat` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--tests-information` | scripts/ctestdiff.py |
+| `--union` | scripts/ctestdiff.py |
+| `--tests-from-file` | scripts/ctestdiff.py |
+| `--exclude-from-file` | scripts/ctestdiff.py |
+| `--repeat` | scripts/ctestdiff.py |
 | `--repeat-until-fail` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `--max-width` | **UNCOVERED** |
-| `--interactive-debug-mode` | **UNCOVERED** |
-| `--resource-spec-file` | <upstream>/Tests/RunCMake/CTestResourceAllocation/RunCMakeTest.cmake |
-| `--test-dir` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
+| `--max-width` | scripts/ctestdiff.py |
+| `--interactive-debug-mode` | scripts/ctestdiff.py |
+| `--resource-spec-file` | scripts/ctestdiff.py |
+| `--test-dir` | scripts/ctestdiff.py |
 | `--extra-submit` | **UNCOVERED** |
 | `--http-header` | **UNCOVERED** |
-| `--timeout` | <upstream>/Tests/RunCMake/CTestTimeout/RunCMakeTest.cmake |
-| `--stop-time` | **UNCOVERED** |
+| `--timeout` | scripts/ctestdiff.py |
+| `--stop-time` | scripts/ctestdiff.py |
 
 ### `cpack` (13/15 covered)
 
@@ -1261,7 +1261,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `VS_SOLUTION_ITEMS` | <upstream>/Tests/RunCMake/VS10Project/SolutionItems/CMakeLists.txt |
 | `VS_STARTUP_PROJECT` | <upstream>/Tests/RunCMake/VSSolution/StartupProject.cmake |
 
-### `prop_gbl` (32/42 covered)
+### `prop_gbl` (33/42 covered)
 
 | Property | Coverage |
 |---|---|
@@ -1289,10 +1289,10 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `FIND_LIBRARY_USE_OPENBSD_VERSIONING` | **UNCOVERED** |
 | `GENERATOR_IS_MULTI_CONFIG` | tests/scripts/property/global-computed.cmake |
 | `GLOBAL_DEPENDS_DEBUG_MODE` | tests/projects/coverage_gap/global_depends_debug_mode/CMakeLists.txt |
-| `GLOBAL_DEPENDS_NO_CYCLES` | **UNCOVERED** |
+| `GLOBAL_DEPENDS_NO_CYCLES` | tests/projects/coverage_gap/global_depends_no_cycles/CMakeLists.txt |
 | `INSTALL_PARALLEL` | <upstream>/Tests/RunCMake/InstallParallel/RunCMakeTest.cmake |
 | `IN_TRY_COMPILE` | tests/scripts/property/global-computed.cmake |
-| `JOB_POOLS` | tests/projects/targets/custom/CMakeLists.txt |
+| `JOB_POOLS` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
 | `PACKAGES_FOUND` | tests/projects/coverage_gap/packages_found_not_found/CMakeLists.txt |
 | `PACKAGES_NOT_FOUND` | tests/projects/coverage_gap/packages_found_not_found/CMakeLists.txt |
 | `PREDEFINED_TARGETS_FOLDER` | **UNCOVERED** |
@@ -1319,7 +1319,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CPACK_START_MENU_SHORTCUTS` | **UNCOVERED** |
 | `CPACK_WIX_ACL` | **UNCOVERED** |
 
-### `prop_sf` (32/55 covered)
+### `prop_sf` (34/55 covered)
 
 | Property | Coverage |
 |---|---|
@@ -1331,7 +1331,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMPILE_FLAGS` | tests/projects/install/target_objects/CMakeLists.txt |
 | `COMPILE_OPTIONS` | tests/scripts/property/directory-append-computed.cmake |
 | `CXX_SCAN_FOR_MODULES` | tests/projects/export/modules_map/CMakeLists.txt |
-| `EXTERNAL_OBJECT` | **UNCOVERED** |
+| `EXTERNAL_OBJECT` | tests/projects/coverage_gap/external_object_source/CMakeLists.txt |
 | `Fortran_FORMAT` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
 | `Fortran_PREPROCESS` | tests/projects/targets/fortran_modules/CMakeLists.txt |
 | `GENERATED` | tests/scripts/property/source-generated.cmake |
@@ -1343,7 +1343,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `LOCATION` | tests/cli/export.json |
 | `MACOSX_PACKAGE_LOCATION` | tests/projects/platform/darwin_app/CMakeLists.txt |
 | `OBJECT_DEPENDS` | tests/projects/install/target_objects/CMakeLists.txt |
-| `OBJECT_OUTPUTS` | **UNCOVERED** |
+| `OBJECT_OUTPUTS` | tests/projects/coverage_gap/object_outputs_source/CMakeLists.txt |
 | `SKIP_AUTOGEN` | **UNCOVERED** |
 | `SKIP_AUTOMOC` | tests/projects/autogen/ninja/CMakeLists.txt |
 | `SKIP_AUTORCC` | **UNCOVERED** |
@@ -1413,7 +1413,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `WILL_FAIL` | tests/ctest/properties/CMakeLists.txt |
 | `WORKING_DIRECTORY` | tests/scripts/execute_process/relative-working-directory-files.cmake |
 
-### `prop_tgt` (718/1183 covered)
+### `prop_tgt` (725/1183 covered)
 
 | Property | Coverage |
 |---|---|
@@ -1515,7 +1515,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `C_STANDARD` | tests/projects/basic/compiler_include_paths/CMakeLists.txt |
 | `C_STANDARD_REQUIRED` | <upstream>/Tests/RunCMake/try_compile/CStandardGNU.cmake |
 | `DEBUGGER_WORKING_DIRECTORY` | <upstream>/Tests/RunCMake/FileAPI/codemodel-v2.cmake |
-| `DEBUG_POSTFIX` | tests/projects/export/cps/CMakeLists.txt |
+| `DEBUG_POSTFIX` | tests/projects/coverage_gap/postfix_config/CMakeLists.txt |
 | `DEFINE_SYMBOL` | <upstream>/Tests/RunCMake/GenerateExportHeader/lib_shared_and_static/CMakeLists.txt |
 | `DEPLOYMENT_ADDITIONAL_FILES` | **UNCOVERED** |
 | `DEPLOYMENT_REMOTE_DIRECTORY` | **UNCOVERED** |
@@ -1622,9 +1622,9 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `ISPC_HEADER_DIRECTORY` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
 | `ISPC_HEADER_SUFFIX` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
 | `ISPC_INSTRUCTION_SETS` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
-| `JOB_POOL_COMPILE` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
-| `JOB_POOL_LINK` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
-| `JOB_POOL_PRECOMPILE_HEADER` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
+| `JOB_POOL_COMPILE` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `JOB_POOL_LINK` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `JOB_POOL_PRECOMPILE_HEADER` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
 | `LABELS` | tests/projects/ninja/labels/CMakeLists.txt |
 | `LANG_CLANG_TIDY` | **UNCOVERED** |
 | `LANG_CLANG_TIDY_EXPORT_FIXES_DIR` | **UNCOVERED** |
@@ -1709,7 +1709,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `RULE_LAUNCH_COMPILE` | tests/projects/coverage_gap/rule_launch_compile_global/CMakeLists.txt |
 | `RULE_LAUNCH_CUSTOM` | tests/projects/coverage_gap/rule_launch_custom_global/CMakeLists.txt |
 | `RULE_LAUNCH_LINK` | <upstream>/Tests/RunCMake/LinkWarningAsError/WarnError.cmake |
-| `RUNTIME_OUTPUT_DIRECTORY` | tests/projects/coverage_gap/runtime_output_directory_config/CMakeLists.txt |
+| `RUNTIME_OUTPUT_DIRECTORY` | tests/projects/coverage_gap/output_directory_config/CMakeLists.txt |
 | `RUNTIME_OUTPUT_DIRECTORY_CONFIG` | **UNCOVERED** |
 | `RUNTIME_OUTPUT_NAME` | <upstream>/Tests/RunCMake/GenEx-TARGET_FILE/TARGET_FILE_BASE_NAME-imported-target.cmake |
 | `RUNTIME_OUTPUT_NAME_CONFIG` | **UNCOVERED** |
@@ -1733,12 +1733,12 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `TRANSITIVE_LINK_PROPERTIES` | **UNCOVERED** |
 | `TYPE` | tests/scripts/file/install-basic.cmake |
 | `UNITY_BUILD` | tests/projects/autogen/imported/CMakeLists.txt |
-| `UNITY_BUILD_BATCH_SIZE` | tests/projects/pch_unity/options/CMakeLists.txt |
+| `UNITY_BUILD_BATCH_SIZE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
 | `UNITY_BUILD_CODE_AFTER_INCLUDE` | tests/projects/pch_unity/options/CMakeLists.txt |
 | `UNITY_BUILD_CODE_BEFORE_INCLUDE` | tests/projects/pch_unity/options/CMakeLists.txt |
 | `UNITY_BUILD_MODE` | tests/projects/pch_unity/options/CMakeLists.txt |
-| `UNITY_BUILD_RELOCATABLE` | tests/projects/pch_unity/options/CMakeLists.txt |
-| `UNITY_BUILD_UNIQUE_ID` | tests/projects/pch_unity/options/CMakeLists.txt |
+| `UNITY_BUILD_RELOCATABLE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `UNITY_BUILD_UNIQUE_ID` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
 | `VERIFY_INTERFACE_HEADER_SETS` | <upstream>/Tests/RunCMake/FetchContent/VerifyHeaderSet/CMakeLists.txt |
 | `VERSION` | tests/scripts/core/basics.cmake |
 | `VISIBILITY_INLINES_HIDDEN` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
@@ -2107,10 +2107,10 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_ISPC_HEADER_DIRECTORY` | **UNCOVERED** |
 | `CMAKE_ISPC_HEADER_SUFFIX` | **UNCOVERED** |
 | `CMAKE_ISPC_INSTRUCTION_SETS` | <upstream>/Tests/RunCMake/try_compile/ISPCDuplicateTarget.cmake |
-| `CMAKE_JOB_POOLS` | **UNCOVERED** |
-| `CMAKE_JOB_POOL_COMPILE` | **UNCOVERED** |
-| `CMAKE_JOB_POOL_LINK` | **UNCOVERED** |
-| `CMAKE_JOB_POOL_PRECOMPILE_HEADER` | **UNCOVERED** |
+| `CMAKE_JOB_POOLS` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `CMAKE_JOB_POOL_COMPILE` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `CMAKE_JOB_POOL_LINK` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `CMAKE_JOB_POOL_PRECOMPILE_HEADER` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
 | `CMAKE_KATE_FILES_MODE` | tests/projects/extra/kate_makefiles/args.txt |
 | `CMAKE_KATE_MAKE_ARGUMENTS` | tests/projects/extra/kate_opts/args.txt |
 | `CMAKE_LANG_ANDROID_TOOLCHAIN_MACHINE` | **UNCOVERED** |
@@ -2375,10 +2375,10 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_TRY_COMPILE_PLATFORM_VARIABLES` | <upstream>/Tests/RunCMake/try_compile/CMP0137-Common.cmake |
 | `CMAKE_TRY_COMPILE_TARGET_TYPE` | tests/projects/try_compile/static_lib/CMakeLists.txt |
 | `CMAKE_TWEAK_VERSION` | tests/scripts/coverage_gap/argv-and-version-metadata.cmake |
-| `CMAKE_UNITY_BUILD` | tests/projects/pch_unity/unity_nmc/CMakeLists.txt |
-| `CMAKE_UNITY_BUILD_BATCH_SIZE` | **UNCOVERED** |
-| `CMAKE_UNITY_BUILD_RELOCATABLE` | **UNCOVERED** |
-| `CMAKE_UNITY_BUILD_UNIQUE_ID` | **UNCOVERED** |
+| `CMAKE_UNITY_BUILD` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `CMAKE_UNITY_BUILD_BATCH_SIZE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `CMAKE_UNITY_BUILD_RELOCATABLE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `CMAKE_UNITY_BUILD_UNIQUE_ID` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
 | `CMAKE_USER_MAKE_RULES_OVERRIDE` | <upstream>/Tests/RunCMake/CompilerChange/EmptyCompiler.cmake |
 | `CMAKE_USER_MAKE_RULES_OVERRIDE_LANG` | **UNCOVERED** |
 | `CMAKE_USE_RELATIVE_PATHS` | tests/scripts/coverage_gap/variable-rule-messages-default.cmake |

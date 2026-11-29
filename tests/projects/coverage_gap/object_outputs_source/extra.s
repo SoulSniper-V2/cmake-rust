@@ -1,0 +1,3 @@
+.globl extra
+extra:
+  ret

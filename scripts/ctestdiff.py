@@ -50,6 +50,15 @@ def cases():
         ("output-log", ["-V", "-R", "case-1$", "--output-log", "console.log"]),
         ("random", ["--schedule-random", "--schedule-random-seed", "257", "-R", "case-[2345]$"]),
         ("quiet-output-log", ["-Q", "-R", "case-1$", "--output-log", "console.log"]),
+        ("long-tests-regex", ["-N", "--tests-regex", "case-1"]),
+        ("long-exclude-regex", ["-N", "--exclude-regex", "case-1"]),
+        ("long-label-regex", ["-N", "--label-regex", "common"]),
+        ("long-label-exclude", ["-N", "--label-exclude", "common"]),
+        ("long-tests-information", ["-N", "--tests-information", "2,3,1"]),
+        ("long-union", ["-N", "--union", "1", "-R", "case-[12]"]),
+        ("extra-verbose-long", ["--extra-verbose", "-R", "case-1$"]),
+        ("max-width", ["--max-width", "24", "-N"]),
+        ("interactive-debug-off", ["-N", "--interactive-debug-mode", "OFF"]),
     ):
         yield "selection", name, [flags], {}
     for name, env in (
@@ -101,6 +110,7 @@ def cases():
     for config in ("", "Debug", "Release"):
         for flags in (["-N"], ["--show-only=json-v1"], ["-V"]):
             yield "config", f"{config}/{flags}", [[*flags, *(["-C", config] if config else [])]], {}
+    yield "config", "long-build-config", [["-N", "--build-config", "Debug"]], {}
     for name, flags in (
         ("include", ["-R", "^consumer$", "-V"]),
         ("exclude-all", ["-R", "^consumer$", "-FA", "store", "-V"]),
@@ -181,6 +191,8 @@ def cases():
         ("site-attrs-v", ["-T", "test", "-V"]),
         ("site-attrs-nocompress", ["-T", "test", "--no-compress-output"]),
         ("site-attrs-submit", ["-D", "ExperimentalTest"]),
+        ("long-model-action", ["--test-model", "Experimental", "--test-action", "test"]),
+        ("long-dashboard-command", ["--dashboard", "ExperimentalTest"]),
     ):
         yield "dashsite", name, [flags], {}
     for name, flags in (
