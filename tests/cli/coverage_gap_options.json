@@ -1,0 +1,48 @@
+[
+ {
+  "name": "check-system-vars",
+  "argv": ["-S", "src", "-B", "build", "--check-system-vars"],
+  "files": {"src/CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(CheckSystemVars NONE)\n"}
+ },
+ {
+  "name": "warn-unused-vars-removed",
+  "argv": ["-S", "src", "-B", "build", "--warn-unused-vars"],
+  "files": {"src/CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(WarnUnusedVars NONE)\n"}
+ },
+ {
+  "name": "regenerate-during-build-configure",
+  "argv": ["-S", "src", "-B", "build", "--regenerate-during-build"],
+  "files": {"src/CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(Regenerate NONE)\n"}
+ },
+ {
+  "name": "use-stderr-build-noop",
+  "steps": [
+   {"argv": ["-S", "src", "-B", "build", "-G", "Ninja"]},
+   {"argv": ["--build", "build", "--use-stderr"]}
+  ],
+  "files": {
+   "src/CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(UseStderr NONE)\nadd_custom_target(go)\n"
+  }
+ },
+ {
+  "name": "check-stamp-file-missing",
+  "steps": [
+   {"argv": ["-S", "src", "-B", "build", "-G", "Ninja"]},
+   {"argv": ["--check-build-system", "CMakeFiles/Makefile.cmake", "0", "--check-stamp-file", "absent.stamp"], "cwd": "build"}
+  ],
+  "files": {"src/CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(CheckStampFile NONE)\n"}
+ },
+ {
+  "name": "check-stamp-list-missing",
+  "steps": [
+   {"argv": ["-S", "src", "-B", "build", "-G", "Ninja"]},
+   {"argv": ["--check-build-system", "CMakeFiles/Makefile.cmake", "0", "--check-stamp-list", "absent-list.stamp"], "cwd": "build"}
+  ],
+  "files": {"src/CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(CheckStampList NONE)\n"}
+ },
+ {
+  "name": "vs-solution-file-unsupported",
+  "argv": ["-S", "src", "-B", "build", "--vs-solution-file", "custom.sln"],
+  "files": {"src/CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(VsSolution NONE)\n"}
+ }
+]

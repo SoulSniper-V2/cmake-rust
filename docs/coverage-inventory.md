@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 19901 files.
+Case inputs scanned: 19902 files.
 
 ## Summary
 
@@ -15,7 +15,7 @@ Case inputs scanned: 19901 files.
 | Generator expressions | 120 | 121 |
 | Documented properties | 430 | 588 |
 | Documented variables | 419 | 771 |
-| Executable long options | 110 | 165 |
+| Executable long options | 117 | 165 |
 
 ## Language commands
 
@@ -1025,7 +1025,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 
 ## Executable long options
 
-### `cmake` (56/71 covered)
+### `cmake` (63/71 covered)
 
 | Option | Coverage |
 |---|---|
@@ -1047,7 +1047,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `--trace-redirect` | tests/cli/arguments.json |
 | `--warn-uninitialized` | tests/cli/arguments.json |
 | `--no-warn-unused-cli` | <upstream>/Tests/RunCMake/CMakePresets/RunCMakeTest.cmake |
-| `--check-system-vars` | **UNCOVERED** |
+| `--check-system-vars` | tests/cli/coverage_gap_options.json |
 | `--compile-no-warning-as-error` | <upstream>/Tests/RunCMake/CompileWarningAsError/RunCMakeTest.cmake |
 | `--link-no-warning-as-error` | <upstream>/Tests/RunCMake/LinkWarningAsError/RunCMakeTest.cmake |
 | `--profiling-format` | tests/cli/arguments.json |
@@ -1062,7 +1062,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `--clean-first` | tests/cli/build-install.json |
 | `--resolve-package-references` | tests/cli/build-install.json |
 | `--verbose` | tests/cli/build-install.json |
-| `--use-stderr` | **UNCOVERED** |
+| `--use-stderr` | tests/cli/coverage_gap_options.json |
 | `--component` | tests/cli/build-install.json |
 | `--default-directory-permissions` | tests/cli/build-install.json |
 | `--prefix` | tests/cli/build-install.json |
@@ -1076,16 +1076,16 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `--toolchain` | tests/cli/arguments.json |
 | `--install-prefix` | tests/cli/arguments.json |
 | `--check-build-system` | tests/cli/check-build-system.json |
-| `--check-stamp-file` | **UNCOVERED** |
-| `--check-stamp-list` | **UNCOVERED** |
-| `--regenerate-during-build` | **UNCOVERED** |
+| `--check-stamp-file` | tests/cli/coverage_gap_options.json |
+| `--check-stamp-list` | tests/cli/coverage_gap_options.json |
+| `--regenerate-during-build` | tests/cli/coverage_gap_options.json |
 | `--project-file` | <upstream>/Tests/RunCMake/CMakeListFileName/RunCMakeTest.cmake |
-| `--warn-unused-vars` | **UNCOVERED** |
+| `--warn-unused-vars` | tests/cli/coverage_gap_options.json |
 | `--sarif-output` | tests/cli/arguments.json |
 | `--debugger` | tests/cli/arguments.json |
 | `--debugger-pipe` | tests/cli/arguments.json |
 | `--debugger-dap-log` | tests/cli/arguments.json |
-| `--vs-solution-file` | **UNCOVERED** |
+| `--vs-solution-file` | tests/cli/coverage_gap_options.json |
 | `--trace-format` | tests/cli/arguments.json |
 | `--list-presets` | tests/cli/presets.json |
 | `--launch` | tests/cli/commands.json |

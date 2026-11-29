@@ -587,6 +587,16 @@ const VALUE_OPTIONS: &[(&str, &str, bool)] = &[
         false,
     ),
     (
+        "--check-stamp-file",
+        "No file specified for --check-stamp-file",
+        false,
+    ),
+    (
+        "--check-stamp-list",
+        "No file specified for --check-stamp-list",
+        false,
+    ),
+    (
         "--profiling-output",
         "No path specified for --profiling-output",
         false,
@@ -875,6 +885,8 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
     let mut view = None::<CacheView>;
     let mut view_only = false;
     let mut regenerate = false;
+    let mut check_stamp_file = String::new();
+    let mut check_stamp_list = String::new();
     let mut cache_args = Vec::new();
     let mut unknown = None;
     let mut extra = None;
@@ -946,6 +958,8 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
                 "--graphviz" => options.graphviz = Some(normalized_path(&value, cwd)),
                 "--sarif-output" => options.sarif_output = Some(normalized_path(&value, cwd)),
                 "--profiling-format" => profiling_format = value.clone(),
+                "--check-stamp-file" => check_stamp_file = value.clone(),
+                "--check-stamp-list" => check_stamp_list = value.clone(),
                 "--debug-find-pkg" => {
                     let packages = tokenize_commas(&value);
                     print!("Running with debug output on for the 'find' commands for package(s)");
@@ -1158,6 +1172,12 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
         }
     }
     crate::configure::print_trace_format_version(&options);
+    if !check_stamp_list.is_empty() && check_stamp_list_up_to_date(cwd, &check_stamp_list) {
+        return Ok(0);
+    }
+    if !check_stamp_file.is_empty() && check_stamp_file_up_to_date(cwd, &check_stamp_file) {
+        return Ok(0);
+    }
     let mut cache = Cache::default();
     if !script_mode && (!options.fresh || regenerate) {
         if let Err(error) = cache.load(Path::new(&options.binary_dir)) {
@@ -1173,11 +1193,13 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
         }
     }
     if regenerate {
-        if let Some(source) = cache.value("CMAKE_HOME_DIRECTORY") {
-            options.source_dir = source.to_owned();
-        } else {
-            cmcmd::error("Could not load CMAKE_HOME_DIRECTORY for --regenerate-during-build");
-            return Ok(1);
+        if options.source_dir.is_empty() {
+            if let Some(source) = cache.value("CMAKE_HOME_DIRECTORY") {
+                options.source_dir = source.to_owned();
+            } else {
+                cmcmd::error("Could not load CMAKE_HOME_DIRECTORY for --regenerate-during-build");
+                return Ok(1);
+            }
         }
         options.generator = cache.value("CMAKE_GENERATOR").map(str::to_owned);
         options.platform = cache.value("CMAKE_GENERATOR_PLATFORM").map(str::to_owned);
@@ -2006,6 +2028,58 @@ fn clear_make_dependencies(binary: &str, listfile: &Path) {
             }
         }
     }
+}
+
+fn check_stamp_file_up_to_date(cwd: &str, displayed: &str) -> bool {
+    let stamp = Path::new(cwd).join(displayed);
+    let depends = Path::new(cwd).join(format!("{displayed}.depend"));
+    let Ok(contents) = std::fs::read_to_string(&depends) else {
+        println!("CMake is re-running because {displayed} dependency file is missing.");
+        return false;
+    };
+    let depends_mtime = std::fs::metadata(&depends).and_then(|m| m.modified()).ok();
+    for dep in contents
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+    {
+        let dep_path = Path::new(cwd).join(dep);
+        let dep_mtime = std::fs::metadata(&dep_path).and_then(|m| m.modified()).ok();
+        if depends_mtime.is_none()
+            || dep_mtime.is_none_or(|time| depends_mtime.is_some_and(|stamp| time > stamp))
+        {
+            println!(
+                "CMake is re-running because {displayed} is out-of-date.\n  the file '{dep}'\n  is newer than '{displayed}.depend'\n  result='-1'"
+            );
+            return false;
+        }
+    }
+    if std::fs::write(
+        &stamp,
+        "# CMake generation timestamp file for this directory.\n",
+    )
+    .is_err()
+    {
+        return false;
+    }
+    true
+}
+
+fn check_stamp_list_up_to_date(cwd: &str, displayed: &str) -> bool {
+    let list = Path::new(cwd).join(displayed);
+    if !list.exists() {
+        println!("CMake is re-running because generate.stamp.list is missing.");
+        return false;
+    }
+    let Ok(contents) = std::fs::read_to_string(&list) else {
+        println!("CMake is re-running because generate.stamp.list could not be read.");
+        return false;
+    };
+    for stamp in contents.lines().filter(|line| !line.is_empty()) {
+        if !check_stamp_file_up_to_date(cwd, stamp) {
+            return false;
+        }
+    }
+    true
 }
 
 fn check_build_system(argv: &[String], cwd: &str, pos: usize) -> i32 {
