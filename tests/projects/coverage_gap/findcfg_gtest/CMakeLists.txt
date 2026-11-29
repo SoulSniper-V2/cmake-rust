@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findcfg_gtest C)
+find_package(GTest CONFIG REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE GTest::gtest GTest::gtest_main)

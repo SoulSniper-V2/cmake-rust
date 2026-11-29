@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findcfg_tbb CXX)
+find_package(TBB CONFIG REQUIRED)
+add_executable(app main.cxx)
+target_link_libraries(app PRIVATE TBB::tbb)
