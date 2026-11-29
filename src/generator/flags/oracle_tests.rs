@@ -72,6 +72,8 @@ fn value<'a>(items: &'a Strings, key: &str) -> &'a str {
     items.get(key).map(String::as_str).unwrap_or_default()
 }
 
+// Linux-host oracle recording: skipped on Windows because upstream selects shell syntax at compile time.
+#[cfg_attr(windows, ignore)]
 #[test]
 fn ninja_flag_assembly_matches_kitware() {
     let fixtures: Corpus = serde_json::from_str(include_str!(

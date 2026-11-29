@@ -14,11 +14,12 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 BINARY_SUFFIXES = {
     ".bin", ".d", ".def", ".dll", ".exe", ".exp", ".idb", ".ilk", ".lib",
-    ".manifest", ".obj", ".pdb", ".res", ".rsp", ".so", ".ts",
+    ".manifest", ".obj", ".pdb", ".pch", ".res", ".rsp", ".so", ".ts",
 }
 SKIP_NAMES = {
     "CMakeConfigureLog.yaml", "CMakeError.log", "CMakeOutput.log",
@@ -37,10 +38,23 @@ DEFAULT_CASES = [
 ]
 NINJA_SMOKE_CASES = [
     "basic/c_libs",
+    "basic/compiler_include_paths",
     "ninja/ctest_subdirs_relative",
+    "ninja/labels",
+    "ninja/response_file",
+    "platform/windows_dll",
     "platform/windows_exe_exports",
+    "platform/windows_export_all",
     "targets/additional_clean",
     "targets/custom",
+    "targets/object_files",
+    "targets/scopes",
+    "targets/usage",
+    "install/dll",
+    "try_compile/compile_defs",
+    "try_compile/link_opts",
+    "try_compile/sources_basic",
+    "try_compile/static_lib",
 ]
 
 
@@ -60,6 +74,12 @@ def variants(path: str) -> list[str]:
                 msys.add(f"/{value[0].lower()}/{tail}")
         values.update(msys)
         values.update({v.lower() for v in list(values)})
+        # cmGlobalNinjaGenerator::EncodePath writes drive colons as `$:`.
+        values.update(
+            v[0] + "$:" + v[2:]
+            for v in list(values)
+            if len(v) > 2 and v[1] == ":"
+        )
     return sorted(values, key=len, reverse=True)
 
 
@@ -76,6 +96,9 @@ def normalize(data: bytes, replacements: list[tuple[str, str]]) -> bytes:
         text,
     )
     text = re.sub(r"cmTC_[0-9a-fA-F]+", "cmTC_<RAND>", text)
+    # CMP0116 depfile names hash the absolute depfile path, which differs
+    # between the oracle and candidate worktrees.
+    text = re.sub(r"CMakeFiles[\\/]d[\\/][0-9a-f]{64}\.d", "CMakeFiles/d/<SHA256>.d", text)
     text = text.replace("\r\n", "\n")
     encoded = text.encode()
     return (b"\xef\xbb\xbf" if bom else b"") + encoded
@@ -112,6 +135,13 @@ def compare_trees(
     max_files: int,
     max_lines: int,
 ) -> tuple[bool, str]:
+    replacements = list(replacements)
+    for root in (oracle, candidate):
+        raw = str(root)
+        for value in variants(raw):
+            replacements.append((value, "<WORKTREE>"))
+            # Ninja EncodePath writes drive colons as `$:` in build edges.
+            replacements.append((value.replace(":$", "$$:").replace(":", "$:"), "<WORKTREE>"))
     replacements = sorted((x for x in replacements if x[0]), key=lambda item: len(item[0]), reverse=True)
     oracle_files = set(files(oracle))
     candidate_files = set(files(candidate))
@@ -317,6 +347,12 @@ def project_mode(args) -> int:
 
 
 def main() -> int:
+    # Windows consoles commonly default to cp1252; replacement characters in
+    # unified diffs must not prevent the report itself from being printed.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(errors="replace")
     parser = argparse.ArgumentParser()
     parser.add_argument("oracle", type=Path, nargs="?")
     parser.add_argument("candidate", type=Path, nargs="?")
@@ -334,7 +370,7 @@ def main() -> int:
     parser.add_argument("--build", action="store_true", help="also build generated project trees")
     parser.add_argument("--ctest", action="store_true", help="also run the matching ctest in each build tree")
     parser.add_argument("--ninja", default="ninja", help="ninja executable for Ninja project builds")
-    parser.add_argument("--ninja-smoke", action="store_true", help="configure, build and ctest five representative cases with Ninja")
+    parser.add_argument("--ninja-smoke", action="store_true", help="configure, build and ctest representative Windows-suitable cases with Ninja")
     parser.add_argument("--max-files", type=int, default=8)
     parser.add_argument("--max-lines", type=int, default=180)
     args = parser.parse_args()

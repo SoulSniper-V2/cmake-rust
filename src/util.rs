@@ -269,8 +269,13 @@ pub fn make_c_identifier(input: &str) -> String {
 
 /// `cmSystemTools::GetFilenamePath`: directory part using `/`.
 pub fn filename_path(path: &str) -> String {
-    match path.rfind('/') {
-        Some(0) => "/".to_owned(),
+    let found = if cfg!(windows) {
+        path.rfind(['/', '\\'])
+    } else {
+        path.rfind('/')
+    };
+    match found {
+        Some(0) => path[..1].to_owned(),
         Some(index) => path[..index].to_owned(),
         None => String::new(),
     }
