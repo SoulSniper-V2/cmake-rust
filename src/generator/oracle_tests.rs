@@ -287,6 +287,14 @@ fn check(case: &str, interp: &Interp) -> Result<(), String> {
         };
         let expected = std::fs::read_to_string(&entry).unwrap();
         let actual = normalize(actual);
+        // cmGeneratedFileStream uses the host text newline. The fixtures are
+        // LF because they were recorded on Linux; compare logical lines on
+        // Windows while keeping the raw byte comparison strict on Linux.
+        let actual = if cfg!(windows) {
+            actual.replace("\r\n", "\n")
+        } else {
+            actual
+        };
         if actual != expected {
             if let Ok(dump) = std::env::var("DUMP") {
                 let path = Path::new(&dump).join(binary.replace('/', "_")).join(rel);
