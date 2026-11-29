@@ -98,9 +98,10 @@ The remaining structure is still incomplete:
   transitively visited interface entries, but linker-language selection still
   uses legacy closure queries rather than upstream's single memoized
   `ComputeLinkClosure` object
-- `src/generator/target.rs` still has legacy `link_closure_entries` /
-  `link_closure` logic used by linker-language and source-related queries
-  instead of being wholly downstream of the upstream-shaped link closure
+- linker-language, closure-language and export queries now use the memoized
+  link implementation closure, but `src/generator/target.rs` still has legacy
+  `link_closure_entries` logic in source-interface handling instead of using
+  closure items with their upstream link-item backtraces
 - interface computation is still principally the libraries/direct-include/
   direct-exclude phase; pieces of `ComputeLinkInterface` such as propagated
   implementation languages, shared-library runtime dependencies and static

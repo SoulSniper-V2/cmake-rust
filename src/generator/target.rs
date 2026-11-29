@@ -1895,13 +1895,15 @@ fn object_file_name(
     name
 }
 
-/// Default link discovery until the generator's compile/link usage closures
-/// are available. The public *_with_link_closure queries accept those closures.
-pub(super) fn link_closure<'a>(ctx: &GenCtx<'a>, target: &Target, config: &str) -> Vec<&'a Target> {
-    link_closure_entries(ctx, target, config)
-        .into_iter()
-        .map(|(target, _)| target)
-        .collect()
+/// `cmGeneratorTarget::GetLinkImplementationClosure(config, UseTo::Link)`.
+/// Callers that need the dependency closure must use the memoized upstream
+/// computation rather than re-walking raw LINK_LIBRARIES/interface entries.
+pub(super) fn link_closure<'a>(
+    ctx: &GenCtx<'a>,
+    target: &'a Target,
+    config: &str,
+) -> Vec<&'a Target> {
+    super::link::implementation_closure(ctx, target, config, false)
 }
 
 fn link_closure_entries<'a>(
