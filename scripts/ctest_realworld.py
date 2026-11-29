@@ -112,9 +112,9 @@ PROJECTS = {
                     b"[<TS>]"),
                    (rb"(?<=seeded to: )\d+", b"<SEED>")]},
     "nlohmann-json": {"ignore_files": ["json_test_data/.git/*", "tests/cmake_*"]},
-    # fullbench is a benchmark binary and dominates the ctest sweep.
+    # fullbench and zstreamtest are benchmark/stress binaries and dominate the sweep.
     "zstd": {"src": "zstd/build/cmake", "args": ["-DZSTD_BUILD_TESTS=ON"],
-             "run_exclude": "^fullbench$"},
+             "run_exclude": "^(fullbench|zstreamtest)$"},
     "libpng": {},
     "libjpeg-turbo": {},
     "benchmark": {},
