@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0083NEW C)
+cmake_policy(SET CMP0083 NEW)
+add_executable(app main.c)
+set_property(TARGET app PROPERTY POSITION_INDEPENDENT_CODE TRUE)
