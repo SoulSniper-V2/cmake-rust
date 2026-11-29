@@ -668,7 +668,12 @@ fn add_unity_build(ctx: &GenCtx, target: &Target) -> Changes {
                     }
                 }
                 // CMake iterates a std::unordered_map<std::string, ...>.
-                let order = unordered_map_order(groups.iter().map(|(name, _)| name.as_str()));
+                // libstdc++ and MSVC order those iterations differently.
+                let order = if cfg!(windows) {
+                    (0..groups.len()).collect()
+                } else {
+                    unordered_map_order(groups.iter().map(|(name, _)| name.as_str()))
+                };
                 let mut groups: Vec<Option<(String, Vec<&UnityBatchedSource>)>> =
                     groups.into_iter().map(Some).collect();
                 let groups: Vec<(String, Vec<&UnityBatchedSource>)> = order

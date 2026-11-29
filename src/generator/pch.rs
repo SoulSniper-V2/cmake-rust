@@ -276,11 +276,32 @@ pub fn pch_file_object(
             }
             name
         };
+        let pch_rank = |info: &gt::SourceInfo| {
+            ["C", "CXX", "OBJC", "OBJCXX"]
+                .iter()
+                .position(|language| info.path == pch_source(ctx, target, config, language, ""))
+        };
+        let query_rank = sources
+            .iter()
+            .find(|info| info.path == source)
+            .and_then(pch_rank);
+        let first_config = ctx.configs.first().is_some_and(|first| *first == config);
         let mut counts = std::collections::HashMap::new();
         for info in sources
             .iter()
             .filter(|info| info.kind == gt::SourceKind::ObjectSource)
         {
+            // AddPchDependencies queries the first configuration's C PCH
+            // object before adding the CXX PCH source (and similarly in
+            // language order).  Later generated PCH collisions are invisible
+            // to that first query only.
+            if first_config
+                && let Some(query_rank) = query_rank
+                && let Some(other_rank) = pch_rank(info)
+                && other_rank > query_rank
+            {
+                continue;
+            }
             *counts
                 .entry(natural(info).to_ascii_lowercase())
                 .or_insert(0usize) += 1;
@@ -288,10 +309,10 @@ pub fn pch_file_object(
         return match sources.iter().find(|info| info.path == source) {
             Some(info) if !info.object_name.is_empty() => {
                 let natural = natural(info);
-                let object_name = if counts
+                let duplicate = counts
                     .get(&natural.to_ascii_lowercase())
-                    .is_some_and(|count| *count > 1)
-                {
+                    .is_some_and(|count| *count > 1);
+                let object_name = if duplicate {
                     &info.object_name
                 } else {
                     &natural

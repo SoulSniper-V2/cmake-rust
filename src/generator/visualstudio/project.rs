@@ -1578,12 +1578,14 @@ impl<'a> ProjectWriter<'a> {
         crate::util::version_compare(crate::util::CompareOp::GreaterEqual, version, "141")
     }
 
-    /// The precompiled-header part of `OutputSourceSpecificFlags`.
+    /// The precompiled-header part of `OutputSourceSpecificFlags` for one
+    /// build configuration.
     fn write_pch_source_options(
         &self,
         xml: &mut String,
         target: &Target,
         source: &target::SourceInfo,
+        config: &str,
     ) {
         let lang = source.language.as_str();
         if !matches!(lang, "C" | "CXX" | "OBJC" | "OBJCXX") {
@@ -1592,52 +1594,50 @@ impl<'a> ProjectWriter<'a> {
         let skip_property = self
             .source_property(target, &source.path, "SKIP_PRECOMPILE_HEADERS")
             .is_some_and(|value| crate::util::is_on(&value));
-        for config in self.configs {
-            let ctx = self.ctx.for_config(config);
-            let link_language = target::linker_language(&ctx, target, config);
-            let pch_source = pch::pch_source(&ctx, target, config, lang, "");
-            let skip_pch = pch_source.is_empty() || skip_property;
-            let make_pch = !pch_source.is_empty() && source.path == pch_source;
-            let use_shared_pch = !skip_pch && lang == link_language;
-            let use_different_lang_pch = !skip_pch && lang != link_language;
-            let use_no_pch = skip_pch
-                && lang != link_language
-                && !pch::pch_header(&ctx, target, config, &link_language, "").is_empty();
-            if !(make_pch || use_shared_pch || use_different_lang_pch || use_no_pch) {
-                continue;
-            }
-            let cond = condition(config, self.state.platform_name());
-            let pch_header = pch::pch_header(&ctx, target, config, lang, "");
-            let pch_file = pch::pch_file(&ctx, target, config, lang, "");
-            if make_pch || use_different_lang_pch || use_shared_pch {
-                xml.push_str(&cond_tag(
-                    6,
-                    "ForcedIncludeFiles",
-                    &cond,
-                    &format!("{pch_header};%(ForcedIncludeFiles)"),
-                ));
-            }
-            if make_pch {
-                xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "Create"));
-                xml.push_str(&cond_tag(6, "PrecompiledHeaderFile", &cond, &pch_header));
-                xml.push_str(&cond_tag(
-                    6,
-                    "PrecompiledHeaderOutputFile",
-                    &cond,
-                    &pch_file,
-                ));
-            } else if use_no_pch {
-                xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "NotUsing"));
-            } else if use_different_lang_pch {
-                xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "Use"));
-                xml.push_str(&cond_tag(6, "PrecompiledHeaderFile", &cond, &pch_header));
-                xml.push_str(&cond_tag(
-                    6,
-                    "PrecompiledHeaderOutputFile",
-                    &cond,
-                    &pch_file,
-                ));
-            }
+        let ctx = self.ctx.for_config(config);
+        let link_language = target::linker_language(&ctx, target, config);
+        let pch_source = pch::pch_source(&ctx, target, config, lang, "");
+        let skip_pch = pch_source.is_empty() || skip_property;
+        let make_pch = !pch_source.is_empty() && source.path == pch_source;
+        let use_shared_pch = !skip_pch && lang == link_language;
+        let use_different_lang_pch = !skip_pch && lang != link_language;
+        let use_no_pch = skip_pch
+            && lang != link_language
+            && !pch::pch_header(&ctx, target, config, &link_language, "").is_empty();
+        if !(make_pch || use_shared_pch || use_different_lang_pch || use_no_pch) {
+            return;
+        }
+        let cond = condition(config, self.state.platform_name());
+        let pch_header = pch::pch_header(&ctx, target, config, lang, "");
+        let pch_file = pch::pch_file(&ctx, target, config, lang, "");
+        if make_pch || use_different_lang_pch || use_shared_pch {
+            xml.push_str(&cond_tag(
+                6,
+                "ForcedIncludeFiles",
+                &cond,
+                &format!("{pch_header};%(ForcedIncludeFiles)"),
+            ));
+        }
+        if make_pch {
+            xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "Create"));
+            xml.push_str(&cond_tag(6, "PrecompiledHeaderFile", &cond, &pch_header));
+            xml.push_str(&cond_tag(
+                6,
+                "PrecompiledHeaderOutputFile",
+                &cond,
+                &pch_file,
+            ));
+        } else if use_no_pch {
+            xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "NotUsing"));
+        } else if use_different_lang_pch {
+            xml.push_str(&cond_tag(6, "PrecompiledHeader", &cond, "Use"));
+            xml.push_str(&cond_tag(6, "PrecompiledHeaderFile", &cond, &pch_header));
+            xml.push_str(&cond_tag(
+                6,
+                "PrecompiledHeaderOutputFile",
+                &cond,
+                &pch_file,
+            ));
         }
     }
 
@@ -1714,11 +1714,12 @@ impl<'a> ProjectWriter<'a> {
                 }
             }
             if matches!(tool, "ClCompile" | "ResourceCompile") {
-                if let Some(includes) =
-                    self.source_property(target, &info.path, "INCLUDE_DIRECTORIES")
-                {
-                    for config in self.configs {
-                        let ctx = self.ctx.for_config(config);
+                for config in self.configs {
+                    let ctx = self.ctx.for_config(config);
+                    let cond = condition(config, self.state.platform_name());
+                    if let Some(includes) =
+                        self.source_property(target, &info.path, "INCLUDE_DIRECTORIES")
+                    {
                         let evaluated = ctx.genex(&includes, Some(target), Some(&info.language));
                         let values = crate::util::expand_list(&evaluated, false)
                             .into_iter()
@@ -1731,13 +1732,38 @@ impl<'a> ProjectWriter<'a> {
                             inner.push_str(&cond_tag(
                                 6,
                                 "AdditionalIncludeDirectories",
-                                &condition(config, self.state.platform_name()),
+                                &cond,
                                 &text,
                             ));
                         }
                     }
+                    self.write_pch_source_options(&mut inner, target, info, config);
+                    let mut definitions = Vec::new();
+                    let upper = config.to_ascii_uppercase();
+                    let config_property = format!("COMPILE_DEFINITIONS_{upper}");
+                    for property in ["COMPILE_DEFINITIONS", config_property.as_str()] {
+                        if let Some(value) = self.source_property(target, &info.path, property) {
+                            definitions.extend(
+                                crate::util::expand_list(
+                                    &ctx.genex(&value, Some(target), Some(&info.language)),
+                                    false,
+                                )
+                                .into_iter()
+                                .filter(|define| !define.is_empty()),
+                            );
+                        }
+                    }
+                    let mut seen = BTreeSet::new();
+                    definitions.retain(|define| seen.insert(define.clone()));
+                    if !definitions.is_empty() {
+                        let mut text = String::from("%(PreprocessorDefinitions)");
+                        for define in &definitions {
+                            text.push(';');
+                            text.push_str(&escape_msbuild(define));
+                        }
+                        inner.push_str(&cond_tag(6, "PreprocessorDefinitions", &cond, &text));
+                    }
                 }
-                self.write_pch_source_options(&mut inner, target, info);
                 if self
                     .source_property(target, &info.path, "SKIP_PRECOMPILE_HEADERS")
                     .is_some_and(|value| crate::util::is_on(&value))
