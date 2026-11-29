@@ -91,7 +91,7 @@ impl BindExpLib {
             match coff::dump_file(&data, &mut self.symbols, &mut self.data_symbols) {
                 coff::Dump::Done => return true,
                 coff::Dump::Executable => {
-                    write_stderr_text("File is an executable.  I don't dump those.\n");
+                    eprintln!("File is an executable.  I don't dump those.");
                     return false;
                 }
                 coff::Dump::Bitcode => {}
@@ -219,7 +219,7 @@ pub(crate) fn create_def(args: &[String]) -> i32 {
         if let Some(nm) = arg.strip_prefix("--nm=") {
             def_file.nm_path = nm.to_owned();
         } else {
-            write_stderr_text(&format!("unknown argument: {arg}\n"));
+            eprintln!("unknown argument: {arg}");
         }
     }
     for file in &files {

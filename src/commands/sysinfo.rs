@@ -1281,7 +1281,34 @@ fn windows_registry_read_value(key: &str, value_name: &str) -> Result<String, St
             .collect()
     }
     fn system_error(code: u32) -> String {
-        crate::platform::errno_text(&std::io::Error::from_raw_os_error(code as i32))
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            FORMAT_MESSAGE_ALLOCATE_BUFFER, FORMAT_MESSAGE_FROM_SYSTEM, FormatMessageW,
+        };
+
+        let mut message: *mut u16 = std::ptr::null_mut();
+        // SAFETY: FormatMessage allocates the output buffer when requested;
+        // it is freed with LocalFree below.
+        let len = unsafe {
+            FormatMessageW(
+                FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ALLOCATE_BUFFER,
+                std::ptr::null(),
+                code,
+                0,
+                (&raw mut message).cast(),
+                1024,
+                std::ptr::null(),
+            )
+        };
+        if len == 0 || message.is_null() {
+            return "Windows Registry: unexpected error.".to_owned();
+        }
+        // SAFETY: message points to len UTF-16 code units.
+        let text =
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(message, len as usize) });
+        // SAFETY: message was allocated by FormatMessageW.
+        unsafe { LocalFree(message.cast()) };
+        text.trim().to_owned()
     }
     let subkey_wide = wide(subkey);
     let mut handle = std::ptr::null_mut();

@@ -73,6 +73,7 @@ struct La {
     write_data_block: unsafe extern "C" fn(LaArchive, *const c_void, usize, LaInt64) -> LaSsize,
     error_string: unsafe extern "C" fn(LaArchive) -> *const c_char,
     read_disk_new: unsafe extern "C" fn() -> LaArchive,
+    #[allow(dead_code)]
     read_disk_set_standard_lookup: unsafe extern "C" fn(LaArchive) -> c_int,
     read_disk_entry_from_file:
         unsafe extern "C" fn(LaArchive, LaEntry, c_int, *const c_void) -> c_int,
@@ -435,6 +436,7 @@ impl ArchiveWrite {
                     );
                 }
             }
+            #[cfg(not(windows))]
             check!(
                 (la.read_disk_set_standard_lookup)(disk),
                 "archive_read_disk_set_standard_lookup"

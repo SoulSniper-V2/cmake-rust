@@ -1286,12 +1286,13 @@ impl Interp {
                 } else {
                     format!("{suffix}\n")
                 };
-                let attrs = if self.color_diagnostics {
-                    attrs
+                if self.color_diagnostics {
+                    crate::stdio::print_err_then_plain(attrs, text, &plain);
                 } else {
-                    crate::stdio::NO_ATTRS
-                };
-                crate::stdio::print_err_then_plain(attrs, text, &plain);
+                    use std::io::Write as _;
+                    let _ = std::io::stderr().write_all(text.as_bytes());
+                    let _ = std::io::stderr().write_all(plain.as_bytes());
+                }
             }
         }
     }
