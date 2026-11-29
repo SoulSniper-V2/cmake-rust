@@ -75,9 +75,11 @@ The harnesses in `scripts/`:
 
 | Harness | Compares | Size |
 |---|---|---|
-| `difftest.py` | script mode (`cmake -P`): output, errors, exit codes | 1,282 cases |
-| `clitest.py` | the command line: `-E` tools, `--build`, `--install`, presets | 532 cases |
-| `projdiff.py` | project mode: generated files, install-tree exports, file-API replies | 163 projects (14 CUDA) |
+| `difftest.py` | script mode (`cmake -P`): output, errors, exit codes | 1,459 cases |
+| `clitest.py` | the command line: `-E` tools, `--build`, `--install`, presets | 644 cases |
+| `projdiff.py` | project mode: generated files, configure logs, install-tree exports, file-API replies, builds, no-op and touch-rebuild checks; run for Ninja and Unix Makefiles | 541 projects each |
+| `ctestdiff.py`, `cpackdiff.py` | the Rust `ctest` and `cpack` against Kitware's: streams, exit codes, dashboard XML, packages | 361 and 168 cases |
+| `installcasediff.py` | producer/consumer pairs: install and export trees (incl. ELF `RUNPATH`/`SONAME`), then a second project's `find_package` configure and build | 36 cases |
 | `statediff.py` | end-of-configure interpreter state: every variable, cache entry and property | LLVM: 94,998 lines, 0 differences |
 | `treediff.py` | every file of a freshly configured build tree, for any generator | ~95 real-world projects, 0 differences |
 | `fuzzdiff.py`, `fuzz_regex.py`, `fuzz_file.py`, `fuzz_find.py`, `fuzz_cli.py`, `fuzz_project.py` | random scripts, generator expressions, regexes, `file()` sequences, `find_*`/`find_package` searches, `cmake -E` sequences and whole projects (target graphs, usage requirements, PCH, unity, custom commands, install/export), deterministic per `--seed`; output, errors, traces, generated build trees, builds and `cmake --install` results | 100,000+ cases across Ninja, Ninja Multi-Config and every extra generator: 0 differences outside one crash case and compressed-archive bytes (which depend on the linked liblzma) |
