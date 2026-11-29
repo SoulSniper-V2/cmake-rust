@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusagetargetobjectscompilechain C)
+
+add_library(obj OBJECT a.c)
+set_target_properties(obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_definitions(obj INTERFACE OBJECT_DEF)
+add_library(iface INTERFACE)
+target_sources(iface INTERFACE $<TARGET_OBJECTS:obj>)
+target_link_libraries(iface INTERFACE obj)
+add_library(sh SHARED b.c)
+target_link_libraries(sh PRIVATE iface)

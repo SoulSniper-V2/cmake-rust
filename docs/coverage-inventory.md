@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 20078 files.
+Case inputs scanned: 20145 files.
 
 ## Summary
 
@@ -13,7 +13,7 @@ Case inputs scanned: 20078 files.
 | file/string/list/cmake_path/cmake_language subcommands | 141 | 141 |
 | `cmake -E` commands | 32 | 32 |
 | Generator expressions | 120 | 121 |
-| Documented properties | 436 | 588 |
+| Documented properties | 437 | 588 |
 | Documented variables | 426 | 771 |
 | Executable long options | 143 | 165 |
 
@@ -529,7 +529,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `ARCHIVE` | tests/scripts/coverage_gap/file-archive-extract-basic.cmake |
 | `LIBRARY` | tests/scripts/find/file-architecture-prefix.cmake |
 | `RUNTIME` | tests/scripts/coverage_gap/file-runtime-deps-basic-cat.cmake |
-| `OBJECTS` | tests/projects/coverage_gap/usage_target_objects_iface/CMakeLists.txt |
+| `OBJECTS` | tests/projects/coverage_gap/usage_target_objects_compile_chain/CMakeLists.txt |
 | `FRAMEWORK` | tests/scripts/find/path-framework.cmake |
 | `BUNDLE` | tests/scripts/find_package/app-bundle-config.cmake |
 | `INCLUDES` | tests/projects/coverage_gap/project_top_level_includes/CMakeLists.txt |
@@ -998,7 +998,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `QUOTE` | tests/scripts/configure_file/escape-quotes.cmake |
 | `TARGET_PROPERTY` | tests/projects/coverage_gap/usage_transitive_compile_chain/CMakeLists.txt |
 | `TARGET_NAME` | tests/projects/autogen/ninja/sub/CMakeLists.txt |
-| `TARGET_OBJECTS` | tests/projects/coverage_gap/usage_target_objects_iface/CMakeLists.txt |
+| `TARGET_OBJECTS` | tests/projects/coverage_gap/usage_target_objects_compile_chain/CMakeLists.txt |
 | `TARGET_POLICY` | <upstream>/Tests/RunCMake/CMP0004/CMP0004-policy-genex.cmake |
 | `TARGET_EXISTS` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
 | `TARGET_NAME_IF_EXISTS` | <upstream>/Tests/RunCMake/GeneratorExpression/RunCMakeTest.cmake |
@@ -1017,8 +1017,8 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMPILE_LANGUAGE` | tests/cli/directories.json |
 | `LINK_LANG_AND_ID` | <upstream>/Tests/RunCMake/CMakeLists.txt |
 | `LINK_LANGUAGE` | tests/projects/coverage_gap/usage_compile_link_genex_chain/CMakeLists.txt |
-| `LINK_LIBRARY` | tests/projects/coverage_gap/usage_link_library_whole_archive/CMakeLists.txt |
-| `LINK_GROUP` | tests/projects/coverage_gap/usage_link_group_rescan_cycle/CMakeLists.txt |
+| `LINK_LIBRARY` | tests/projects/coverage_gap/usage_link_library_in_interface/CMakeLists.txt |
+| `LINK_GROUP` | tests/projects/coverage_gap/usage_link_group_in_chain/CMakeLists.txt |
 | `HOST_LINK` | tests/projects/cuda/device_link_options/CMakeLists.txt |
 | `DEVICE_LINK` | tests/projects/cuda/device_link_options/CMakeLists.txt |
 | `SHELL_PATH` | <upstream>/Tests/RunCMake/GeneratorExpression/BadSHELL_PATH-stderr.txt |
@@ -1577,7 +1577,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `IMPORTED_LINK_DEPENDENT_LIBRARIES_CONFIG` | **UNCOVERED** |
 | `IMPORTED_LINK_INTERFACE_LANGUAGES` | <upstream>/Tests/RunCMake/CXXModules/VisualStudioNoSyntheticTargets.cmake |
 | `IMPORTED_LINK_INTERFACE_LANGUAGES_CONFIG` | **UNCOVERED** |
-| `IMPORTED_LINK_INTERFACE_LIBRARIES` | **UNCOVERED** |
+| `IMPORTED_LINK_INTERFACE_LIBRARIES` | tests/projects/coverage_gap/usage_imported_link_interface/CMakeLists.txt |
 | `IMPORTED_LINK_INTERFACE_LIBRARIES_CONFIG` | **UNCOVERED** |
 | `IMPORTED_LINK_INTERFACE_MULTIPLICITY` | **UNCOVERED** |
 | `IMPORTED_LINK_INTERFACE_MULTIPLICITY_CONFIG` | **UNCOVERED** |
@@ -1601,17 +1601,17 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `INTERFACE_AUTOUIC_OPTIONS` | tests/projects/autogen/ninja/CMakeLists.txt |
 | `INTERFACE_COMPILE_DEFINITIONS` | tests/cli/export.json |
 | `INTERFACE_COMPILE_FEATURES` | tests/projects/targets/features/CMakeLists.txt |
-| `INTERFACE_COMPILE_OPTIONS` | tests/projects/targets/usage/CMakeLists.txt |
+| `INTERFACE_COMPILE_OPTIONS` | tests/projects/coverage_gap/usage_imported_interface_props/CMakeLists.txt |
 | `INTERFACE_CXX_MODULE_SETS` | <upstream>/Tests/RunCMake/CMP0160/CMP0160-NEW-stderr.txt |
 | `INTERFACE_HEADER_SETS` | tests/projects/targets/usage/CMakeLists.txt |
 | `INTERFACE_HEADER_SETS_TO_VERIFY` | <upstream>/Tests/RunCMake/VerifyHeaderSets/VerifyHeaderSets.cmake |
-| `INTERFACE_INCLUDE_DIRECTORIES` | tests/projects/targets/usage/CMakeLists.txt |
+| `INTERFACE_INCLUDE_DIRECTORIES` | tests/projects/coverage_gap/usage_imported_interface_props/CMakeLists.txt |
 | `INTERFACE_LINK_DEPENDS` | <upstream>/Tests/RunCMake/GenEx-TARGET_PROPERTY/TransitiveLink-common.cmake |
 | `INTERFACE_LINK_DIRECTORIES` | tests/projects/link/relative_directories_error/CMakeLists.txt |
 | `INTERFACE_LINK_LIBRARIES` | tests/projects/targets/link_errors/CMakeLists.txt |
 | `INTERFACE_LINK_LIBRARIES_DIRECT` | <upstream>/Tests/RunCMake/GenEx-LINK_GROUP/add_custom_command-stderr.txt |
 | `INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE` | <upstream>/Tests/RunCMake/GenEx-LINK_GROUP/invalid-property.cmake |
-| `INTERFACE_LINK_OPTIONS` | tests/projects/install/target_objects/CMakeLists.txt |
+| `INTERFACE_LINK_OPTIONS` | tests/projects/coverage_gap/usage_imported_interface_props/CMakeLists.txt |
 | `INTERFACE_POSITION_INDEPENDENT_CODE` | <upstream>/Tests/RunCMake/PositionIndependentCode/Conflict1-stderr.txt |
 | `INTERFACE_PRECOMPILE_HEADERS` | **UNCOVERED** |
 | `INTERFACE_SOURCES` | <upstream>/Tests/RunCMake/IfacePaths/BinInInstallPrefix-stderr_SOURCES.txt |
@@ -1649,9 +1649,9 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `LINK_DIRECTORIES` | tests/cli/directories.json |
 | `LINK_FLAGS` | tests/projects/multi_config/cfg_intdir/CMakeLists.txt |
 | `LINK_FLAGS_CONFIG` | **UNCOVERED** |
-| `LINK_INTERFACE_LIBRARIES` | tests/projects/targets/link_errors/CMakeLists.txt |
+| `LINK_INTERFACE_LIBRARIES` | tests/projects/coverage_gap/usage_imported_link_interface/CMakeLists.txt |
 | `LINK_INTERFACE_LIBRARIES_CONFIG` | **UNCOVERED** |
-| `LINK_INTERFACE_MULTIPLICITY` | tests/projects/coverage_gap/usage_static_cycle_multiplicity/CMakeLists.txt |
+| `LINK_INTERFACE_MULTIPLICITY` | tests/projects/coverage_gap/usage_cycle_multiplicity_iface/CMakeLists.txt |
 | `LINK_INTERFACE_MULTIPLICITY_CONFIG` | **UNCOVERED** |
 | `LINK_LIBRARIES` | tests/projects/multi_config/try_compile_config/CMakeLists.txt |
 | `LINK_LIBRARIES_ONLY_TARGETS` | <upstream>/Tests/RunCMake/GenEx-LINK_GROUP/only-targets-stderr.txt |

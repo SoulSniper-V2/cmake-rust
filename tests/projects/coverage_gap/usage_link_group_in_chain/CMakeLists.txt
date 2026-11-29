@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusagelinkgroupinchain C)
+
+add_library(a STATIC a.c)
+add_library(b STATIC b.c)
+target_link_libraries(a PRIVATE b)
+target_link_libraries(b PRIVATE a)
+add_library(iface INTERFACE)
+target_link_libraries(iface INTERFACE "$<LINK_GROUP:RESCAN,a,b>")
+add_executable(app main.c)
+target_link_libraries(app PRIVATE iface)

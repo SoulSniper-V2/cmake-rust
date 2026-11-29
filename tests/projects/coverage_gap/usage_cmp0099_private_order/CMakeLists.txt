@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusagecmp0099privateorder C)
+
+cmake_policy(SET CMP0099 NEW)
+add_library(a STATIC a.c)
+add_library(b STATIC b.c)
+target_link_options(a PRIVATE -Wl,--as-needed INTERFACE -Wl,--no-as-needed)
+target_link_libraries(b PRIVATE a)
+target_link_options(b PRIVATE -Wl,--as-needed)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE b)

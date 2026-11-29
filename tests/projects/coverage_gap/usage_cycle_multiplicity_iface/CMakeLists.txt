@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusagecyclemultiplicityiface C)
+
+add_library(a STATIC a.c)
+add_library(b STATIC b.c)
+add_library(iface INTERFACE)
+set_property(TARGET a PROPERTY LINK_INTERFACE_MULTIPLICITY 4)
+target_link_libraries(a PUBLIC b)
+target_link_libraries(b PUBLIC a)
+target_link_libraries(iface INTERFACE a)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE iface)
