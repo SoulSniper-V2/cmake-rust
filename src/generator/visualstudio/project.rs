@@ -646,6 +646,15 @@ impl<'a> ProjectWriter<'a> {
         let import = target::full_path(&ctx, target, config, ArtifactType::Import, false);
         xml.push_str(&tag(6, "ImportLibrary", &convert_to_unix_slashes(&import)));
         xml.push_str("      <LinkErrorReporting></LinkErrorReporting>\n");
+        if let Some(info) = target::module_definition_info(&ctx, target, config)
+            && !info.def_file.is_empty()
+        {
+            xml.push_str(&tag(
+                6,
+                "ModuleDefinitionFile",
+                &convert_to_unix_slashes(&info.def_file),
+            ));
+        }
         let pdb = format!(
             "{}/{}.pdb",
             target::directory(&ctx, target, config, ArtifactType::Runtime),
@@ -789,24 +798,26 @@ impl<'a> ProjectWriter<'a> {
         for source in sources.iter() {
             if !matches!(
                 source.kind,
-                target::SourceKind::ObjectSource | target::SourceKind::UnityBatched
+                target::SourceKind::ObjectSource
+                    | target::SourceKind::UnityBatched
+                    | target::SourceKind::ModuleDefinition
             ) {
                 continue;
             }
             let path = windows_slashes(&source.path);
-            match source.language.as_str() {
-                "C" | "CXX" => xml.push_str(&format!(
-                    "    <ClCompile Include=\"{}\" />\n",
-                    attr_esc(&path)
-                )),
-                "RC" => xml.push_str(&format!(
-                    "    <ResourceCompile Include=\"{}\" />\n",
-                    attr_esc(&path)
-                )),
-                _ => xml.push_str(&format!(
-                    "    <ClCompile Include=\"{}\" />\n",
-                    attr_esc(&path)
-                )),
+            if source.kind == target::SourceKind::ModuleDefinition {
+                xml.push_str(&format!("    <None Include=\"{}\" />\n", attr_esc(&path)));
+            } else {
+                match source.language.as_str() {
+                    "RC" => xml.push_str(&format!(
+                        "    <ResourceCompile Include=\"{}\" />\n",
+                        attr_esc(&path)
+                    )),
+                    _ => xml.push_str(&format!(
+                        "    <ClCompile Include=\"{}\" />\n",
+                        attr_esc(&path)
+                    )),
+                }
             }
         }
         xml.push_str("  </ItemGroup>\n");
@@ -843,6 +854,7 @@ impl<'a> ProjectWriter<'a> {
         let sources = target::sources(&ctx, target, &self.configs[0]);
         xml.push_str("  <ItemGroup>\n");
         let mut any = false;
+        let mut module_definitions = Vec::new();
         for source in sources.iter() {
             if matches!(
                 source.kind,
@@ -852,6 +864,9 @@ impl<'a> ProjectWriter<'a> {
                     "    <ClCompile Include=\"{}\">\n      <Filter>Source Files</Filter>\n    </ClCompile>\n",
                     attr_esc(&windows_slashes(&source.path))
                 ));
+                any = true;
+            } else if source.kind == target::SourceKind::ModuleDefinition {
+                module_definitions.push(source);
                 any = true;
             }
         }
@@ -864,6 +879,16 @@ impl<'a> ProjectWriter<'a> {
             "  <ItemGroup>\n    <CustomBuild Include=\"{}\" />\n  </ItemGroup>\n",
             attr_esc(&windows_slashes(&list_file))
         ));
+        if !module_definitions.is_empty() {
+            xml.push_str("  <ItemGroup>\n");
+            for source in module_definitions {
+                xml.push_str(&format!(
+                    "    <None Include=\"{}\">\n      <Filter>Source Files</Filter>\n    </None>\n",
+                    attr_esc(&windows_slashes(&source.path))
+                ));
+            }
+            xml.push_str("  </ItemGroup>\n");
+        }
         xml.push_str("  <ItemGroup>\n");
         if any {
             let guid = project_guid(&self.ctx.interp.home_binary, "SG_Filter_Source Files");
