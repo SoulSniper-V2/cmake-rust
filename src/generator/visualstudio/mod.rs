@@ -607,7 +607,7 @@ fn write_vc_targets_probe(state: &VsGeneratorState, path: &str) -> std::io::Resu
     let mut sdk = String::new();
     if !state.windows_target_platform_version.is_empty() {
         sdk = format!(
-            "    <WindowsTargetPlatformVersion>{}</WindowsTargetPlatformVersion>\n",
+            "\t\t<WindowsTargetPlatformVersion>{}</WindowsTargetPlatformVersion>\n",
             state.windows_target_platform_version
         );
     }
@@ -615,12 +615,12 @@ fn write_vc_targets_probe(state: &VsGeneratorState, path: &str) -> std::io::Resu
         String::new()
     } else {
         format!(
-            "  <PropertyGroup>\n    <PreferredToolArchitecture>{}</PreferredToolArchitecture>\n  </PropertyGroup>\n",
+            "\t<PropertyGroup>\n\t\t<PreferredToolArchitecture>{}</PreferredToolArchitecture>\n\t</PropertyGroup>\n",
             state.toolset_host_architecture
         )
     };
     let text = format!(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project DefaultTargets=\"Build\" ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n  <ItemGroup Label=\"ProjectConfigurations\">\n    <ProjectConfiguration Include=\"Debug|{platform}\">\n      <Configuration>Debug</Configuration>\n      <Platform>{platform}</Platform>\n    </ProjectConfiguration>\n  </ItemGroup>\n  <PropertyGroup Label=\"Globals\">\n    <ProjectGuid>{{F3FC6D86-508D-3FB1-96D2-995F08B142EC}}</ProjectGuid>\n    <Keyword>Win32Proj</Keyword>\n    <Platform>{platform}</Platform>\n{sdk}  </PropertyGroup>\n  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.Default.props\" />\n{host}  <PropertyGroup Label=\"Configuration\">\n    <ConfigurationType>Utility</ConfigurationType>\n    <CharacterSet>MultiByte</CharacterSet>\n    <PlatformToolset>{}</PlatformToolset>\n  </PropertyGroup>\n  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.props\" />\n  <ItemDefinitionGroup>\n    <PostBuildEvent>\n      <Command>echo VCTargetsPath=$(VCTargetsPath)</Command>\n    </PostBuildEvent>\n  </ItemDefinitionGroup>\n  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n</Project>\n",
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Project DefaultTargets=\"Build\" ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n\t<ItemGroup Label=\"ProjectConfigurations\">\n\t\t<ProjectConfiguration Include=\"Debug|{platform}\">\n\t\t\t<Configuration>Debug</Configuration>\n\t\t\t<Platform>{platform}</Platform>\n\t\t</ProjectConfiguration>\n\t</ItemGroup>\n\t<PropertyGroup Label=\"Globals\">\n\t\t<ProjectGuid>{{F3FC6D86-508D-3FB1-96D2-995F08B142EC}}</ProjectGuid>\n\t\t<Keyword>Win32Proj</Keyword>\n\t\t<Platform>{platform}</Platform>\n{sdk}\t</PropertyGroup>\n\t<Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.Default.props\"/>\n{host}\t<PropertyGroup Label=\"Configuration\">\n\t\t<ConfigurationType>Utility</ConfigurationType>\n\t\t<CharacterSet>MultiByte</CharacterSet>\n\t\t<PlatformToolset>{}</PlatformToolset>\n\t</PropertyGroup>\n\t<Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.props\"/>\n\t<ItemDefinitionGroup>\n\t\t<PostBuildEvent>\n\t\t\t<Command>echo VCTargetsPath=$(VCTargetsPath)</Command>\n\t\t</PostBuildEvent>\n\t</ItemDefinitionGroup>\n\t<Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\"/>\n</Project>\n",
         state.platform_toolset()
     );
     std::fs::write(path, text)

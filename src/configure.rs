@@ -199,15 +199,6 @@ pub fn add_cmake_paths(interp: &mut Interp) {
             .cache
             .add(name, Some(&value), Some(help), CacheType::Internal);
     }
-    let cmake_gui = format!("{directory}/cmake-gui{exe_suffix}");
-    if crate::platform::file_exists(&cmake_gui) {
-        interp.cache.add(
-            "CMAKE_EDIT_COMMAND",
-            Some(&cmake_gui),
-            Some("Path to cache edit program executable."),
-            CacheType::Internal,
-        );
-    }
 }
 
 pub fn add_default_definitions(interp: &mut Interp) {
@@ -1031,6 +1022,22 @@ fn actual_configure(
     }
     if cfg!(windows) && requested.is_none() && cached.is_none() {
         println!("-- Building for: {generator}");
+    }
+    if makefile_supported {
+        // cmGlobalUnixMakefileGenerator3::Configure initializes the cache
+        // editor used by the edit_cache target.  Other global generators do
+        // not create this entry.
+        let command = interp.cmake_command.clone();
+        let directory = util::filename_path(&command);
+        let cmake_gui = format!("{directory}/cmake-gui{}", host_executable_suffix());
+        if crate::platform::file_exists(&cmake_gui) {
+            interp.cache.add(
+                "CMAKE_EDIT_COMMAND",
+                Some(&cmake_gui),
+                Some("Path to cache edit program executable."),
+                CacheType::Internal,
+            );
+        }
     }
     interp.ext.multi_config = generator == "Ninja Multi-Config" || visual_studio_supported;
     interp.ext.no_progress = options.no_progress;

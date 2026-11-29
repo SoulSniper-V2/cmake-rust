@@ -147,7 +147,6 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             refs.push(z.clone());
         }
         refs.push(all_build.clone());
-        refs.sort_by(|a, b| a.name.cmp(&b.name));
         writer.write_utility(
             install,
             &refs,
@@ -229,6 +228,13 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         });
     }
     sln.sort_by(|a, b| a.target.name.cmp(&b.target.name));
+    write_summary(
+        ctx,
+        &normal,
+        run_tests.is_some(),
+        install.is_some(),
+        zero.is_some(),
+    )?;
     write_solution(ctx, &state, &configs, &sln)
 }
 
@@ -236,9 +242,7 @@ fn list_inputs(ctx: &GenCtx) -> Vec<String> {
     let mut files = std::collections::BTreeSet::new();
     for mf in &ctx.interp.makefiles {
         for file in &mf.list_files {
-            if !file.ends_with("CMakeLists.txt") {
-                files.insert(file.clone());
-            }
+            files.insert(file.clone());
         }
     }
     files.into_iter().collect()
@@ -258,14 +262,75 @@ fn write_rule_file(path: &str) -> std::io::Result<()> {
 }
 
 fn write_stamps(ctx: &GenCtx) -> std::io::Result<()> {
-    let root = format!("{}/CMakeFiles", ctx.interp.home_binary);
-    write_if_different(&format!("{root}/generate.stamp",), b"# generated\n")?;
-    let mut list = String::new();
-    for file in list_inputs(ctx) {
-        list.push_str(&file);
-        list.push('\n');
+    // cmLocalVisualStudio7Generator::WriteStampFiles: one stamp and one
+    // dependency list per directory.  The root stamp list then names every
+    // directory stamp for ZERO_CHECK's --check-stamp-list invocation.
+    let mut stamp_list = String::new();
+    for mf in &ctx.interp.makefiles {
+        let root = format!("{}/CMakeFiles", mf.binary_dir);
+        write_if_different(
+            &format!("{root}/generate.stamp"),
+            b"# CMake generation timestamp file for this directory.\n",
+        )?;
+        let mut inputs: Vec<String> = mf.list_files.clone();
+        inputs.sort();
+        inputs.dedup();
+        let mut depend = String::from("# CMake generation dependency list for this directory.\n");
+        for file in inputs {
+            depend.push_str(&file);
+            depend.push('\n');
+        }
+        write_if_different(&format!("{root}/generate.stamp.depend"), depend.as_bytes())?;
+        stamp_list.push_str(&format!("{root}/generate.stamp\n"));
     }
-    write_if_different(&format!("{root}/generate.stamp.list"), list.as_bytes())
+    write_if_different(
+        &format!("{}/CMakeFiles/generate.stamp.list", ctx.interp.home_binary),
+        stamp_list.as_bytes(),
+    )
+}
+
+fn write_summary(
+    ctx: &GenCtx,
+    normal: &[VsTarget],
+    run_tests: bool,
+    install: bool,
+    zero: bool,
+) -> std::io::Result<()> {
+    // cmGlobalGenerator::WriteSummary records every build-system target's
+    // support directory.  Visual Studio creates its IDE utility targets after
+    // user targets in RUN_TESTS, INSTALL, ALL_BUILD, ZERO_CHECK order.
+    let mut out = String::new();
+    for project in normal {
+        if project
+            .target
+            .is_some_and(|target| !matches!(target.kind, TargetKind::Utility))
+        {
+            out.push_str(&format!(
+                "{}/CMakeFiles/{}.dir\n",
+                project.dir, project.name
+            ));
+        }
+    }
+    for (enabled, name) in [
+        (run_tests, "RUN_TESTS"),
+        (install, "INSTALL"),
+        (true, "ALL_BUILD"),
+        (zero, "ZERO_CHECK"),
+    ] {
+        if enabled {
+            out.push_str(&format!(
+                "{}/CMakeFiles/{name}.dir\n",
+                ctx.interp.home_binary
+            ));
+        }
+    }
+    write_if_different(
+        &format!(
+            "{}/CMakeFiles/TargetDirectories.txt",
+            ctx.interp.home_binary
+        ),
+        out.as_bytes(),
+    )
 }
 
 trait IsPerConfigFalse {

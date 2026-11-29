@@ -62,9 +62,9 @@ pub fn write_install_index(ctx: &GenCtx) -> std::io::Result<()> {
         .collect();
     let parallel = is_on_opt(ctx.interp.global_props.get("INSTALL_PARALLEL"));
     // SupportsDefaultConfigs: Ninja Multi-Config only.
-    let configs: Option<Vec<String>> = ctx
-        .multi_config
-        .then(|| ctx.default_configs.iter().cloned().collect());
+    let configs: Option<Vec<String>> = (ctx.interp.get_def("CMAKE_GENERATOR")
+        == Some("Ninja Multi-Config"))
+    .then(|| ctx.default_configs.iter().cloned().collect());
     crate::fsutil::write_generated(
         &Path::new(&ctx.interp.home_binary).join("CMakeFiles/InstallScripts.json"),
         &install_index(&files, parallel, configs.as_deref()),

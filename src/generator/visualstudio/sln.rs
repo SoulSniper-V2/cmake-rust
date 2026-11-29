@@ -25,7 +25,7 @@ pub fn write_solution(
     for project in projects {
         let target = project.target;
         let relative = crate::util::relative_path(&ctx.interp.home_binary, &target.dir);
-        let relative = if relative == "." {
+        let relative = if relative.is_empty() || relative == "." {
             String::new()
         } else {
             format!("{}\\", windows_slashes(&relative))

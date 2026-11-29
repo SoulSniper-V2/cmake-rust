@@ -81,15 +81,19 @@ impl<'a> ProjectWriter<'a> {
             false,
         );
         self.write_path_options(&mut xml, target);
+        if matches!(target.kind, TargetKind::SharedLibrary) {
+            xml.push_str("  <PropertyGroup />\n");
+        }
         for config in self.configs {
             self.write_item_definition_group(&mut xml, target, config);
         }
         self.write_regeneration_rule(&mut xml, target);
         self.write_sources(&mut xml, target);
+        xml.push_str("  <ItemGroup />\n");
         self.write_project_references(&mut xml, project, references);
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n");
         xml.push_str("  <ImportGroup Label=\"ExtensionTargets\">\n  </ImportGroup>\n");
-        xml.push_str("</Project>\n");
+        xml.push_str("</Project>");
         write_if_different(&project.project_path(), xml.as_bytes())?;
         self.write_filters(project, target)
     }
@@ -137,7 +141,7 @@ impl<'a> ProjectWriter<'a> {
             xml.push_str("  </ItemDefinitionGroup>\n");
         }
         let force_rule = matches!(rule, UtilityRule::Force { .. });
-        match rule {
+        match rule.clone() {
             UtilityRule::RegenerateZero { rule_file, inputs } => {
                 let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
                 let command = format!(
@@ -160,6 +164,11 @@ impl<'a> ProjectWriter<'a> {
                 );
             }
             UtilityRule::RegenerateNormal { list_file, inputs } => {
+                let inputs: Vec<String> = inputs
+                    .iter()
+                    .filter(|input| **input != list_file)
+                    .cloned()
+                    .collect();
                 let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
                 let command = format!(
                     "{} -S{} -B{} --check-stamp-file {}/CMakeFiles/generate.stamp",
@@ -183,30 +192,43 @@ impl<'a> ProjectWriter<'a> {
                     true,
                 );
             }
-            UtilityRule::Force { rule_file, force } => {
+            UtilityRule::Force {
+                ref rule_file,
+                ref force,
+            } => {
                 self.write_custom_build(
                     &mut xml,
-                    &rule_file,
+                    rule_file,
                     " ",
                     "cd .",
                     &[],
-                    &[force],
+                    std::slice::from_ref(force),
                     true,
                     false,
                 );
             }
             UtilityRule::Phantom(_) => {}
         }
-        xml.push_str("  <ItemGroup>\n  </ItemGroup>\n");
-        if !force_rule {
+        if force_rule {
             xml.push_str("  <ItemGroup />\n");
+        } else {
+            xml.push_str("  <ItemGroup>\n  </ItemGroup>\n  <ItemGroup />\n");
         }
         self.write_project_references(&mut xml, project, references);
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n");
         xml.push_str("  <ImportGroup Label=\"ExtensionTargets\">\n  </ImportGroup>\n");
-        xml.push_str("</Project>\n");
+        xml.push_str("</Project>");
         write_if_different(&project.project_path(), xml.as_bytes())?;
-        self.write_empty_filters(project)
+        match &rule {
+            UtilityRule::RegenerateNormal { list_file, .. } => {
+                self.write_utility_filters(project, list_file, false)
+            }
+            UtilityRule::RegenerateZero { rule_file, .. }
+            | UtilityRule::Force { rule_file, .. } => {
+                self.write_utility_filters(project, rule_file, true)
+            }
+            UtilityRule::Phantom(_) => self.write_empty_filters(project),
+        }
     }
 
     fn configuration_type(&self, target: &Target) -> &'static str {
@@ -317,6 +339,24 @@ impl<'a> ProjectWriter<'a> {
                 _ => "",
             };
             xml.push_str(&cond_tag(4, "TargetExt", &cond, ext));
+            if matches!(
+                target.kind,
+                TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary
+            ) {
+                let link = self.link_options(target, config);
+                xml.push_str(&cond_tag(
+                    4,
+                    "LinkIncremental",
+                    &cond,
+                    link.get_flag("LinkIncremental").unwrap_or("true"),
+                ));
+                xml.push_str(&cond_tag(
+                    4,
+                    "GenerateManifest",
+                    &cond,
+                    link.get_flag("GenerateManifest").unwrap_or("true"),
+                ));
+            }
         }
         xml.push_str("  </PropertyGroup>\n");
     }
@@ -376,6 +416,51 @@ impl<'a> ProjectWriter<'a> {
         options
     }
 
+    fn link_options(&self, target: &Target, config: &str) -> Options {
+        let root = self.ctx.var_safe(0, "CMAKE_ROOT");
+        let mut options = Options::new(
+            Tool::Linker,
+            load_flag_table(&root, self.state.platform_toolset(), "Link"),
+        );
+        let link_type = match target.kind {
+            TargetKind::Executable => "EXE",
+            TargetKind::SharedLibrary => "SHARED",
+            TargetKind::ModuleLibrary => "MODULE",
+            _ => "EXE",
+        };
+        let upper = config.to_ascii_uppercase();
+        let mut flags = format!(
+            "{} {}",
+            self.ctx
+                .var_safe(target.makefile, &format!("CMAKE_{link_type}_LINKER_FLAGS")),
+            self.ctx.var_safe(
+                target.makefile,
+                &format!("CMAKE_{link_type}_LINKER_FLAGS_{upper}")
+            )
+        );
+        if let Some(value) = target.props.get("LINK_FLAGS") {
+            flags.push(' ');
+            flags.push_str(value);
+        }
+        if let Some(value) = target.props.get(&format!("LINK_FLAGS_{upper}")) {
+            flags.push(' ');
+            flags.push_str(value);
+        }
+        // LINK_OPTIONS are escaped as shell fragments in upstream.  The flag
+        // parser only needs their switch spelling here.
+        for value in target
+            .props
+            .get("LINK_OPTIONS")
+            .map(|v| crate::util::expand_list(v, false))
+            .unwrap_or_default()
+        {
+            flags.push(' ');
+            flags.push_str(&value);
+        }
+        options.parse(&flags);
+        options
+    }
+
     fn write_item_definition_group(&self, xml: &mut String, target: &Target, config: &str) {
         xml.push_str(&format!(
             "  <ItemDefinitionGroup Condition=\"{}\">\n",
@@ -384,10 +469,11 @@ impl<'a> ProjectWriter<'a> {
         let options = self.cl_options(target, config);
         xml.push_str("    <ClCompile>\n");
         write_options_xml(xml, &options, "C");
-        if !options.using_debug_info() {
+        let missing_debug_info = !options.using_debug_info();
+        xml.push_str("      <ObjectFileName>$(IntDir)</ObjectFileName>\n");
+        if missing_debug_info {
             xml.push_str("      <DebugInformationFormat>\n      </DebugInformationFormat>\n");
         }
-        xml.push_str("      <ObjectFileName>$(IntDir)</ObjectFileName>\n");
         xml.push_str(
             "      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>\n",
         );
@@ -433,14 +519,13 @@ impl<'a> ProjectWriter<'a> {
 
     fn write_midl(&self, xml: &mut String, includes: &[String]) {
         xml.push_str("    <Midl>\n");
-        let mut values = includes
+        let values = includes
             .iter()
             .map(|v| windows_slashes(v))
             .collect::<Vec<_>>();
-        values.insert(0, String::new());
         let mut text = values.join(";");
-        if includes.is_empty() {
-            text.clear();
+        if !text.is_empty() {
+            text.push(';');
         }
         text.push_str("%(AdditionalIncludeDirectories)");
         xml.push_str(&tag(6, "AdditionalIncludeDirectories", &text));
@@ -462,7 +547,12 @@ impl<'a> ProjectWriter<'a> {
                         | TargetKind::ObjectLibrary
                 )
             {
-                let full = target::full_path(&ctx, dt, config, ArtifactType::Import, false);
+                let artifact = if matches!(dt.kind, TargetKind::StaticLibrary) {
+                    ArtifactType::Runtime
+                } else {
+                    ArtifactType::Import
+                };
+                let full = target::full_path(&ctx, dt, config, artifact, false);
                 deps.push(windows_slashes(&relative_path(
                     &self.ctx.interp.makefiles[target.makefile].binary_dir,
                     &full,
@@ -536,8 +626,6 @@ impl<'a> ProjectWriter<'a> {
                 files.insert(file.clone());
             }
         }
-        // The CMakeLists.txt represented by the CustomBuild item itself is
-        // not listed as an additional input.
         files.remove(&format!(
             "{}/CMakeLists.txt",
             self.ctx.interp.makefiles[target_dir].source_dir
@@ -546,6 +634,10 @@ impl<'a> ProjectWriter<'a> {
     }
 
     fn write_regeneration_rule(&self, xml: &mut String, target: &Target) {
+        // cmLocalVisualStudio7Generator::CreateVCProjBuildRule.
+        if crate::util::is_on(&self.ctx.var_safe(0, "CMAKE_SUPPRESS_REGENERATION")) {
+            return;
+        }
         let list_file = format!(
             "{}/CMakeLists.txt",
             self.ctx.interp.makefiles[target.makefile].source_dir
@@ -743,7 +835,6 @@ impl<'a> ProjectWriter<'a> {
         )
     }
 
-    #[allow(dead_code)]
     pub fn write_utility_filters(
         &self,
         project: &VsTarget<'a>,
@@ -781,6 +872,7 @@ impl<'a> ProjectWriter<'a> {
     }
 }
 
+#[derive(Clone)]
 pub enum UtilityRule<'a> {
     RegenerateZero {
         rule_file: String,
