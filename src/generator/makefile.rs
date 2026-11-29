@@ -2882,6 +2882,19 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 .filter(|source| source.kind == SourceKind::Manifest)
                 .map(|source| maybe_relative_top(self.ctx, &source.path)),
         );
+        if target.kind == TargetKind::StaticLibrary {
+            depends.extend(
+                super::link::link_depends(self.ctx, target, &config, &language)
+                    .iter()
+                    .map(|path| maybe_relative_top(self.ctx, path)),
+            );
+        } else {
+            depends.extend(
+                line.link_depends
+                    .iter()
+                    .map(|path| maybe_relative_top(self.ctx, path)),
+            );
+        }
         let libraries_text = makefile_link_libraries(&line);
         let use_response_libraries = target.kind != TargetKind::StaticLibrary
             && self
@@ -5507,11 +5520,21 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &[],
             true,
         );
+        let mut preinstall_deps = Vec::new();
+        if self
+            .ctx
+            .var(dir, "CMAKE_SKIP_INSTALL_ALL_DEPENDENCY")
+            .is_none_or(|value| util::is_off(&value))
+        {
+            preinstall_deps.push("all".into());
+        } else if regenerate {
+            preinstall_deps.push("cmake_check_build_system".into());
+        }
         write_make_rule(
             &mut out,
             Some("Prepare targets for installation."),
             "preinstall",
-            &["all".into()],
+            &preinstall_deps,
             &cd_to_root(vec![recursive_make_call(
                 self.ctx,
                 "CMakeFiles/Makefile2",

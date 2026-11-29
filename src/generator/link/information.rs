@@ -513,6 +513,10 @@ pub(super) fn objects(query: &Query<'_, '_>, head: &Target) -> Vec<String> {
     }))
 }
 
+pub(in crate::generator) fn link_depends(query: &Query<'_, '_>, head: &Target) -> Vec<String> {
+    usage_property(query, head, "LINK_DEPENDS")
+}
+
 fn usage_property(query: &Query<'_, '_>, head: &Target, property: &str) -> Vec<String> {
     fn entries(
         query: &Query<'_, '_>,
