@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckIncludeFile)
+check_include_file(stdio.h HAVE_STDIO_H)
+check_include_file(sys/stat.h HAVE_SYS_STAT_H)
+check_include_file(no_such_header.h HAVE_NO_HEADER_H)
+message(STATUS "stdio=${HAVE_STDIO_H} stat=${HAVE_SYS_STAT_H} no=${HAVE_NO_HEADER_H}")

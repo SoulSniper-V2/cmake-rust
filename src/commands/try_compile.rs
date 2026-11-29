@@ -1636,10 +1636,10 @@ fn emit_test_project(
         // Create all relevant alias targets.
         if let Some(link_libraries) = &args.link_libraries {
             for lib in link_libraries {
-                if let Some(alias_target_name) = interp.ext.aliases.get(lib).cloned() {
-                    if let Some(alias_target) =
-                        state::find_target_to_use(interp, &alias_target_name)
-                    {
+                if let Some((alias_key, _)) = state::find_alias(interp, lib) {
+                    let alias_key = alias_key.to_owned();
+                    if let Some(alias_target) = interp.ext.targets.get(&alias_key) {
+                        let alias_target_name = alias_target.name.clone();
                         // Create equivalent library/executable alias.
                         if alias_target.kind == TargetKind::Executable {
                             out.push_str(&format!(
@@ -3312,7 +3312,7 @@ mod tests {
             props.set("IMPORTED_LOCATION", "/opt/libimpl.a".to_owned());
             props.set("INTERFACE_INCLUDE_DIRECTORIES", "/opt/inc".to_owned());
             props.set("SYSTEM", "ON".to_owned());
-            state::register_target(
+            let implib_key = state::register_target(
                 &mut interp,
                 state::Target {
                     imported: true,
@@ -3322,8 +3322,8 @@ mod tests {
             );
             interp
                 .ext
-                .aliases
-                .insert("impalias".to_owned(), "implib".to_owned());
+                .scoped_aliases
+                .insert((0, "impalias".to_owned()), implib_key);
         }
         let mut args = Arguments::new();
         (case.args)(&mut args);

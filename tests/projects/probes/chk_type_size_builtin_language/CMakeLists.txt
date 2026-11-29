@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+include(CheckTypeSize)
+check_type_size(int SIZEOF_INT_BUILTIN BUILTIN_TYPES_ONLY LANGUAGE C)
+check_type_size("long" SIZEOF_LONG_CXX BUILTIN_TYPES_ONLY LANGUAGE CXX)
+message(STATUS "int=${SIZEOF_INT_BUILTIN} longcxx=${SIZEOF_LONG_CXX} have=${HAVE_SIZEOF_INT_BUILTIN}/${HAVE_SIZEOF_LONG_CXX}")

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_compile(OK SOURCE_FROM_CONTENT ok.c "int main(void){return 0;}\n" OUTPUT_VARIABLE out)
+message(STATUS "ok=${OK}")
+string(REGEX MATCH "build-[^/ ]+\.ninja" buildfile "${out}")
+message(STATUS "build-file=[${buildfile}]")

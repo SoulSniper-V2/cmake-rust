@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckPrototypeDefinition)
+check_prototype_definition(printf "int printf(const char *fmt, ...)" "0" stdio.h HAVE_PRINTF_PROTO)
+check_prototype_definition(printf "void printf(void)" "" stdio.h HAVE_WRONG_PRINTF_PROTO)
+message(STATUS "proto=${HAVE_PRINTF_PROTO} wrong=${HAVE_WRONG_PRINTF_PROTO}")
