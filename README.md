@@ -35,6 +35,7 @@ Beyond those four, about 95 unmodified open-source projects were configured with
 | Configure-only, large | grpc, VTK (minimal modules), Kokkos |
 | Toolchain file (`CMAKE_SYSROOT`, `CMAKE_FIND_ROOT_PATH` modes) | double-conversion, jsoncpp, snappy |
 | Host packages via Find modules | SDL2, TBB, GTest, Vulkan, BLAS, OpenBLAS, LAPACK, PkgConfig, Threads, OpenSSL, ZLIB, CURL, Python3 |
+| Unix Makefiles, 2026-11 sweep | 47 projects (34 above plus argparse, capnproto, cpp-httplib, crow, csv-parser, curlpp, indicators, minizip-ng, nanopb, physfs, poco, quill, rapidyaml, sdl3, tracy, websocketpp, xtensor and more), 4,548 generated files, 41 built with `make -j4`; CodeBlocks/Eclipse CDT4/Kate over Makefiles in Debug with shared libraries; `make install DESTDIR=` trees |
 
 Twelve of the libraries were also run in Ninja Multi-Config, Debug and RelWithDebInfo with shared libraries, and the CodeBlocks generator, comparing installed trees as well. LLVM was compared in ten more configurations: more subprojects (lld, mlir, polly, bolt, flang, lldb, clang-tools-extra), the runtimes (both from the top level and standalone), Debug with assertions and shared libraries, the dylib build, all targets, Ninja Multi-Config, and the nested native tablegen build. Every one of those is identical as well.
 
