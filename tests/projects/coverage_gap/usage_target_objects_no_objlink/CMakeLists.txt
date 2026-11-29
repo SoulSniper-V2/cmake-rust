@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusagetargetobjectsnoobjlink C)
+
+add_library(obj OBJECT a.c)
+set_target_properties(obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_definitions(obj INTERFACE OBJECT_DEF)
+add_library(iface INTERFACE)
+target_sources(iface INTERFACE $<TARGET_OBJECTS:obj>)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE iface)

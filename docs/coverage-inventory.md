@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 20145 files.
+Case inputs scanned: 20197 files.
 
 ## Summary
 
@@ -529,7 +529,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `ARCHIVE` | tests/scripts/coverage_gap/file-archive-extract-basic.cmake |
 | `LIBRARY` | tests/scripts/find/file-architecture-prefix.cmake |
 | `RUNTIME` | tests/scripts/coverage_gap/file-runtime-deps-basic-cat.cmake |
-| `OBJECTS` | tests/projects/coverage_gap/usage_target_objects_compile_chain/CMakeLists.txt |
+| `OBJECTS` | tests/projects/coverage_gap/usage_objectlib_direct_consumers/CMakeLists.txt |
 | `FRAMEWORK` | tests/scripts/find/path-framework.cmake |
 | `BUNDLE` | tests/scripts/find_package/app-bundle-config.cmake |
 | `INCLUDES` | tests/projects/coverage_gap/project_top_level_includes/CMakeLists.txt |
@@ -998,7 +998,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `QUOTE` | tests/scripts/configure_file/escape-quotes.cmake |
 | `TARGET_PROPERTY` | tests/projects/coverage_gap/usage_transitive_compile_chain/CMakeLists.txt |
 | `TARGET_NAME` | tests/projects/autogen/ninja/sub/CMakeLists.txt |
-| `TARGET_OBJECTS` | tests/projects/coverage_gap/usage_target_objects_compile_chain/CMakeLists.txt |
+| `TARGET_OBJECTS` | tests/projects/coverage_gap/usage_objectlib_direct_consumers/CMakeLists.txt |
 | `TARGET_POLICY` | <upstream>/Tests/RunCMake/CMP0004/CMP0004-policy-genex.cmake |
 | `TARGET_EXISTS` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
 | `TARGET_NAME_IF_EXISTS` | <upstream>/Tests/RunCMake/GeneratorExpression/RunCMakeTest.cmake |
@@ -1017,7 +1017,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMPILE_LANGUAGE` | tests/cli/directories.json |
 | `LINK_LANG_AND_ID` | <upstream>/Tests/RunCMake/CMakeLists.txt |
 | `LINK_LANGUAGE` | tests/projects/coverage_gap/usage_compile_link_genex_chain/CMakeLists.txt |
-| `LINK_LIBRARY` | tests/projects/coverage_gap/usage_link_library_in_interface/CMakeLists.txt |
+| `LINK_LIBRARY` | tests/projects/coverage_gap/usage_link_group_nested_feature/CMakeLists.txt |
 | `LINK_GROUP` | tests/projects/coverage_gap/usage_link_group_in_chain/CMakeLists.txt |
 | `HOST_LINK` | tests/projects/cuda/device_link_options/CMakeLists.txt |
 | `DEVICE_LINK` | tests/projects/cuda/device_link_options/CMakeLists.txt |
@@ -1696,7 +1696,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `PDB_NAME_CONFIG` | **UNCOVERED** |
 | `PDB_OUTPUT_DIRECTORY` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
 | `PDB_OUTPUT_DIRECTORY_CONFIG` | **UNCOVERED** |
-| `POSITION_INDEPENDENT_CODE` | tests/projects/coverage_gap/usage_objectlib_targets/CMakeLists.txt |
+| `POSITION_INDEPENDENT_CODE` | tests/projects/coverage_gap/usage_objectlib_direct_consumers/CMakeLists.txt |
 | `POST_INSTALL_SCRIPT` | <upstream>/Tests/RunCMake/CPack/tests/INSTALL_SCRIPTS/test.cmake |
 | `PRECOMPILE_HEADERS` | tests/projects/autogen/imported/CMakeLists.txt |
 | `PRECOMPILE_HEADERS_REUSE_FROM` | tests/projects/platform/msvc_pch_reuse/CMakeLists.txt |

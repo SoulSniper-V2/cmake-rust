@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusageimportedmissingconfigerror C)
+
+add_library(imp STATIC IMPORTED GLOBAL)
+set_target_properties(imp PROPERTIES IMPORTED_CONFIGURATIONS RELEASE
+  IMPORTED_LOCATION_RELEASE ${CMAKE_CURRENT_SOURCE_DIR}/libimp-release.a)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE imp)
