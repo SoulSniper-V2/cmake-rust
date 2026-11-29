@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::options::{Options, Tool, escape_msbuild, load_flag_table};
 use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different};
 use crate::cache::convert_to_unix_slashes;
+use crate::cmregex::Regex;
 use crate::generator::ctx::GenCtx;
 use crate::generator::custom;
 use crate::generator::flags::{
@@ -12,7 +13,7 @@ use crate::generator::flags::{
 };
 use crate::generator::pch;
 use crate::generator::target::{self, ArtifactType};
-use crate::state::{Target, TargetKind};
+use crate::state::{SourceGroup, Target, TargetKind};
 use crate::util::{collapse_full_path, is_full_path, relative_path};
 
 fn esc(value: &str) -> String {
@@ -76,6 +77,161 @@ impl<'a> VsTarget<'a> {
     }
     pub fn project_path(&self) -> String {
         format!("{}/{}.vcxproj", self.dir.trim_end_matches('/'), self.name)
+    }
+}
+
+/// A `cmSourceGroup` node used for `.vcxproj.filters` generation.
+struct FilterGroup {
+    name: String,
+    full_name: String,
+    regex: Option<String>,
+    files: BTreeSet<String>,
+    children: Vec<FilterGroup>,
+}
+
+impl FilterGroup {
+    fn new(name: &str, regex: Option<String>, parent_name: &str) -> Self {
+        let full_name = if parent_name.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{parent_name}\\{name}")
+        };
+        Self {
+            name: name.to_owned(),
+            full_name,
+            regex,
+            files: BTreeSet::new(),
+            children: Vec::new(),
+        }
+    }
+
+    fn matches_files(&self, source: &str) -> bool {
+        self.files.contains(source)
+    }
+
+    fn matches_regex(&self, source: &str) -> bool {
+        Regex::new(self.regex.as_deref().unwrap_or("^$"))
+            .ok()
+            .is_some_and(|regex| regex.find(source).is_some())
+    }
+
+    fn match_files<'g>(&'g self, source: &str) -> Option<&'g FilterGroup> {
+        if self.matches_files(source) {
+            return Some(self);
+        }
+        self.children
+            .iter()
+            .find_map(|group| group.match_files(source))
+    }
+
+    fn match_regex<'g>(&'g self, source: &str) -> Option<&'g FilterGroup> {
+        if let Some(found) = self
+            .children
+            .iter()
+            .find_map(|group| group.match_regex(source))
+        {
+            return Some(found);
+        }
+        self.matches_regex(source).then_some(self)
+    }
+
+    fn lookup_child(&self, name: &str) -> Option<usize> {
+        self.children.iter().position(|group| group.name == name)
+    }
+}
+
+/// `cmMakefile::AddSourceGroup`: merge one flattened user group into the
+/// tree, creating missing intermediate nodes.
+fn insert_filter_group(groups: &mut Vec<FilterGroup>, name: &str, sg: &SourceGroup) {
+    let parts: Vec<&str> = name.split('\\').filter(|part| !part.is_empty()).collect();
+    if parts.is_empty() {
+        groups[0].files.extend(sg.files.iter().cloned());
+        if sg.regex.is_some() {
+            groups[0].regex = sg.regex.clone();
+        }
+        return;
+    }
+    let mut index = groups
+        .iter()
+        .position(|group| group.name == parts[0])
+        .unwrap_or_else(|| {
+            groups.push(FilterGroup::new(parts[0], None, ""));
+            groups.len() - 1
+        });
+    let mut node = &mut groups[index];
+    for part in &parts[1..] {
+        index = node.lookup_child(part).unwrap_or_else(|| {
+            let full = node.full_name.clone();
+            node.children.push(FilterGroup::new(part, None, &full));
+            node.children.len() - 1
+        });
+        node = &mut node.children[index];
+    }
+    if sg.regex.is_some() {
+        node.regex = sg.regex.clone();
+    }
+    node.files.extend(sg.files.iter().cloned());
+}
+
+/// `cmMakefile::GetSourceGroups` for one directory.
+fn filter_groups(ctx: &GenCtx<'_>, dir: usize) -> Vec<FilterGroup> {
+    const DEFAULTS: &[(&str, &str)] = &[
+        ("", "^.*$"),
+        (
+            "Source Files",
+            "\\.(C|F|M|c|c\\+\\+|cc|cpp|mpp|cxx|ixx|cppm|ccm|cxxm|c\\+\\+m|cu|f|f90|for|fpp|ftn|m|mm|rc|def|r|odl|idl|hpj|bat)$",
+        ),
+        ("Header Files", "\\.(h|hh|h\\+\\+|hm|hpp|hxx|in|txx|inl)$"),
+        ("Precompile Header File", "cmake_pch(_[^.]+)?\\.(h|hxx)$"),
+        ("CMake Rules", "\\.rule$"),
+        (
+            "Resources",
+            "\\.(pdf|plist|png|jpeg|jpg|storyboard|xcassets)$",
+        ),
+        ("Object Files", "\\.(lo|o|obj)$"),
+        ("Object Libraries", "^MATCH_NO_SOURCES$"),
+    ];
+    let mut groups: Vec<FilterGroup> = DEFAULTS
+        .iter()
+        .map(|(name, regex)| FilterGroup::new(name, Some((*regex).to_owned()), ""))
+        .collect();
+    if let Some(user) = ctx.interp.ext.source_groups.get(&dir) {
+        let mut user: Vec<_> = user.iter().collect();
+        user.sort_by_key(|(_, group)| group.seq);
+        for (name, group) in user {
+            insert_filter_group(&mut groups, name, group);
+        }
+    }
+    groups
+}
+
+/// `cmMakefile::FindSourceGroup`: explicit file claims first, then regexes,
+/// both scanning top-level groups in reverse creation order.
+fn find_filter_group<'g>(groups: &'g [FilterGroup], source: &str) -> &'g FilterGroup {
+    for group in groups.iter().rev() {
+        if let Some(found) = group.match_files(source) {
+            return found;
+        }
+    }
+    for group in groups.iter().rev() {
+        if let Some(found) = group.match_regex(source) {
+            return found;
+        }
+    }
+    &groups[0]
+}
+
+fn add_filter_with_parents(filters: &mut BTreeSet<String>, filter: &str) {
+    let mut parts = filter.split('\\').peekable();
+    let mut current = String::new();
+    while let Some(part) = parts.next() {
+        if !current.is_empty() {
+            current.push('\\');
+        }
+        current.push_str(part);
+        if !current.is_empty() {
+            filters.insert(current.clone());
+        }
     }
 }
 
@@ -641,6 +797,11 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("      <ObjectFileName>$(IntDir)</ObjectFileName>\n");
         if missing_debug_info {
             xml.push_str("      <DebugInformationFormat>\n      </DebugInformationFormat>\n");
+        }
+        let config_ctx = self.ctx.for_config(config);
+        let pdb = target::compile_pdb_path(&config_ctx, target, config);
+        if !pdb.is_empty() {
+            xml.push_str(&tag(6, "ProgramDataBaseFileName", &windows_slashes(&pdb)));
         }
         xml.push_str(
             "      <ScanSourceForModuleDependencies>false</ScanSourceForModuleDependencies>\n",
@@ -1869,42 +2030,51 @@ impl<'a> ProjectWriter<'a> {
             self.state.ide_version()
         );
         let sources = self.all_config_sources(target);
+        let groups = filter_groups(self.ctx, target.makefile);
+        let filter_of = |source: &target::SourceInfo| {
+            if source.object_library.is_some() {
+                "Object Libraries".to_owned()
+            } else {
+                find_filter_group(&groups, &source.path).full_name.clone()
+            }
+        };
+        let item_filter = |filter: &str| {
+            if filter.is_empty() {
+                String::new()
+            } else {
+                format!("      <Filter>{filter}</Filter>\n")
+            }
+        };
+
         xml.push_str("  <ItemGroup>\n");
-        let mut any_compile = false;
+        let mut filters = BTreeSet::new();
         let mut module_definitions = Vec::new();
         let mut objects = Vec::new();
+        let mut resources = Vec::new();
         let mut headers = Vec::new();
         for source in sources.iter().map(|source| &source.info) {
+            let filter = filter_of(source);
             if matches!(
                 source.kind,
                 target::SourceKind::ObjectSource | target::SourceKind::UnityBatched
             ) {
-                xml.push_str(&format!(
-                    "    <ClCompile Include=\"{}\">\n      <Filter>Source Files</Filter>\n    </ClCompile>\n",
-                    attr_esc(&windows_slashes(&source.path))
-                ));
-                any_compile = true;
+                match source.language.as_str() {
+                    "C" | "CXX" => {
+                        xml.push_str(&format!(
+                            "    <ClCompile Include=\"{}\">\n{}    </ClCompile>\n",
+                            attr_esc(&windows_slashes(&source.path)),
+                            item_filter(&filter)
+                        ));
+                        add_filter_with_parents(&mut filters, &filter);
+                    }
+                    "RC" => resources.push((source, filter)),
+                    _ => {}
+                }
             } else if source.kind == target::SourceKind::ModuleDefinition {
-                module_definitions.push(source);
-                any_compile = true;
+                module_definitions.push((source, filter));
             } else if source.kind == target::SourceKind::ExternalObject {
-                let filter = if source.object_library.is_some() {
-                    "Object Libraries"
-                } else {
-                    "Object Files"
-                };
                 objects.push((source, filter));
             } else if source.kind == target::SourceKind::Header {
-                let file = source.path.rsplit('/').next().unwrap_or(&source.path);
-                let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
-                let extension = file.rsplit_once('.').map_or("", |(_, extension)| extension);
-                let filter = if (stem == "cmake_pch" || stem.starts_with("cmake_pch_"))
-                    && matches!(extension, "h" | "hxx")
-                {
-                    "Precompile Header File"
-                } else {
-                    "Header Files"
-                };
                 headers.push((source, filter));
             }
         }
@@ -1913,9 +2083,11 @@ impl<'a> ProjectWriter<'a> {
             xml.push_str("  <ItemGroup>\n");
             for (source, filter) in &headers {
                 xml.push_str(&format!(
-                    "    <ClInclude Include=\"{}\">\n      <Filter>{filter}</Filter>\n    </ClInclude>\n",
-                    attr_esc(&windows_slashes(&source.path))
+                    "    <ClInclude Include=\"{}\">\n{}    </ClInclude>\n",
+                    attr_esc(&windows_slashes(&source.path)),
+                    item_filter(filter)
                 ));
+                add_filter_with_parents(&mut filters, filter);
             }
             xml.push_str("  </ItemGroup>\n");
         }
@@ -1923,17 +2095,29 @@ impl<'a> ProjectWriter<'a> {
             "{}/CMakeLists.txt",
             self.ctx.interp.makefiles[target.makefile].source_dir
         );
-        xml.push_str(&format!(
-            "  <ItemGroup>\n    <CustomBuild Include=\"{}\" />\n  </ItemGroup>\n",
-            attr_esc(&windows_slashes(&list_file))
-        ));
+        let list_filter = find_filter_group(&groups, &list_file).full_name.clone();
+        if list_filter.is_empty() {
+            xml.push_str(&format!(
+                "  <ItemGroup>\n    <CustomBuild Include=\"{}\" />\n  </ItemGroup>\n",
+                attr_esc(&windows_slashes(&list_file))
+            ));
+        } else {
+            xml.push_str(&format!(
+                "  <ItemGroup>\n    <CustomBuild Include=\"{}\">\n{}    </CustomBuild>\n  </ItemGroup>\n",
+                attr_esc(&windows_slashes(&list_file)),
+                item_filter(&list_filter)
+            ));
+            add_filter_with_parents(&mut filters, &list_filter);
+        }
         if !module_definitions.is_empty() {
             xml.push_str("  <ItemGroup>\n");
-            for source in module_definitions {
+            for (source, filter) in &module_definitions {
                 xml.push_str(&format!(
-                    "    <None Include=\"{}\">\n      <Filter>Source Files</Filter>\n    </None>\n",
-                    attr_esc(&windows_slashes(&source.path))
+                    "    <None Include=\"{}\">\n{}    </None>\n",
+                    attr_esc(&windows_slashes(&source.path)),
+                    item_filter(filter)
                 ));
+                add_filter_with_parents(&mut filters, filter);
             }
             xml.push_str("  </ItemGroup>\n");
         }
@@ -1941,20 +2125,28 @@ impl<'a> ProjectWriter<'a> {
             xml.push_str("  <ItemGroup>\n");
             for (source, filter) in &objects {
                 xml.push_str(&format!(
-                    "    <Object Include=\"{}\">\n      <Filter>{filter}</Filter>\n    </Object>\n",
+                    "    <Object Include=\"{}\">\n{}    </Object>\n",
                     attr_esc(&windows_slashes(
                         &self.external_object_path(source, &self.configs[0])
-                    ))
+                    )),
+                    item_filter(filter)
                 ));
+                add_filter_with_parents(&mut filters, filter);
             }
             xml.push_str("  </ItemGroup>\n");
         }
-        let mut filters = BTreeSet::new();
-        if any_compile {
-            filters.insert("Source Files");
+        if !resources.is_empty() {
+            xml.push_str("  <ItemGroup>\n");
+            for (source, filter) in &resources {
+                xml.push_str(&format!(
+                    "    <ResourceCompile Include=\"{}\">\n{}    </ResourceCompile>\n",
+                    attr_esc(&windows_slashes(&source.path)),
+                    item_filter(filter)
+                ));
+                add_filter_with_parents(&mut filters, filter);
+            }
+            xml.push_str("  </ItemGroup>\n");
         }
-        filters.extend(headers.iter().map(|(_, filter)| *filter));
-        filters.extend(objects.iter().map(|(_, filter)| *filter));
         xml.push_str("  <ItemGroup>\n");
         for filter in filters {
             let guid = project_guid(&self.ctx.interp.home_binary, &format!("SG_Filter_{filter}"));

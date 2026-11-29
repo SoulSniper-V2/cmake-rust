@@ -276,31 +276,67 @@ pub fn pch_file_object(
             }
             name
         };
-        let pch_rank = |info: &gt::SourceInfo| {
-            ["C", "CXX", "OBJC", "OBJCXX"]
+        let pch_languages = ["C", "CXX", "OBJC", "OBJCXX"];
+        let pch_rank = |path: &str| {
+            pch_languages
                 .iter()
-                .position(|language| info.path == compute_pch_source(ctx, target, language, ""))
+                .position(|language| path == compute_pch_source(ctx, target, language, ""))
         };
-        let query_rank = sources
-            .iter()
-            .find(|info| info.path == source)
-            .and_then(pch_rank);
-        let first_config = ctx.configs.first().is_some_and(|first| *first == config);
+        let query_rank = pch_rank(&source);
+        let current_config = ctx.configs.iter().position(|item| item == config);
+        // Reconstruct the language activation visible to AddPchDependencies.
+        // Once a language's PCH source is added in one configuration, that
+        // unconditional source keeps the language active in later configurations.
+        let mut ever_active = vec![false; pch_languages.len()];
+        let mut activation = std::collections::HashMap::new();
+        for (config_index, item) in ctx.configs.iter().enumerate() {
+            let item_ctx = ctx.for_config(item);
+            let item_sources = gt::sources(&item_ctx, target, item);
+            for (rank, language) in pch_languages.iter().enumerate() {
+                let active = item_sources.iter().any(|info| {
+                    info.language == *language
+                        && pch_rank(&info.path).is_none()
+                        && crate::commands::target::find_source(
+                            ctx.interp,
+                            target.makefile,
+                            &info.path,
+                        )
+                        .is_none_or(|source| !source.props.contains("SKIP_PRECOMPILE_HEADERS"))
+                });
+                ever_active[rank] |= active;
+                activation.insert((config_index, rank), ever_active[rank]);
+            }
+        }
+        let query_active = match (current_config, query_rank) {
+            (Some(config_index), Some(rank)) => activation
+                .get(&(config_index, rank))
+                .copied()
+                .unwrap_or(false),
+            _ => true,
+        };
         let mut counts = std::collections::HashMap::new();
         for info in sources
             .iter()
             .filter(|info| info.kind == gt::SourceKind::ObjectSource)
         {
-            // AddPchDependencies queries the first configuration's C PCH
-            // object before adding the CXX PCH source (and similarly in
-            // language order).  Later generated PCH collisions are invisible
-            // to that first query only.
-            if first_config
-                && let Some(query_rank) = query_rank
-                && let Some(other_rank) = pch_rank(info)
+            // AddPchDependencies processes configurations in order and C,
+            // CXX, OBJC, OBJCXX within each configuration.  A collision with
+            // a later language's generated PCH source is invisible until that
+            // language has been processed in an earlier configuration.
+            if let (Some(config_index), Some(query_rank), Some(other_rank)) =
+                (current_config, query_rank, pch_rank(&info.path))
+                && query_active
                 && other_rank > query_rank
             {
-                continue;
+                let active_before = (0..config_index).any(|earlier| {
+                    activation
+                        .get(&(earlier, other_rank))
+                        .copied()
+                        .unwrap_or(false)
+                });
+                if !active_before {
+                    continue;
+                }
             }
             *counts
                 .entry(natural(info).to_ascii_lowercase())
@@ -323,7 +359,7 @@ pub fn pch_file_object(
                     object_name
                 )
             }
-            _ => String::new(),
+            _ => gt::object_directory(ctx, target, config),
         };
     }
     match sources.iter().find(|info| info.path == source) {
