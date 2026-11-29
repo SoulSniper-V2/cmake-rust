@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+include(CheckSourceCompiles)
+check_source_compiles(C "int main(void){return 0;}\n" GEN_C_OK)
+check_source_compiles(CXX "int main(){return 0;}\n" GEN_CXX_OK FAIL_REGEX "warning:")
+message(STATUS "c=${GEN_C_OK} cxx=${GEN_CXX_OK}")

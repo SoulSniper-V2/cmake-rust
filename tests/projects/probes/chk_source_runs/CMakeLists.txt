@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+include(CheckCSourceRuns)
+include(CheckCXXSourceRuns)
+check_c_source_runs("int main(void){return 0;}\n" RUN_C_OK)
+check_c_source_runs("int main(void){return 4;}\n" RUN_C_BAD)
+check_cxx_source_runs("int main(){return 0;}\n" RUN_CXX_OK)
+message(STATUS "c=${RUN_C_OK} cbad=${RUN_C_BAD} cxx=${RUN_CXX_OK}")
