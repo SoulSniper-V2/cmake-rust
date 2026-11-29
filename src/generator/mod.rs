@@ -60,9 +60,25 @@ use crate::interp::Interp;
 /// `cmake::Generate`: compute and write the build system. Returns 0 on
 /// success.
 pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
-    let multi_config = interp.get_def("CMAKE_GENERATOR") == Some("Ninja Multi-Config");
-    ninja::MULTI_CONFIG.set(multi_config);
-    if multi_config {
+    let generator_name = interp.get_def("CMAKE_GENERATOR").unwrap_or("");
+    let ninja_multi = generator_name == "Ninja Multi-Config";
+    let visual_studio = visualstudio::is_visual_studio(generator_name);
+    let multi_config = ninja_multi || visual_studio;
+    ninja::MULTI_CONFIG.set(ninja_multi);
+    if visual_studio {
+        let mut config_list: Vec<String> = interp
+            .get_def("CMAKE_CONFIGURATION_TYPES")
+            .map(|value| crate::util::expand_list(value, true))
+            .unwrap_or_default();
+        if config_list.is_empty() {
+            config_list.push(String::new());
+        }
+        interp.ext.multi_config = true;
+        interp.ext.gen_configs = config_list.clone();
+        interp.ext.gen_default_file_config = config_list.first().cloned().unwrap_or_default();
+        interp.ext.gen_cross_configs = BTreeSet::new();
+        interp.ext.gen_default_configs = BTreeSet::new();
+    } else if multi_config {
         // cmGlobalNinjaMultiGenerator::InspectConfigTypeVariables.
         let mut config_list: Vec<String> = interp
             .get_def("CMAKE_CONFIGURATION_TYPES")
