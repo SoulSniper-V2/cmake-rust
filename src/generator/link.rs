@@ -98,6 +98,16 @@ pub(crate) fn makefile_link_line(
         .unwrap_or_default()
 }
 
+pub(crate) fn link_depends(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+) -> Vec<String> {
+    let query = Query::new(ctx, config, language);
+    information::link_depends(&query, target)
+}
+
 pub fn link_line(ctx: &GenCtx, target: &Target, config: &str, language: &str) -> LinkLine {
     let query = Query::new(ctx, config, language);
     link_information(ctx, target, config, language)

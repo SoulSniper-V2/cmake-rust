@@ -2882,6 +2882,19 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 .filter(|source| source.kind == SourceKind::Manifest)
                 .map(|source| maybe_relative_top(self.ctx, &source.path)),
         );
+        if target.kind == TargetKind::StaticLibrary {
+            depends.extend(
+                super::link::link_depends(self.ctx, target, &config, &language)
+                    .iter()
+                    .map(|path| maybe_relative_top(self.ctx, path)),
+            );
+        } else {
+            depends.extend(
+                line.link_depends
+                    .iter()
+                    .map(|path| maybe_relative_top(self.ctx, path)),
+            );
+        }
         let libraries_text = makefile_link_libraries(&line);
         let use_response_libraries = target.kind != TargetKind::StaticLibrary
             && self

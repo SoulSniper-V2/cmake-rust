@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(mkld C)
+add_library(ld_shared SHARED ld.c)
+add_library(ld_static STATIC ld.c)
+set_property(TARGET ld_shared PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ld.sym)
+set_property(TARGET ld_static PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/ld.sym)
