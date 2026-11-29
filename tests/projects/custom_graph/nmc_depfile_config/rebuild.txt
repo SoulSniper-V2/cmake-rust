@@ -1,0 +1,2 @@
+config Release
+touch hidden.dep

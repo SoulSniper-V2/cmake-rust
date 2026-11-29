@@ -1,0 +1,4 @@
+config Release
+target codegen
+build
+touch input.txt

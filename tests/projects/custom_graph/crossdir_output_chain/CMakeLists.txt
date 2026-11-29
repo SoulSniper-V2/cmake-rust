@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(crossdir_output_chain NONE)
+add_subdirectory(gen)
+add_subdirectory(usea)
+add_subdirectory(useb)

@@ -361,32 +361,35 @@ type PathFilter = dyn Fn(&str) -> bool;
 
 /// `cmDepends::Check` / `CheckDependencies`: parses the depend.internal
 /// file and decides whether existing dependencies are still valid.
-fn check_dependencies(
+fn clear_dependencies(
     cache: &mut FileTimeCache,
     verbose: bool,
     make_file: &str,
     internal_file: &str,
+) {
+    if verbose {
+        stdout(&format!("Clearing dependencies in \"{make_file}\".\n"));
+    }
+    write_generated(
+        make_file,
+        "# Empty dependencies file\n# This may be replaced when dependencies are built.\n",
+        false,
+    );
+    let _ = std::fs::remove_file(internal_file);
+    cache.remove(internal_file);
+}
+
+fn check_dependencies(
+    cache: &mut FileTimeCache,
+    verbose: bool,
+    internal_file: &str,
     valid_deps: &mut DependencyMap,
 ) -> bool {
-    let clear = |cache: &mut FileTimeCache| {
-        if verbose {
-            stdout(&format!("Clearing dependencies in \"{make_file}\".\n"));
-        }
-        write_generated(
-            make_file,
-            "# Empty dependencies file\n# This may be replaced when dependencies are built.\n",
-            false,
-        );
-        let _ = std::fs::remove_file(internal_file);
-        cache.remove(internal_file);
-    };
     let Some(content) = std::fs::read_to_string(internal_file).ok() else {
-        clear(cache);
         return false;
     };
     let internal_depends_time = cache.load(internal_file);
     if !internal_depends_time.exists {
-        clear(cache);
         return false;
     }
 
@@ -457,12 +460,7 @@ fn check_dependencies(
             }
         }
     }
-    if !okay {
-        // cmDepends::Check: regenerate everything.
-        let _ = make_file;
-        return false;
-    }
-    true
+    okay
 }
 
 /// `UnscannedEntry` (cmDependsC.h).
@@ -1341,10 +1339,12 @@ fn update_dependencies(
             need_rescan_dependencies = !check_dependencies(
                 &mut cache,
                 verbose,
-                &depend_file,
                 &internal_depend_file,
                 &mut valid_dependencies,
             );
+            if need_rescan_dependencies {
+                clear_dependencies(&mut cache, verbose, &depend_file, &internal_depend_file);
+            }
         }
 
         if need_rescan_depend_info || need_rescan_dir_info || need_rescan_dependencies {

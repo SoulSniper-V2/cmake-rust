@@ -1,0 +1,3 @@
+touch dep.c
+touch normal.in
+touch explicit.in
