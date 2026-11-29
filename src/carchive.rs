@@ -82,7 +82,10 @@ struct La {
     read_close: unsafe extern "C" fn(LaArchive) -> c_int,
     read_support_filter_all: unsafe extern "C" fn(LaArchive) -> c_int,
     read_support_format_all: unsafe extern "C" fn(LaArchive) -> c_int,
+    #[cfg(not(windows))]
     read_open_filename: unsafe extern "C" fn(LaArchive, *const c_char, usize) -> c_int,
+    #[cfg(windows)]
+    read_open_filename_w: unsafe extern "C" fn(LaArchive, *const u16, usize) -> c_int,
     read_next_header: unsafe extern "C" fn(LaArchive, *mut LaEntry) -> c_int,
     read_data_block:
         unsafe extern "C" fn(LaArchive, *mut *const c_void, *mut usize, *mut LaInt64) -> c_int,
@@ -187,7 +190,10 @@ fn load() -> Result<La, String> {
         read_close: sym!("archive_read_close"),
         read_support_filter_all: sym!("archive_read_support_filter_all"),
         read_support_format_all: sym!("archive_read_support_format_all"),
+        #[cfg(not(windows))]
         read_open_filename: sym!("archive_read_open_filename"),
+        #[cfg(windows)]
+        read_open_filename_w: sym!("archive_read_open_filename_w"),
         read_next_header: sym!("archive_read_next_header"),
         read_data_block: sym!("archive_read_data_block"),
         write_disk_new: sym!("archive_write_disk_new"),
@@ -953,6 +959,15 @@ fn extract_tar_inner(
                 return false;
             }
         }
+        #[cfg(windows)]
+        let result = {
+            // cm_archive_read_open_file uses libarchive's wide Windows entry
+            // point. Besides Unicode paths, its _wopen open callback has the
+            // upstream directory-open failure semantics.
+            let wide = crate::platform::wide_os(out_file_name, true);
+            (la.read_open_filename_w)(a, wide.as_ptr(), 10240)
+        };
+        #[cfg(not(windows))]
         let result = if out_file_name == "-" {
             (la.read_open_filename)(a, std::ptr::null(), 10240)
         } else {

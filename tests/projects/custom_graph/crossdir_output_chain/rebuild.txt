@@ -1,0 +1,2 @@
+touch gen/input.txt
+touch gen/extra.dep

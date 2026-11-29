@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+try_compile(OK SOURCE_FROM_CONTENT ok.c "int main(void){return 0;}\n" OUTPUT_VARIABLE out)
+message(STATUS "ok=${OK}")
+string(REGEX MATCH "-O3" opt "${out}")
+message(STATUS "release-opt=[${opt}]")

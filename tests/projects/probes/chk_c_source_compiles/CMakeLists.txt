@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckCSourceCompiles)
+check_c_source_compiles("int main(void){return 0;}\n" HAVE_C_OK)
+check_c_source_compiles("int main(void){return 0;}\n" HAVE_C_FORCED_FAIL FAIL_REGEX "cc|gcc")
+check_c_source_compiles("int main(void){broken}\n" HAVE_C_BAD)
+message(STATUS "ok=${HAVE_C_OK} forced=${HAVE_C_FORCED_FAIL} bad=${HAVE_C_BAD}")

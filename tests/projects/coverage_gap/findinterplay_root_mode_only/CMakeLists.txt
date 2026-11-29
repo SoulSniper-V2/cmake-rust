@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(findinterplay_root_mode_only C)
+file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/empty-root)
+set(CMAKE_FIND_ROOT_PATH ${CMAKE_CURRENT_BINARY_DIR}/empty-root)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+find_package(ZLIB QUIET)
+message(STATUS "found=${ZLIB_FOUND}")

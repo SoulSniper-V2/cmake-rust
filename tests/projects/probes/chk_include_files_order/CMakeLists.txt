@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckIncludeFiles)
+set(CMAKE_REQUIRED_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/inc")
+check_include_files("one.h;two.h" HAVE_ORDERED_HEADERS)
+check_include_files("two.h;one.h" HAVE_REVERSED_HEADERS)
+message(STATUS "ordered=${HAVE_ORDERED_HEADERS} reversed=${HAVE_REVERSED_HEADERS}")

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_lapack C)
+find_package(LAPACK REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE ${LAPACK_LIBRARIES})

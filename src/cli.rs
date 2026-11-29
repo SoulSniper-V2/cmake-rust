@@ -623,6 +623,13 @@ const VALUE_OPTIONS: &[(&str, &str, bool)] = &[
     ),
 ];
 
+#[cfg(windows)]
+const WINDOWS_VALUE_OPTIONS: &[(&str, &str, bool)] = &[(
+    "--vs-solution-file",
+    "No file specified for --vs-solution-file",
+    false,
+)];
+
 struct CacheArg<'a> {
     name: &'a str,
     value: String,
@@ -913,10 +920,18 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
                 "No script specified for argument -P",
             )?;
             cache_args.push(CacheArg { name: "-P", value });
-        } else if let Some(&(name, error, _)) = VALUE_OPTIONS
-            .iter()
-            .find(|&&(name, _, attached)| matches_value(arg, name, attached))
-        {
+        } else if let Some(&(name, error, _)) = {
+            let option = VALUE_OPTIONS
+                .iter()
+                .find(|&&(name, _, attached)| matches_value(arg, name, attached));
+            #[cfg(windows)]
+            let option = option.or_else(|| {
+                WINDOWS_VALUE_OPTIONS
+                    .iter()
+                    .find(|&&(name, _, attached)| matches_value(arg, name, attached))
+            });
+            option
+        } {
             let values = if name == "--trace-source" {
                 Values::Many
             } else {
@@ -1286,6 +1301,7 @@ fn set_option<'a>(
             }
             options.project_file = Some(value.to_owned());
         }
+        "--vs-solution-file" => options.vs_solution_file = Some(value.to_owned()),
         "-G" => {
             if !known_generator(value) {
                 return Err(format!("Could not create named generator {value}"));
@@ -2082,6 +2098,17 @@ fn check_stamp_list_up_to_date(cwd: &str, displayed: &str) -> bool {
     true
 }
 
+/// `isCMakeVerbose()` (cmUtils.hxx).
+fn check_verbose() -> bool {
+    std::env::var_os("VERBOSE").is_some() && std::env::var_os("CMAKE_NO_VERBOSE").is_none()
+}
+
+fn check_stdout(text: &str) {
+    print!("{text}");
+    use std::io::Write as _;
+    let _ = std::io::stdout().flush();
+}
+
 fn check_build_system(argv: &[String], cwd: &str, pos: usize) -> i32 {
     if argv.get(pos + 1).is_none() || argv.get(pos + 2).is_none() {
         cmcmd::error("Invalid value used with --check-build-system");
@@ -2100,46 +2127,89 @@ fn check_build_system(argv: &[String], cwd: &str, pos: usize) -> i32 {
     // or outputs, or any dependency newer than the oldest output requires a
     // configure rerun.  Entries in Makefile.cmake may be relative to the
     // top-level binary directory.
+    let verbose = check_verbose();
     let products = check_build_system_list(&path, "CMAKE_MAKEFILE_PRODUCTS").unwrap_or_default();
     let depends = check_build_system_list(&path, "CMAKE_MAKEFILE_DEPENDS").unwrap_or_default();
     let outputs = check_build_system_list(&path, "CMAKE_MAKEFILE_OUTPUTS").unwrap_or_default();
-    let mut rerun = !check_file_exists
-        || products
-            .iter()
-            .any(|product| !check_build_system_path(cwd, product).exists());
+    let mut reason = if check_file_exists {
+        None
+    } else {
+        Some(format!(
+            "Re-run cmake missing file: {listfile}
+"
+        ))
+    };
+    if reason.is_none() {
+        for product in &products {
+            if !check_build_system_path(cwd, product).exists() {
+                reason = Some(format!(
+                    "Re-run cmake, missing byproduct: {product}
+"
+                ));
+                break;
+            }
+        }
+    }
     let mut newest_dep: Option<(std::time::SystemTime, String)> = None;
-    for dep in &depends {
-        let dep_path = check_build_system_path(cwd, dep);
-        let Some(time) = check_build_system_modified(&dep_path) else {
-            rerun = true;
-            continue;
-        };
-        if newest_dep
-            .as_ref()
-            .is_none_or(|(current, _)| time > *current)
-        {
-            newest_dep = Some((time, dep.clone()));
-        }
-    }
     let mut oldest_out: Option<(std::time::SystemTime, String)> = None;
-    for output in &outputs {
-        let out_path = check_build_system_path(cwd, output);
-        let Some(time) = check_build_system_modified(&out_path) else {
-            rerun = true;
-            continue;
-        };
-        if oldest_out
-            .as_ref()
-            .is_none_or(|(current, _)| time < *current)
-        {
-            oldest_out = Some((time, output.clone()));
+    if reason.is_none() {
+        if depends.is_empty() || outputs.is_empty() {
+            reason = Some(
+                "Re-run cmake no CMAKE_MAKEFILE_DEPENDS or CMAKE_MAKEFILE_OUTPUTS :
+"
+                .to_owned(),
+            );
+        } else {
+            for dep in &depends {
+                let dep_path = check_build_system_path(cwd, dep);
+                let Some(time) = check_build_system_modified(&dep_path) else {
+                    reason = Some(
+                        "Re-run cmake: build system dependency is missing
+"
+                        .to_owned(),
+                    );
+                    break;
+                };
+                if newest_dep
+                    .as_ref()
+                    .is_none_or(|(current, _)| time > *current)
+                {
+                    newest_dep = Some((time, dep.clone()));
+                }
+            }
+            if reason.is_none() {
+                for output in &outputs {
+                    let out_path = check_build_system_path(cwd, output);
+                    let Some(time) = check_build_system_modified(&out_path) else {
+                        reason = Some(
+                            "Re-run cmake: build system output is missing
+"
+                            .to_owned(),
+                        );
+                        break;
+                    };
+                    if oldest_out
+                        .as_ref()
+                        .is_none_or(|(current, _)| time < *current)
+                    {
+                        oldest_out = Some((time, output.clone()));
+                    }
+                }
+            }
+            if reason.is_none()
+                && let (Some((dep_time, dep)), Some((out_time, output))) = (newest_dep, oldest_out)
+                && out_time < dep_time
+            {
+                reason = Some(format!(
+                    "Re-run cmake file: {output} older than: {dep}
+"
+                ));
+            }
         }
     }
-    if depends.is_empty() || outputs.is_empty() {
-        rerun = true;
-    }
-    if let (Some((dep_time, _)), Some((out_time, _))) = (newest_dep, oldest_out) {
-        rerun |= out_time < dep_time;
+    let rerun = reason.is_some();
+    if verbose && let Some(reason) = reason {
+        check_stdout(&reason);
     }
     if !rerun {
         return 0;

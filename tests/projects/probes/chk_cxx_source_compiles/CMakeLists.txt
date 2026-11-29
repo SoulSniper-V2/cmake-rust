@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x CXX)
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles("#include <vector>\nint main(){std::vector<int> v{1};return v[0]-1;}\n" HAVE_CXX_OK)
+check_cxx_source_compiles("int main(){static_assert(false);return 0;}\n" HAVE_CXX_BAD)
+message(STATUS "ok=${HAVE_CXX_OK} bad=${HAVE_CXX_BAD}")

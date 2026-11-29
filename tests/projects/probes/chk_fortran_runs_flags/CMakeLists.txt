@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.1)
+project(x Fortran)
+include(CheckFortranSourceRuns)
+include(CheckFortranCompilerFlag)
+check_fortran_source_runs("program probe\ninteger :: i\ni = 0\nend program probe\n" RUN_F_OK)
+check_fortran_compiler_flag("-Wall" HAVE_F_WALL)
+check_fortran_compiler_flag("-fno-such-flag" HAVE_F_BADFLAG)
+message(STATUS "run=${RUN_F_OK} wall=${HAVE_F_WALL} bad=${HAVE_F_BADFLAG}")

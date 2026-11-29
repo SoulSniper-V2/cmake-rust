@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x Fortran)
+include(CheckFortranSourceCompiles)
+check_fortran_source_compiles("program probe\ninteger :: i\ni = 0\nend program probe\n" HAVE_F_OK)
+check_fortran_source_compiles("program probe\nthis is wrong\nend program probe\n" HAVE_F_BAD)
+message(STATUS "f=${HAVE_F_OK} bad=${HAVE_F_BAD}")

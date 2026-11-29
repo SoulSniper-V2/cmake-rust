@@ -1136,7 +1136,9 @@ impl Interp {
         // project uses cmState::ProjectKind::TryCompile, for which
         // SetTopSource receives nullopt, so its diagnostics keep absolute
         // paths even when they live under the outer project's source tree.
-        if self.in_try_compile || self.role == "CPACK" {
+        // CPack and CTest script interpreters likewise have no project home
+        // whose relative diagnostic spelling upstream would use.
+        if self.in_try_compile || self.role == "CPACK" || self.role == "CTEST" {
             return None;
         }
         self.top_source_root.as_deref().or(Some(&self.home_source))

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+set(MY_PROBE_DEFINE "-DPLATFORM_VALUE=9")
+set(CMAKE_TRY_COMPILE_PLATFORM_VARIABLES MY_PROBE_DEFINE)
+try_compile(OK SOURCE_FROM_CONTENT ok.c "int main(void){return 0;}\n" CMAKE_FLAGS "-DCOMPILE_DEFINITIONS=${MY_PROBE_DEFINE}" OUTPUT_VARIABLE out)
+message(STATUS "ok=${OK}")

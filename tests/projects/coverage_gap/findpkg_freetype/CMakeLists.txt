@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_freetype C)
+find_package(Freetype REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE Freetype::Freetype)

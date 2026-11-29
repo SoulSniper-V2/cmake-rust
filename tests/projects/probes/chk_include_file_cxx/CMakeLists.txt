@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x CXX)
+include(CheckIncludeFileCXX)
+check_include_file_cxx(vector HAVE_VECTOR_H)
+check_include_file_cxx(no_such_header.hpp HAVE_NO_HPP)
+message(STATUS "vector=${HAVE_VECTOR_H} no=${HAVE_NO_HPP}")

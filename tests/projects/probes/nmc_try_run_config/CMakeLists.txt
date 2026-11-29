@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+set(CMAKE_TRY_COMPILE_CONFIGURATION Release)
+try_run(RUNRES COMPILERES SOURCE_FROM_CONTENT run.c "#include <stdio.h>\nint main(void){puts(\"nmc-run\");return 0;}\n" RUN_OUTPUT_VARIABLE rout COMPILE_OUTPUT_VARIABLE cout)
+message(STATUS "compile=${COMPILERES} run=[${RUNRES}] output=[${rout}]")
+string(REGEX MATCH "build-Release\.ninja" buildfile "${cout}")
+message(STATUS "build-file=[${buildfile}]")

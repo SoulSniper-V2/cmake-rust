@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_jpeg C)
+find_package(JPEG REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE JPEG::JPEG)

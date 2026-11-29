@@ -1,0 +1,1 @@
+int generated_object_value(void) { return 23; }

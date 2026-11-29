@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+file(MAKE_DIRECTORY "${CMAKE_BINARY_DIR}/run dir")
+try_run(RUNRES COMPILERES SOURCE_FROM_CONTENT args.c "#include <stdio.h>\n#include <unistd.h>\nint main(int argc,char**argv){char buf[512];getcwd(buf,sizeof buf);printf(\"cwd=%s argc=%d\",buf,argc);for(int i=1;i<argc;i++)printf(\"|%s\",argv[i]);puts(\"\");return 0;}\n" WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/run dir" RUN_OUTPUT_VARIABLE rout ARGS "alpha beta" "semi;colon" "dollar$x")
+message(STATUS "run=[${RUNRES}] output=[${rout}]")

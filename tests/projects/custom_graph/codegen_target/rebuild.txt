@@ -1,0 +1,3 @@
+target codegen
+build
+touch input.txt

@@ -1,0 +1,330 @@
+[
+ {
+  "name": "pd-build-preset-fields",
+  "argv": [
+   "--build",
+   "--preset",
+   "b"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"jobs\":3,\"targets\":[\"one\",\"two\"],\"cleanFirst\":true,\"verbose\":true,\"nativeToolOptions\":[\"-d\",\"explain\"]}]}\n"
+  }
+ },
+ {
+  "name": "pd-build-cli-target-overrides",
+  "argv": [
+   "--build",
+   "--preset",
+   "b",
+   "--target",
+   "cli"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"jobs\":3,\"targets\":[\"one\",\"two\"],\"cleanFirst\":true,\"verbose\":true,\"nativeToolOptions\":[\"-d\",\"explain\"]}]}\n"
+  }
+ },
+ {
+  "name": "pd-build-cleanfirst-false",
+  "argv": [
+   "--build",
+   "--preset",
+   "b"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"jobs\":3,\"targets\":[\"one\",\"two\"],\"cleanFirst\":false,\"verbose\":true,\"nativeToolOptions\":[\"-d\",\"explain\"]}]}\n"
+  }
+ },
+ {
+  "name": "pd-build-inherit-configure-env",
+  "argv": [
+   "--build",
+   "--preset",
+   "b"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"CFENV\":\"configure\"}}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"environment\":{\"BENV\":\"build\"},\"inheritConfigureEnvironment\":true}]}\n"
+  }
+ },
+ {
+  "name": "pd-build-no-inherit-configure-env",
+  "argv": [
+   "--build",
+   "--preset",
+   "b"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"CFENV\":\"configure\"}}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"environment\":{\"BENV\":\"build\"},\"inheritConfigureEnvironment\":false}]}\n"
+  }
+ },
+ {
+  "name": "pd-build-resolve-only-preset",
+  "argv": [
+   "--build",
+   "--preset",
+   "b"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"resolvePackageReferences\":\"only\"}]}\n"
+  }
+ },
+ {
+  "name": "pd-build-hidden-error",
+  "argv": [
+   "--build",
+   "--preset",
+   "b"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"jobs\":3,\"targets\":[\"one\",\"two\"],\"cleanFirst\":true,\"verbose\":true,\"nativeToolOptions\":[\"-d\",\"explain\"],\"hidden\":true}]}\n"
+  }
+ },
+ {
+  "name": "pd-build-disabled-error",
+  "argv": [
+   "--build",
+   "--preset",
+   "b"
+  ],
+  "files": {
+   "b/CMakeCache.txt": "CMAKE_GENERATOR:INTERNAL=Ninja\nCMAKE_PROJECT_NAME:STATIC=p\nCMAKE_MAKE_PROGRAM:FILEPATH={work}/b/fake-ninja\n",
+   "b/fake-ninja": {
+    "mode": "755",
+    "text": "#!/bin/sh\nprintf \"dir=%s\\n\" \"$(pwd)\"\nprintf \"arg<%s>\\n\" \"$@\"\nprintf \"env=<%s>\\n\" \"$BENV$CFENV\"\n"
+   },
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"jobs\":3,\"targets\":[\"one\",\"two\"],\"cleanFirst\":true,\"verbose\":true,\"nativeToolOptions\":[\"-d\",\"explain\"],\"condition\":false}]}\n"
+  }
+ },
+ {
+  "name": "pd-configure-then-build-preset",
+  "steps": [
+   {
+    "argv": [
+     "--preset",
+     "c"
+    ]
+   },
+   {
+    "argv": [
+     "--build",
+     "--preset",
+     "b"
+    ]
+   }
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p C)\nadd_executable(p main.c)\n",
+   "main.c": "int main(void){return 0}\n",
+   "CMakePresets.json": "{\"version\":9,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\",\"targets\":[\"p\"]}]}\n"
+  },
+  "inspect": [
+   "b/p"
+  ]
+ },
+ {
+  "name": "pd-ctest-showonly-filter",
+  "steps": [
+   {
+    "argv": [
+     "--preset",
+     "c"
+    ]
+   },
+   {
+    "argv": [
+     "{work}/ctestwrap",
+     "--preset",
+     "t"
+    ]
+   }
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nenable_testing()\nadd_test(NAME pass COMMAND \"${CMAKE_COMMAND}\" -E echo pass)\nadd_test(NAME other COMMAND \"${CMAKE_COMMAND}\" -E echo other)\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"testPresets\":[{\"name\":\"t\",\"configurePreset\":\"c\",\"filter\":{\"include\":{\"name\":\"^pass$\"}},\"output\":{\"verbosity\":\"verbose\"},\"execution\":{\"jobs\":2,\"showOnly\":\"json-v1\",\"noTestsAction\":\"error\"}}]}\n",
+   "ctestwrap": {
+    "mode": "755",
+    "text": "#!/bin/sh\ncmake=\"{cmake}\"\nexec \"${cmake%/*}/ctest\" \"$@\"\n"
+   }
+  }
+ },
+ {
+  "name": "pd-ctest-showonly-human-exclude",
+  "steps": [
+   {
+    "argv": [
+     "--preset",
+     "c"
+    ]
+   },
+   {
+    "argv": [
+     "{work}/ctestwrap",
+     "--preset",
+     "t"
+    ]
+   }
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nenable_testing()\nadd_test(NAME pass COMMAND \"${CMAKE_COMMAND}\" -E echo pass)\nadd_test(NAME other COMMAND \"${CMAKE_COMMAND}\" -E echo other)\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"testPresets\":[{\"name\":\"t\",\"configurePreset\":\"c\",\"filter\":{\"exclude\":{\"name\":\"pass\"}},\"execution\":{\"showOnly\":\"human\"}}]}\n",
+   "ctestwrap": {
+    "mode": "755",
+    "text": "#!/bin/sh\ncmake=\"{cmake}\"\nexec \"${cmake%/*}/ctest\" \"$@\"\n"
+   }
+  }
+ },
+ {
+  "name": "pd-ctest-output-junit-quiet",
+  "steps": [
+   {
+    "argv": [
+     "--preset",
+     "c"
+    ]
+   },
+   {
+    "argv": [
+     "{work}/ctestwrap",
+     "--preset",
+     "t"
+    ]
+   }
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nenable_testing()\nadd_test(NAME pass COMMAND \"${CMAKE_COMMAND}\" -E echo pass)\nadd_test(NAME other COMMAND \"${CMAKE_COMMAND}\" -E echo other)\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"testPresets\":[{\"name\":\"t\",\"configurePreset\":\"c\",\"output\":{\"quiet\":true,\"outputJUnitFile\":\"${sourceDir}/junit.xml\"},\"execution\":{\"showOnly\":\"human\"}}]}\n",
+   "ctestwrap": {
+    "mode": "755",
+    "text": "#!/bin/sh\ncmake=\"{cmake}\"\nexec \"${cmake%/*}/ctest\" \"$@\"\n"
+   }
+  },
+  "inspect": [
+   "junit.xml"
+  ]
+ },
+ {
+  "name": "pd-cpack-package-preset",
+  "steps": [
+   {
+    "argv": [
+     "--preset",
+     "c"
+    ]
+   },
+   {
+    "argv": [
+     "{work}/cpackwrap",
+     "--preset",
+     "pkg"
+    ]
+   }
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nfile(WRITE \"${CMAKE_CURRENT_BINARY_DIR}/hello.txt\" \"hello\\n\")\ninstall(FILES \"${CMAKE_CURRENT_BINARY_DIR}/hello.txt\" DESTINATION share/p)\nset(CPACK_GENERATOR TGZ)\ninclude(CPack)\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"packagePresets\":[{\"name\":\"pkg\",\"configurePreset\":\"c\",\"packageName\":\"presetpkg\",\"packageVersion\":\"1.2.3\",\"packageDirectory\":\"${sourceDir}/pkgs\",\"generators\":[\"TGZ\"],\"output\":{\"verbose\":false},\"variables\":{\"CPACK_PACKAGE_FILE_NAME\":\"presetpkg-1.2.3\"}}]}\n",
+   "cpackwrap": {
+    "mode": "755",
+    "text": "#!/bin/sh\ncmake=\"{cmake}\"\nexec \"${cmake%/*}/cpack\" \"$@\"\n"
+   }
+  },
+  "inspect": [
+   "pkgs"
+  ]
+ },
+ {
+  "name": "pd-workflow-configure-build",
+  "argv": [
+   "--workflow",
+   "--preset",
+   "w"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p C)\nadd_executable(p main.c)\n",
+   "main.c": "int main(void){return 0}\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\"}],\"workflowPresets\":[{\"name\":\"w\",\"steps\":[{\"type\":\"configure\",\"name\":\"c\"},{\"type\":\"build\",\"name\":\"b\"}]}]}\n"
+  },
+  "inspect": [
+   "b/p"
+  ]
+ },
+ {
+  "name": "pd-workflow-all-step-kinds",
+  "argv": [
+   "--workflow",
+   "--preset",
+   "w"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p C)\nadd_executable(p main.c)\nenable_testing()\nadd_test(NAME pass COMMAND \"${CMAKE_COMMAND}\" -E echo pass)\ninstall(TARGETS p RUNTIME DESTINATION bin)\nset(CPACK_GENERATOR TGZ)\ninclude(CPack)\n",
+   "main.c": "int main(void){return 0}\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"buildPresets\":[{\"name\":\"b\",\"configurePreset\":\"c\"}],\"testPresets\":[{\"name\":\"t\",\"configurePreset\":\"c\",\"execution\":{\"showOnly\":\"human\"}}],\"packagePresets\":[{\"name\":\"pkg\",\"configurePreset\":\"c\",\"generators\":[\"TGZ\"],\"packageDirectory\":\"${sourceDir}/pkgs\"}],\"workflowPresets\":[{\"name\":\"w\",\"steps\":[{\"type\":\"configure\",\"name\":\"c\"},{\"type\":\"build\",\"name\":\"b\"},{\"type\":\"test\",\"name\":\"t\"},{\"type\":\"package\",\"name\":\"pkg\"}]}]}\n"
+  },
+  "inspect": [
+   "pkgs"
+  ]
+ },
+ {
+  "name": "pd-workflow-fresh",
+  "argv": [
+   "--workflow",
+   "--preset",
+   "w",
+   "--fresh"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\n",
+   "b/CMakeCache.txt": "stale\n",
+   "b/marker.txt": "stale\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"workflowPresets\":[{\"name\":\"w\",\"steps\":[{\"type\":\"configure\",\"name\":\"c\"}]}]}\n"
+  },
+  "inspect": [
+   "b/marker.txt"
+  ]
+ },
+ {
+  "name": "pd-workflow-missing-step",
+  "argv": [
+   "--workflow",
+   "--preset",
+   "w"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\n",
+   "CMakePresets.json": "{\"version\":10,\"configurePresets\":[{\"name\":\"c\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\"}],\"workflowPresets\":[{\"name\":\"w\",\"steps\":[{\"type\":\"configure\",\"name\":\"missing\"}]}]}\n"
+  }
+ }
+]

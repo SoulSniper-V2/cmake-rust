@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_compile(OK PROJECT inner SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/inner BINARY_DIR ${CMAKE_BINARY_DIR}/inner-build TARGET tool OUTPUT_VARIABLE out)
+message(STATUS "ok=${OK}")
+string(REGEX MATCHALL "tool[^\n]*" pieces "${out}")
+message(STATUS "pieces=[${pieces}]")

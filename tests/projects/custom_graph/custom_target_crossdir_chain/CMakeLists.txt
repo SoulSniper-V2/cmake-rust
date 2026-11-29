@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(custom_target_crossdir_chain NONE)
+add_subdirectory(gen)
+add_subdirectory(middle)
+add_subdirectory(final)

@@ -1,0 +1,1 @@
+#define TRIGGER_VALUE 1

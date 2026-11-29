@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckStructHasMember)
+check_struct_has_member("struct stat" st_size "sys/types.h;sys/stat.h" HAVE_STAT_ST_SIZE)
+check_struct_has_member("struct tm" tm_year "time.h" HAVE_TM_YEAR)
+check_struct_has_member("struct stat" no_member "sys/types.h;sys/stat.h" HAVE_STAT_NO_MEMBER)
+message(STATUS "stat=${HAVE_STAT_ST_SIZE} tm=${HAVE_TM_YEAR} no=${HAVE_STAT_NO_MEMBER}")

@@ -1,0 +1,5 @@
+add_custom_command(OUTPUT generated.txt
+  COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/input.txt generated.txt
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/input.txt
+  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  VERBATIM)

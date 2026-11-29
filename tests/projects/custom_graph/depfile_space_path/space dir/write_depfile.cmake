@@ -1,0 +1,6 @@
+set(OUT "out dir/out file.txt")
+set(DEPFILE "out dir/dep file.d")
+file(WRITE "${OUT}" "${MARK}\n")
+string(REPLACE " " "\\ " esc_out "${OUT}")
+string(REPLACE " " "\\ " esc_dep "${DEP}")
+file(WRITE "${DEPFILE}" "${esc_out}: ${esc_dep}\n")

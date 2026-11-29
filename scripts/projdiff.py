@@ -10,6 +10,15 @@ CMakeLists.txt (and sources). Optional files in the case directory:
   generator.txt  the generator to configure with (default: Ninja)
   build.txt    if present, run `<make-program>` after configure and compare
                the build exit code and the set of produced files
+  build-content.txt  optional build-tree-relative files whose post-build
+               bytes are compared as text
+  rebuild.txt  optional rebuild scenarios, one per line.  `touch <path>`
+               touches a source file, `touch-build <path>` a build file,
+               `rm-build <path>` removes a build file, `target <name>` and
+               `config <name>` select later build invocations, and `build`
+               only re-runs the selected build.  After every operation the
+               verbose serial build output and a final no-op rebuild are
+               compared.
   ctest.txt    if present, run the oracle's ctest in both trees and compare
                the pass/fail summary; its lines are extra ctest arguments
 Generated files compared (when present on either side): every *.ninja file
@@ -58,7 +67,37 @@ def normalize(text, work, binary):
     # names (mkdtemp / cmSystemTools::RandomNumber).
     text = re.sub(r"TryCompile-[0-9A-Za-z]+", "TryCompile-<RAND>", text)
     text = re.sub(r"cmTC_[0-9a-f]+", "cmTC_<RAND>", text)
+    # Configure-log compiler output mentions gcc/nvcc temporary files.
+    text = re.sub(r"/tmp/cc[A-Za-z0-9]{6}\.", "/tmp/cc<TMP>.", text)
+    text = re.sub(r"tmpxft_[0-9a-f]+", "tmpxft_<TMP>", text)
     return text
+
+
+def normalize_configure_log(text):
+    """Normalize inherently parallel try-compile build output in configure logs."""
+    text = re.sub(r"(?m)\[\d+/\d+\]", "[N/N]", text)
+    lines = text.split("\n")
+    out = []
+    compile_line = re.compile(r"^(\s*)\[N/N\].*\s-c(?:\s|$)")
+    i = 0
+    while i < len(lines):
+        match = compile_line.match(lines[i])
+        if not match:
+            out.append(lines[i])
+            i += 1
+            continue
+        indent = match.group(1)
+        j = i
+        group = []
+        while j < len(lines):
+            next_match = compile_line.match(lines[j])
+            if not next_match or next_match.group(1) != indent:
+                break
+            group.append(lines[j])
+            j += 1
+        out.extend(sorted(group))
+        i = j
+    return "\n".join(out)
 
 
 def gather(build_dir):
@@ -79,7 +118,8 @@ def gather(build_dir):
         if not path.is_file():
             continue
         if (name.endswith(".ninja") or name in ("CMakeCache.txt", "CTestTestfile.cmake", "clean_additional.cmake",
-                     "cmake_install.cmake", "compile_commands.json", "FortranDependInfo.json", "CXXDependInfo.json",
+                     "cmake_install.cmake", "compile_commands.json", "CMakeConfigureLog.yaml",
+                     "FortranDependInfo.json", "CXXDependInfo.json",
                      "AutogenInfo.json", "InstallScripts.json", "TargetDirectories.txt",
                      "Labels.json", "Labels.txt",
                      # Unix Makefiles generator output.
@@ -125,6 +165,88 @@ def sort_makefile2_target_depends(text):
     return "\n".join(out)
 
 
+def produced_files(build):
+    return "\n".join(sorted(p.relative_to(build).as_posix() for p in build.rglob("*")
+                             if p.is_file() and "CMakeFiles" not in p.parts and not p.name.startswith(".ninja")))
+
+
+def build_invocation(generator, build, target="", config="", verbose=False):
+    if generator in ("Unix Makefiles", "MinGW Makefiles"):
+        command = ["make", "-C", str(build)]
+        if verbose:
+            command += ["-j1", "VERBOSE=1"]
+        else:
+            command += ["-j4"]
+        if target:
+            command.append(target)
+    else:
+        command = ["ninja", "-C", str(build)]
+        if verbose:
+            command += ["-j1", "-v"]
+        else:
+            command += ["-j4"]
+        if generator == "Ninja Multi-Config" and config:
+            command += ["-f", f"build-{config}.ninja"]
+        if target:
+            command.append(target)
+    return command
+
+
+def run_build(generator, build, env, work, target="", config="", verbose=False):
+    return subprocess.run(build_invocation(generator, build, target, config, verbose),
+                          cwd=work, env=env, capture_output=True, timeout=1800)
+
+
+def record_build(result, key, proc, build):
+    result[f"{key}.exit"] = str(proc.returncode)
+    result[f"{key}.stdout"] = proc.stdout.decode(errors="replace")
+    result[f"{key}.stderr"] = proc.stderr.decode(errors="replace")
+    result[f"{key}.outputs"] = produced_files(build)
+
+
+def safe_child(root, relative):
+    path = Path(relative)
+    if path.is_absolute() or ".." in path.parts:
+        raise ValueError(f"unsafe rebuild path {relative!r}")
+    return root / path
+
+
+def run_rebuild_scenarios(result, case, generator, build, env, work, src):
+    # A verbose serial build is deterministic and its output is effectively
+    # the rebuild command list (plus the shell's own tracing/output).
+    proc = run_build(generator, build, env, work, verbose=True)
+    record_build(result, "rebuild.initial-noop", proc, build)
+    target, config = "", ""
+    step = 0
+    for raw in (case / "rebuild.txt").read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        op, _, argument = line.partition(" ")
+        argument = argument.strip()
+        if op == "target":
+            target = argument
+            continue
+        if op == "config":
+            config = argument
+            continue
+        step += 1
+        if op == "touch":
+            safe_child(src, argument).touch()
+        elif op == "touch-src":
+            safe_child(src, argument).touch()
+        elif op == "touch-build":
+            safe_child(build, argument).touch()
+        elif op == "rm-build":
+            safe_child(build, argument).unlink()
+        elif op != "build":
+            raise ValueError(f"unknown rebuild operation {op!r} in {case}")
+        proc = run_build(generator, build, env, work, target, config, verbose=True)
+        record_build(result, f"rebuild.step{step}-{op}", proc, build)
+    proc = run_build(generator, build, env, work, target, config, verbose=True)
+    record_build(result, "rebuild.final-noop", proc, build)
+
+
 def run_side(binary, case, work):
     src = work / "src"
     shutil.copytree(case, src, symlinks=True)
@@ -163,6 +285,8 @@ def run_side(binary, case, work):
             text = re.sub(r"# It was generated by CMake: .*", "# It was generated by CMake: <CMAKE>", text)
         if rel == "CMakeFiles/Makefile2":
             text = sort_makefile2_target_depends(text)
+        if rel == "CMakeFiles/CMakeConfigureLog.yaml":
+            text = normalize_configure_log(text)
         result[f"file:{rel}"] = text
     reply = build / ".cmake/api/v1/reply"
     if reply.is_dir():
@@ -177,14 +301,17 @@ def run_side(binary, case, work):
             text = path.read_text()
             result[f"fileapi:{key}"] = re.sub(r'"jsonFile" ?: "[^"]*"', '"jsonFile" : "<HASH>"', text)
     if (case / "build.txt").exists() and proc.returncode == 0:
-        if generator in ("Unix Makefiles", "MinGW Makefiles"):
-            b = subprocess.run(["make", "-C", str(build)], cwd=work, env=env, capture_output=True, timeout=1800)
-        else:
-            b = subprocess.run(["ninja", "-C", str(build)], cwd=work, env=env, capture_output=True, timeout=1800)
+        b = run_build(generator, build, env, work)
         result["build.exit"] = str(b.returncode)
-        produced = sorted(p.relative_to(build).as_posix() for p in build.rglob("*")
-                          if p.is_file() and "CMakeFiles" not in p.parts and not p.name.startswith(".ninja"))
-        result["build.outputs"] = "\n".join(produced)
+        result["build.outputs"] = produced_files(build)
+        content_file = case / "build-content.txt"
+        if content_file.exists():
+            for rel in content_file.read_text().splitlines():
+                if rel.strip():
+                    path = safe_child(build, rel.strip())
+                    result[f"build-content:{rel.strip()}"] = path.read_text(errors="replace") if path.exists() else "<missing>"
+        if b.returncode == 0 and (case / "rebuild.txt").exists():
+            run_rebuild_scenarios(result, case, generator, build, env, work, src)
         # The merged build databases at the top of the build tree.
         for merged in sorted(build.glob("build_database*.json")):
             result[f"file:{merged.name}"] = merged.read_text()

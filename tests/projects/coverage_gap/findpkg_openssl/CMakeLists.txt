@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_openssl C)
+find_package(OpenSSL REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE OpenSSL::SSL OpenSSL::Crypto)

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findcfg_expat C)
+find_package(expat CONFIG REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE expat::expat)

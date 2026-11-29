@@ -48,8 +48,14 @@ impl Filter {
     }
 }
 
-/// `cmRuntimeDependencyArchive` merged with `cmBinUtilsLinuxELFLinker`
-/// and its objdump/ldconfig tools (Linux-only port).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkerKind {
+    LinuxElf,
+    WindowsPe,
+}
+
+/// `cmRuntimeDependencyArchive` merged with the platform linkers and their
+/// objdump/dumpbin/ldconfig tools.
 struct Archive<'a> {
     interp: &'a mut Interp,
     search_directories: Vec<String>,
@@ -65,7 +71,8 @@ struct Archive<'a> {
     rpaths: BTreeMap<String, Vec<String>>,
     ldconfig_paths: Vec<String>,
     machine: u16,
-    objdump: Vec<String>,
+    linker_kind: LinkerKind,
+    pe_tool: String,
     error: String,
 }
 
@@ -110,8 +117,13 @@ impl Archive<'_> {
 
     /// `cmBinUtilsLinuxELFObjdumpGetRuntimeDependenciesTool::GetFileInfo`.
     fn get_file_info(&mut self, file: &str) -> Option<(Vec<String>, Vec<String>, Vec<String>)> {
-        let mut command = Command::new(&self.objdump[0]);
-        command.args(&self.objdump[1..]).arg("-p").arg(file);
+        let command_prefix = get_dependencies_command(self.interp, "objdump");
+        if command_prefix.is_empty() {
+            self.set_error("Could not find objdump");
+            return None;
+        }
+        let mut command = Command::new(&command_prefix[0]);
+        command.args(&command_prefix[1..]).arg("-p").arg(file);
         let output = match command.output() {
             Ok(output) => output,
             Err(_) => {
@@ -180,9 +192,13 @@ impl Archive<'_> {
         true
     }
 
-    /// `cmBinUtilsLinuxELFLinker::ScanDependencies` (outer entry, ELF check
-    /// plus the machine-consistency rule).
+    /// Platform linker `ScanDependencies` outer entry. The ELF linker checks
+    /// the file format and machine consistency; the Windows PE linker accepts
+    /// the path and lets its dependency tool diagnose unreadable input.
     fn scan_dependencies_entry(&mut self, file: &str) -> bool {
+        if self.linker_kind == LinkerKind::WindowsPe {
+            return self.scan_windows_dependencies(file);
+        }
         let elf = Elf::open(file);
         if !elf.is_valid() {
             return false;
@@ -267,6 +283,149 @@ impl Archive<'_> {
         }
         true
     }
+
+    /// `cmBinUtilsWindowsPE{Objdump,Dumpbin}GetRuntimeDependenciesTool::GetFileInfo`.
+    fn get_windows_file_info(&mut self, file: &str) -> Option<Vec<String>> {
+        let tool = self.pe_tool.clone();
+        let command_prefix = get_dependencies_command(self.interp, &tool);
+        if command_prefix.is_empty() {
+            self.set_error(format!("Could not find {tool}"));
+            return None;
+        }
+        let mut command = Command::new(&command_prefix[0]);
+        command.args(&command_prefix[1..]);
+        command.arg(if tool == "dumpbin" {
+            "/dependents"
+        } else {
+            "-p"
+        });
+        command.arg(file);
+        let output = match command.output() {
+            Ok(output) => output,
+            Err(_) => {
+                self.set_error(format!("Failed to start {tool} process for:\n  {file}"));
+                return None;
+            }
+        };
+        let mut needed = Vec::new();
+        for line in String::from_utf8_lossy(&output.stdout).split('\n') {
+            if tool == "dumpbin" {
+                // "^    ([^\n]*\.[Dd][Ll][Ll])\r$"
+                if let Some(line) = line.strip_suffix('\r')
+                    && let Some(rest) = line.strip_prefix("    ")
+                    && rest.to_ascii_lowercase().ends_with(".dll")
+                {
+                    needed.push(rest.to_owned());
+                }
+            } else {
+                // "^[\t ]*DLL Name: ([^\n]*\.[Dd][Ll][Ll])$". Unlike the
+                // dumpbin reader, upstream uses cmSystemTools::GetLineFromStream
+                // here, which strips a trailing carriage return before matching.
+                let text = line.strip_suffix('\r').unwrap_or(line);
+                let text = text.trim_start_matches(['\t', ' ']);
+                if let Some(rest) = text.strip_prefix("DLL Name: ")
+                    && rest.to_ascii_lowercase().ends_with(".dll")
+                {
+                    needed.push(rest.to_owned());
+                }
+            }
+        }
+        if !output.status.success() {
+            self.set_error(format!("Failed to run {tool} on:\n  {file}"));
+            return None;
+        }
+        Some(needed)
+    }
+
+    /// `cmBinUtilsWindowsPELinker::ResolveDependency`.
+    fn resolve_windows_dependency(&self, name: &str, origin: &str) -> Option<String> {
+        let mut dirs = Vec::new();
+        dirs.push(origin.to_owned());
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::SystemInformation::{
+                GetSystemDirectoryA, GetWindowsDirectoryA,
+            };
+            // SAFETY: the buffers are writable for MAX_PATH bytes and the
+            // returned lengths are documented to exclude the NUL terminator.
+            unsafe {
+                let mut system = [0u8; 260];
+                let len = GetSystemDirectoryA(system.as_mut_ptr().cast(), system.len() as u32);
+                if len > 0 && (len as usize) < system.len() {
+                    dirs.push(String::from_utf8_lossy(&system[..len as usize]).into_owned());
+                }
+                let mut windows = [0u8; 260];
+                let len = GetWindowsDirectoryA(windows.as_mut_ptr().cast(), windows.len() as u32);
+                if len > 0 && (len as usize) < windows.len() {
+                    dirs.push(String::from_utf8_lossy(&windows[..len as usize]).into_owned());
+                }
+            }
+        }
+        dirs.extend(self.search_directories.iter().cloned());
+        for search_path in dirs {
+            let path = format!("{search_path}/{name}");
+            if path_exists(&path) {
+                return Some(path);
+            }
+        }
+        None
+    }
+
+    /// `_WIN32` `ReplaceWithActualNameCasing`: consult the parent directory
+    /// for the exact casing recorded on disk. Failure leaves the path unchanged.
+    fn actual_name_casing(path: String) -> String {
+        if !cfg!(windows) {
+            return path;
+        }
+        let parent = filename_path(&path);
+        let Some(name) = path.rsplit(['/', '\\']).next() else {
+            return path;
+        };
+        if let Ok(entries) = std::fs::read_dir(&parent) {
+            for entry in entries.flatten() {
+                let actual = entry.file_name().to_string_lossy().into_owned();
+                if actual.eq_ignore_ascii_case(name) {
+                    return format!("{parent}/{actual}");
+                }
+            }
+        }
+        path
+    }
+
+    /// `cmBinUtilsWindowsPELinker::ScanDependencies`.
+    fn scan_windows_dependencies(&mut self, file: &str) -> bool {
+        let Some(needed) = self.get_windows_file_info(file) else {
+            return false;
+        };
+        let origin = filename_path(file);
+        for lib in needed {
+            let lower = lib.to_ascii_lowercase();
+            if self.is_pre_excluded(&lower) {
+                continue;
+            }
+            if let Some(path) = self.resolve_windows_dependency(&lower, &origin) {
+                if !self.is_post_excluded(&path) {
+                    let path = Self::actual_name_casing(path);
+                    let entry = self.resolved_paths.entry(lib.clone()).or_default();
+                    let mut unique = true;
+                    for other in entry.iter() {
+                        if same_file(&path, other) {
+                            unique = false;
+                            break;
+                        }
+                    }
+                    entry.insert(path.clone());
+                    self.rpaths.entry(path.clone()).or_default();
+                    if unique && !self.scan_windows_dependencies(&path) {
+                        return false;
+                    }
+                }
+            } else {
+                self.unresolved_paths.insert(lib);
+            }
+        }
+        true
+    }
 }
 
 /// `cmLDConfigLDConfigTool::GetLDConfigPaths`.
@@ -321,9 +480,9 @@ fn ldconfig_paths(interp: &Interp, error: &mut String) -> Option<Vec<String>> {
     Some(paths)
 }
 
-/// `cmRuntimeDependencyArchive::GetGetRuntimeDependenciesCommand`
-/// restricted to the objdump path: `CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND`,
-/// `CMAKE_OBJDUMP`, then a program search for `objdump`.
+/// `cmRuntimeDependencyArchive::GetGetRuntimeDependenciesCommand`:
+/// `CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND`, `CMAKE_OBJDUMP` for objdump,
+/// then kwsys `SystemTools::FindProgram`'s PATH search.
 fn get_dependencies_command(interp: &Interp, search: &str) -> Vec<String> {
     let mut tool_command = interp.get_safe("CMAKE_GET_RUNTIME_DEPENDENCIES_COMMAND");
     if tool_command.is_empty() && search == "objdump" {
@@ -332,11 +491,36 @@ fn get_dependencies_command(interp: &Interp, search: &str) -> Vec<String> {
     if !tool_command.is_empty() {
         return crate::util::expand_list(&tool_command, false);
     }
+    // kwsys tries `.com` and then `.exe` before the exact name on Windows
+    // when the requested program has no four-character extension suffix.
+    // Batch files are not executable programs for this lookup.
+    let mut names = Vec::new();
+    let bytes = search.as_bytes();
+    if cfg!(windows) && (bytes.len() <= 3 || bytes[bytes.len() - 4] != b'.') {
+        names.push(format!("{search}.com"));
+        names.push(format!("{search}.exe"));
+    }
+    names.push(search.to_owned());
+    // FindProgram probes the bare name relative to the working directory
+    // before walking PATH.
+    for name in &names {
+        if crate::platform::file_is_executable(name) {
+            return vec![crate::util::collapse_full_path(name, "")];
+        }
+    }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            let candidate = dir.join(search);
-            if candidate.is_file() {
-                return vec![candidate.to_string_lossy().into_owned()];
+            // FindProgram strips quotes from Windows PATH elements.
+            #[cfg(windows)]
+            let dir = std::path::PathBuf::from(dir.to_string_lossy().replace('"', ""));
+            for name in &names {
+                let candidate = dir.join(name);
+                if crate::platform::file_is_executable(&candidate.to_string_lossy()) {
+                    return vec![crate::util::collapse_full_path(
+                        &candidate.to_string_lossy(),
+                        "",
+                    )];
+                }
             }
         }
     }
@@ -400,39 +584,58 @@ pub(super) fn get_runtime_dependencies(interp: &mut Interp, args: &[String]) -> 
         }
         .to_owned();
     }
-    if platform != "linux+elf" {
-        return Err(fatal(
-            interp,
-            &format!("file Invalid value for CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM: {platform}"),
-        ));
-    }
+    let linker_kind = match platform.as_str() {
+        "linux+elf" => LinkerKind::LinuxElf,
+        "windows+pe" => LinkerKind::WindowsPe,
+        _ => {
+            return Err(fatal(
+                interp,
+                &format!(
+                    "file Invalid value for CMAKE_GET_RUNTIME_DEPENDENCIES_PLATFORM: {platform}"
+                ),
+            ));
+        }
+    };
     let mut tool = interp.get_safe("CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL");
-    if tool.is_empty() {
+    if linker_kind == LinkerKind::WindowsPe && tool.is_empty() {
+        // cmBinUtilsWindowsPELinker::Prepare: prefer dumpbin when its
+        // command is discoverable, otherwise select objdump. Command lookup
+        // remains lazy; dependency tools are started only while scanning.
+        tool = if get_dependencies_command(interp, "dumpbin").is_empty() {
+            "objdump".to_owned()
+        } else {
+            "dumpbin".to_owned()
+        };
+    } else if tool.is_empty() {
         tool = "objdump".to_owned();
     }
-    if tool != "objdump" {
+    let valid_tool = match linker_kind {
+        LinkerKind::LinuxElf => tool == "objdump",
+        LinkerKind::WindowsPe => matches!(tool.as_str(), "objdump" | "dumpbin"),
+    };
+    if !valid_tool {
         return Err(fatal(
             interp,
             &format!("file Invalid value for CMAKE_GET_RUNTIME_DEPENDENCIES_TOOL: {tool}"),
         ));
     }
-    let mut ldconfig_tool = interp.get_safe("CMAKE_LDCONFIG_TOOL");
-    if ldconfig_tool.is_empty() {
-        ldconfig_tool = "ldconfig".to_owned();
-    }
-    if ldconfig_tool != "ldconfig" {
-        return Err(fatal(
-            interp,
-            &format!("file Invalid value for CMAKE_LDCONFIG_TOOL: {ldconfig_tool}"),
-        ));
-    }
-    let mut error = String::new();
-    let Some(ldconfig_paths) = ldconfig_paths(interp, &mut error) else {
-        return Err(fatal(interp, &format!("file {error}")));
-    };
-    let objdump = get_dependencies_command(interp, "objdump");
-    if objdump.is_empty() {
-        return Err(fatal(interp, "file Could not find objdump"));
+    let mut ldconfig_paths = Vec::new();
+    if linker_kind == LinkerKind::LinuxElf {
+        let mut ldconfig_tool = interp.get_safe("CMAKE_LDCONFIG_TOOL");
+        if ldconfig_tool.is_empty() {
+            ldconfig_tool = "ldconfig".to_owned();
+        }
+        if ldconfig_tool != "ldconfig" {
+            return Err(fatal(
+                interp,
+                &format!("file Invalid value for CMAKE_LDCONFIG_TOOL: {ldconfig_tool}"),
+            ));
+        }
+        let mut error = String::new();
+        let Some(paths) = self::ldconfig_paths(interp, &mut error) else {
+            return Err(fatal(interp, &format!("file {error}")));
+        };
+        ldconfig_paths = paths;
     }
 
     let mut archive = Archive {
@@ -465,7 +668,8 @@ pub(super) fn get_runtime_dependencies(interp: &mut Interp, args: &[String]) -> 
         rpaths: BTreeMap::new(),
         ldconfig_paths,
         machine: 0,
-        objdump,
+        linker_kind,
+        pe_tool: tool,
         error: String::new(),
         interp,
     };

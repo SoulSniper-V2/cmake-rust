@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_compile(OK SOURCE_FROM_CONTENT ok.c "int main(void){return 0;}\n" COPY_FILE ${CMAKE_BINARY_DIR}/missing-parent/copied COPY_FILE_ERROR copyerr)
+message(STATUS "ok=${OK} copyerr=[${copyerr}]")
+try_compile(BAD SOURCE_FROM_CONTENT bad.c "int main(void){syntax error}\n" COPY_FILE ${CMAKE_BINARY_DIR}/badcopy COPY_FILE_ERROR badcopyerr)
+message(STATUS "bad=${BAD} badcopyerr=[${badcopyerr}]")

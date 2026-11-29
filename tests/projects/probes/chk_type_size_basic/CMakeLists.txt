@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckTypeSize)
+check_type_size(size_t SIZEOF_SIZE_T LANGUAGE C)
+check_type_size("long long" SIZEOF_LONG_LONG LANGUAGE C)
+check_type_size("struct missing_type" SIZEOF_MISSING LANGUAGE C)
+message(STATUS "size=${SIZEOF_SIZE_T} have=${HAVE_SIZEOF_SIZE_T} ll=${SIZEOF_LONG_LONG} missing=[${SIZEOF_MISSING}] havemissing=${HAVE_SIZEOF_MISSING}")
+message(STATUS "code=[${SIZEOF_SIZE_T_CODE}]")
