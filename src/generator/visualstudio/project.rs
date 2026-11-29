@@ -607,10 +607,26 @@ impl<'a> ProjectWriter<'a> {
         let objects_file = format!("{object_dir}/objects.txt");
         let mut list = String::new();
         if info.windows_export_all_symbols {
-            for source in target::sources(&ctx, target, config).iter() {
+            let sources = target::sources(&ctx, target, config);
+            let mut counts = std::collections::HashMap::new();
+            for source in sources
+                .iter()
+                .filter(|source| source.kind == target::SourceKind::ObjectSource)
+            {
+                let name = visual_studio_object_name(&ctx, source);
+                *counts.entry(name.to_ascii_lowercase()).or_insert(0usize) += 1;
+            }
+            for source in sources.iter() {
                 let object = match source.kind {
                     target::SourceKind::ObjectSource => {
-                        format!("{object_dir}{}", source.object_name)
+                        let mut name = visual_studio_object_name(&ctx, source);
+                        if counts
+                            .get(&name.to_ascii_lowercase())
+                            .is_some_and(|count| *count > 1)
+                        {
+                            name = source.object_name.clone();
+                        }
+                        format!("{object_dir}{name}")
                     }
                     target::SourceKind::ExternalObject => source.path.clone(),
                     _ => continue,
@@ -665,26 +681,31 @@ impl<'a> ProjectWriter<'a> {
         let ctx = self.ctx.for_config(config);
         xml.push_str("    <Link>\n");
         let mut deps = Vec::new();
-        for dep in crate::generator::link::target_graph::direct_depends(&ctx, target).iter() {
-            if let Some(dt) = self.ctx.interp.ext.targets.get(&dep.key)
-                && matches!(
-                    dt.kind,
-                    TargetKind::StaticLibrary
-                        | TargetKind::SharedLibrary
-                        | TargetKind::ModuleLibrary
-                        | TargetKind::ObjectLibrary
-                )
-            {
-                let artifact = if matches!(dt.kind, TargetKind::StaticLibrary) {
-                    ArtifactType::Runtime
+        let language = target::linker_language(&ctx, target, config);
+        if let Some(info) =
+            crate::generator::link::link_information(&ctx, target, config, &language)
+        {
+            for item in info.items.iter() {
+                if item.is_path {
+                    let relative = relative_path(
+                        &self.ctx.interp.makefiles[target.makefile].binary_dir,
+                        &item.value,
+                    );
+                    let path = windows_slashes(&relative);
+                    deps.push(item.formatted(&path));
                 } else {
-                    ArtifactType::Import
-                };
-                let full = target::full_path(&ctx, dt, config, artifact, false);
-                deps.push(windows_slashes(&relative_path(
-                    &self.ctx.interp.makefiles[target.makefile].binary_dir,
-                    &full,
-                )));
+                    let skip = item.target.as_ref().is_some_and(|key| {
+                        self.ctx.interp.ext.targets.get(key).is_some_and(|linked| {
+                            matches!(
+                                linked.kind,
+                                TargetKind::InterfaceLibrary | TargetKind::ObjectLibrary
+                            )
+                        })
+                    });
+                    if !skip {
+                        deps.push(item.value.clone());
+                    }
+                }
             }
         }
         for lib in [
@@ -778,13 +799,15 @@ impl<'a> ProjectWriter<'a> {
             "{}/CMakeLists.txt",
             self.ctx.interp.makefiles[target.makefile].source_dir
         );
-        let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
+        let stamp = format!(
+            "{}/CMakeFiles/generate.stamp",
+            self.ctx.interp.makefiles[target.makefile].binary_dir
+        );
         let command = format!(
-            "{} -S{} -B{} --check-stamp-file {}/CMakeFiles/generate.stamp",
+            "{} -S{} -B{} --check-stamp-file {stamp}",
             windows_slashes(&self.ctx.interp.cmake_command),
             self.ctx.interp.home_source,
             self.ctx.interp.home_binary,
-            self.ctx.interp.home_binary
         );
         let inputs = self.list_inputs(target.makefile);
         let message = format!(
@@ -1040,6 +1063,16 @@ pub enum UtilityRule<'a> {
     },
     #[allow(dead_code)]
     Phantom(std::marker::PhantomData<&'a ()>),
+}
+
+fn visual_studio_object_name(ctx: &GenCtx, source: &target::SourceInfo) -> String {
+    let mut name = crate::util::filename_without_last_extension(&source.path);
+    if let Some(extension) = ctx.interp.langs.output_extension.get(&source.language) {
+        name.push_str(extension);
+    } else {
+        name.push_str(".obj");
+    }
+    name
 }
 
 fn machine(platform: &str) -> &'static str {

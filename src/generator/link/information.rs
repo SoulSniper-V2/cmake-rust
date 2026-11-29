@@ -68,7 +68,7 @@ impl LinkItem {
     }
 
     /// `GetFormattedItem`.
-    fn formatted(&self, path: &str) -> String {
+    pub(crate) fn formatted(&self, path: &str) -> String {
         match &self.feature {
             Some(feature) => feature.decorate(path, path, path, self.is_path),
             None => path.to_owned(),
