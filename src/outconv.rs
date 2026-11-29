@@ -21,6 +21,14 @@ pub const MAKE_UNIX: u32 = FLAG_MAKE | FLAG_IS_UNIX;
 /// (`cmOutputConverter::EscapeForShell` with default arguments).
 pub const NINJA_UNIX: u32 = MAKE_UNIX | FLAG_NINJA;
 
+/// Flags used by the Ninja generator on the host. cmGlobalNinjaGenerator
+/// sets UseWindowsShell in Windows builds, so Shell_Flag_IsUnix is absent.
+pub const NINJA_HOST: u32 = if cfg!(windows) {
+    FLAG_MAKE | FLAG_NINJA
+} else {
+    NINJA_UNIX
+};
+
 fn is_shell_operator(text: &str) -> bool {
     matches!(
         text,

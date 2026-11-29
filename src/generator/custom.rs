@@ -9,7 +9,7 @@ use std::path::Path;
 
 use super::ctx::GenCtx;
 use super::target::{ArtifactType, force_to_relative_path, full_path, target_in_directory};
-use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_UNIX, escape_for_shell};
+use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_HOST, escape_for_shell};
 use crate::state::TargetKind;
 use crate::util::{
     collapse_full_path, expand_list, filename_name, filename_path, is_full_path, is_on_opt,
@@ -661,7 +661,7 @@ impl EvaluatedCommand {
         if self.command_lines.is_empty() {
             return Vec::new();
         }
-        let flags = NINJA_UNIX
+        let flags = NINJA_HOST
             | FLAG_ALLOW_MAKE_VARIABLES
             | if ctx.multi_config {
                 crate::outconv::FLAG_UNESCAPE_NINJA_CONFIGURATION
@@ -673,16 +673,28 @@ impl EvaluatedCommand {
         } else {
             &self.working_directory
         };
+        let converted_directory = if cfg!(windows) {
+            directory.replace('/', "\\")
+        } else {
+            directory.clone()
+        };
+        let cd = if cfg!(windows) { "cd /D" } else { "cd" };
         let mut lines = vec![format!(
-            "cd {}",
-            escape_for_shell(directory, NINJA_UNIX | FLAG_ALLOW_MAKE_VARIABLES)
+            "{} {}",
+            cd,
+            escape_for_shell(&converted_directory, NINJA_HOST | FLAG_ALLOW_MAKE_VARIABLES)
         )];
         for (index, argv) in self.command_lines.iter().enumerate() {
             if argv[0].is_empty() {
                 continue;
             }
-            let mut line = escape_for_shell(&argv[0], flags);
-            self.append_arguments(ctx, index, NINJA_UNIX, &mut line);
+            let program = if cfg!(windows) {
+                argv[0].replace('/', "\\")
+            } else {
+                argv[0].clone()
+            };
+            let mut line = escape_for_shell(&program, flags);
+            self.append_arguments(ctx, index, NINJA_HOST, &mut line);
             lines.push(line);
         }
         lines

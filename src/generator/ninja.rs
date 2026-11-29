@@ -20,6 +20,9 @@ use crate::outconv;
 use crate::state::{CustomCommand, CustomCommandKind, Target, TargetKind};
 use crate::util;
 
+#[cfg(windows)]
+pub const SHELL_NOOP: &str = "cd .";
+#[cfg(not(windows))]
 pub const SHELL_NOOP: &str = ":";
 
 /// cmGlobalCommonGenerator::RemoveUnknownClangTidyExportFixesFiles.
@@ -100,7 +103,16 @@ thread_local! {
 
 /// `cmGlobalNinjaGenerator::EncodePath`.
 pub fn encode_path(path: &str) -> String {
-    encode_literal(path).replace(' ', "$ ").replace(':', "$:")
+    // cmGlobalNinjaGenerator::EncodePath uses the native separator on
+    // Windows unless generating for GCC-on-Windows. The GCC case is handled
+    // by the link-variable conversion below, as in the C++ implementation's
+    // per-rule adjustments.
+    let path = if cfg!(windows) {
+        path.replace('/', "\\")
+    } else {
+        path.to_owned()
+    };
+    encode_literal(&path).replace(' ', "$ ").replace(':', "$:")
 }
 
 /// `cmGlobalNinjaGenerator::EncodeRuleName`.
@@ -399,7 +411,7 @@ impl<'a> NinjaGenerator<'a> {
         let interp = ctx.interp;
         let cmake = outconv::escape_for_shell(
             &interp.cmake_command,
-            outconv::NINJA_UNIX | outconv::FLAG_ALLOW_MAKE_VARIABLES,
+            outconv::NINJA_HOST | outconv::FLAG_ALLOW_MAKE_VARIABLES,
         );
         let make_program = interp
             .cache
@@ -408,7 +420,7 @@ impl<'a> NinjaGenerator<'a> {
             .to_owned();
         let ninja = outconv::escape_for_shell(
             &make_program,
-            outconv::NINJA_UNIX | outconv::FLAG_ALLOW_MAKE_VARIABLES,
+            outconv::NINJA_HOST | outconv::FLAG_ALLOW_MAKE_VARIABLES,
         );
         NinjaGenerator {
             ctx: ctx.clone(),
@@ -472,13 +484,19 @@ impl<'a> NinjaGenerator<'a> {
     /// `cmGlobalNinjaGenerator::ConvertToNinjaPath`.
     pub fn ninja_path(&self, path: &str) -> String {
         let bin = &self.home_binary;
-        if path == bin {
-            return self.output_path(".");
+        let path = if path == bin {
+            self.output_path(".")
+        } else if util::is_subdirectory(path, bin) {
+            self.output_path(&path[bin.len() + 1..])
+        } else {
+            self.output_path(path)
+        };
+        // cmGlobalNinjaGenerator::ConvertToNinjaPath.
+        if cfg!(windows) {
+            path.replace('/', "\\")
+        } else {
+            path
         }
-        if util::is_subdirectory(path, bin) {
-            return self.output_path(&path[bin.len() + 1..]);
-        }
-        self.output_path(path)
     }
 
     /// `cmGlobalNinjaGenerator::ConvertToNinjaAbsPath`.
@@ -486,12 +504,31 @@ impl<'a> NinjaGenerator<'a> {
         util::collapse_full_path(path, &self.home_binary)
     }
 
-    /// `cmOutputConverter::ConvertToOutputFormat(path, SHELL)`.
+    /// `cmOutputConverter::EscapeForShell` with Ninja's host flags.
     pub fn shell(&self, text: &str) -> String {
         outconv::escape_for_shell(
             text,
-            outconv::NINJA_UNIX | outconv::FLAG_ALLOW_MAKE_VARIABLES,
+            outconv::NINJA_HOST | outconv::FLAG_ALLOW_MAKE_VARIABLES,
         )
+    }
+
+    /// `cmOutputConverter::ConvertToOutputFormat(path, SHELL)`.
+    pub fn shell_path(&self, text: &str) -> String {
+        let converted = if cfg!(windows) {
+            text.replace('/', "\\")
+        } else {
+            text.to_owned()
+        };
+        self.shell(&converted)
+    }
+
+    /// The initial working-directory command of a custom command line.
+    pub fn cd_command(&self, directory: &str) -> String {
+        if cfg!(windows) {
+            format!("cd /D {}", self.shell_path(directory))
+        } else {
+            format!("cd {}", self.shell_path(directory))
+        }
     }
 
     pub fn add_rule(&mut self, rule: &Rule) {
@@ -582,12 +619,43 @@ impl<'a> NinjaGenerator<'a> {
         vars.insert("DEP_FILE".into(), depfile_shell);
     }
 
-    /// `cmLocalNinjaGenerator::BuildCommandLine` (Unix).
+    /// `cmLocalNinjaGenerator::BuildCommandLine`.
     pub fn build_command_line(&self, lines: &[String]) -> String {
         if lines.is_empty() {
             return SHELL_NOOP.to_owned();
         }
-        lines.join(" && ")
+        if !cfg!(windows) {
+            return lines.join(" && ");
+        }
+        let needs_cmd = lines.len() > 1 || {
+            let args = crate::util::parse_windows_command_line(&lines[0]);
+            args.iter().any(|arg| arg.starts_with('>'))
+        };
+        let mut command = String::new();
+        if needs_cmd {
+            let comspec = std::env::var("COMSPEC")
+                .ok()
+                .filter(|path| crate::util::is_full_path(path))
+                .unwrap_or_else(|| "cmd.exe".into());
+            command.push_str(&comspec);
+            command.push_str(" /C \"");
+        }
+        for (index, line) in lines.iter().enumerate() {
+            if index != 0 {
+                command.push_str(" && ");
+            }
+            if line.contains("||") {
+                command.push_str("( ");
+                command.push_str(line);
+                command.push_str(" )");
+            } else {
+                command.push_str(line);
+            }
+        }
+        if needs_cmd {
+            command.push('"');
+        }
+        command
     }
 
     // ------------------------------------------------------------------
@@ -1594,7 +1662,7 @@ impl<'a> NinjaGenerator<'a> {
             .filter(|line| !line.is_empty())
             .collect();
         if !real_lines.is_empty() {
-            lines.push(format!("cd {}", self.shell(&binary_dir)));
+            lines.push(self.cd_command(&binary_dir));
             for line in real_lines {
                 // cmCustomCommandGenerator: an executable target named by
                 // argv[0] runs from its build location.
@@ -1610,7 +1678,7 @@ impl<'a> NinjaGenerator<'a> {
                     ),
                     None => line[0].clone(),
                 };
-                let mut command = self.shell(&argv0);
+                let mut command = self.shell_path(&argv0);
                 for arg in &line[1..] {
                     // Make-style variable references like $(ARGS) are dropped
                     // by the Ninja generator.
@@ -4730,7 +4798,7 @@ impl<'a> NinjaGenerator<'a> {
         }
         // After PRE_LINK commands, go back to CMAKE_BINARY_DIR for the link.
         if !pre_link.is_empty() {
-            pre_link.push(format!("cd {}", self.shell(&self.home_binary)));
+            pre_link.push(self.cd_command(&self.home_binary));
         }
         // Maybe create a .def file from the list of objects
         // (GetModuleDefinitionInfo with DefFileGenerated).
@@ -5430,7 +5498,7 @@ impl<'a> NinjaGenerator<'a> {
         } else {
             evaluated.working_directory.as_str()
         };
-        lines.push(format!("cd {}", self.shell(working_directory)));
+        lines.push(self.cd_command(working_directory));
         let launcher = self.custom_launcher(evaluated, makefile);
         for (index, argv) in evaluated.command_lines.iter().enumerate() {
             if argv[0].is_empty() {
@@ -5519,23 +5587,39 @@ impl<'a> NinjaGenerator<'a> {
                     script.push('-');
                     script.push_str(command_config);
                 }
-                script.push_str(".sh");
-                let mut content = String::from("set -e\n\n");
-                for line in lines {
-                    content.push_str(&line.replace("$$", "$"));
-                    content.push('\n');
+                script.push_str(if cfg!(windows) { ".bat" } else { ".sh" });
+                let mut content = if cfg!(windows) {
+                    String::from("@echo off\n")
+                } else {
+                    String::from("set -e\n\n")
+                };
+                for (index, line) in lines.iter().enumerate() {
+                    let line = line.replace("$$", "$");
+                    if cfg!(windows) {
+                        content.push_str(&format!(
+                            "{line} || (set FAIL_LINE={}& goto :ABORT)\n",
+                            index + 2
+                        ));
+                    } else {
+                        content.push_str(&line);
+                        content.push('\n');
+                    }
+                }
+                if cfg!(windows) {
+                    content.push_str("goto :EOF\n:ABORT\nexit /b %FAIL_LINE%\n");
                 }
                 let _ = std::fs::write(&script, &*crate::bytes::encode(&content));
                 let digest = <sha2::Sha256 as sha2::Digest>::digest(content.as_bytes());
                 let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-                return format!(
-                    "/bin/sh {} {}",
-                    self.shell(&self.ninja_path(&script)),
-                    &hash[..16]
-                );
+                let script = format!("{} {}", self.shell(&self.ninja_path(&script)), &hash[..16]);
+                return if cfg!(windows) {
+                    script
+                } else {
+                    format!("/bin/sh {script}")
+                };
             }
         }
-        lines.join(" && ")
+        self.build_command_line(lines)
     }
 
     /// `cmGlobalNinjaGenerator::CCOutputs::Add`.
