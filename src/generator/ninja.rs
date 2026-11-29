@@ -3301,6 +3301,9 @@ impl<'a> NinjaGenerator<'a> {
             build
                 .variables
                 .insert("OBJECT_FILE_DIR".into(), self.shell(&object_file_dir));
+            if let Some(pool) = target.props.get("JOB_POOL_COMPILE") {
+                build.variables.insert("pool".into(), pool.to_owned());
+            }
             self.set_msvc_target_pdb_variable(target, &mut build.variables);
             let mut export_vars = build.variables.clone();
             export_vars.insert("FLAGS".into(), vars.flags_untrimmed.clone());

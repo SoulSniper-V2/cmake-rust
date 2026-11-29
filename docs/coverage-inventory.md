@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 19928 files.
+Case inputs scanned: 19937 files.
 
 ## Summary
 
@@ -14,7 +14,7 @@ Case inputs scanned: 19928 files.
 | `cmake -E` commands | 32 | 32 |
 | Generator expressions | 120 | 121 |
 | Documented properties | 433 | 588 |
-| Documented variables | 419 | 771 |
+| Documented variables | 426 | 771 |
 | Executable long options | 143 | 165 |
 
 ## Language commands
@@ -1292,7 +1292,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `GLOBAL_DEPENDS_NO_CYCLES` | tests/projects/coverage_gap/global_depends_no_cycles/CMakeLists.txt |
 | `INSTALL_PARALLEL` | <upstream>/Tests/RunCMake/InstallParallel/RunCMakeTest.cmake |
 | `IN_TRY_COMPILE` | tests/scripts/property/global-computed.cmake |
-| `JOB_POOLS` | tests/projects/targets/custom/CMakeLists.txt |
+| `JOB_POOLS` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
 | `PACKAGES_FOUND` | tests/projects/coverage_gap/packages_found_not_found/CMakeLists.txt |
 | `PACKAGES_NOT_FOUND` | tests/projects/coverage_gap/packages_found_not_found/CMakeLists.txt |
 | `PREDEFINED_TARGETS_FOLDER` | **UNCOVERED** |
@@ -1413,7 +1413,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `WILL_FAIL` | tests/ctest/properties/CMakeLists.txt |
 | `WORKING_DIRECTORY` | tests/scripts/execute_process/relative-working-directory-files.cmake |
 
-### `prop_tgt` (718/1183 covered)
+### `prop_tgt` (725/1183 covered)
 
 | Property | Coverage |
 |---|---|
@@ -1622,9 +1622,9 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `ISPC_HEADER_DIRECTORY` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
 | `ISPC_HEADER_SUFFIX` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
 | `ISPC_INSTRUCTION_SETS` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
-| `JOB_POOL_COMPILE` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
-| `JOB_POOL_LINK` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
-| `JOB_POOL_PRECOMPILE_HEADER` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
+| `JOB_POOL_COMPILE` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `JOB_POOL_LINK` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `JOB_POOL_PRECOMPILE_HEADER` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
 | `LABELS` | tests/projects/ninja/labels/CMakeLists.txt |
 | `LANG_CLANG_TIDY` | **UNCOVERED** |
 | `LANG_CLANG_TIDY_EXPORT_FIXES_DIR` | **UNCOVERED** |
@@ -1733,12 +1733,12 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `TRANSITIVE_LINK_PROPERTIES` | **UNCOVERED** |
 | `TYPE` | tests/scripts/file/install-basic.cmake |
 | `UNITY_BUILD` | tests/projects/autogen/imported/CMakeLists.txt |
-| `UNITY_BUILD_BATCH_SIZE` | tests/projects/pch_unity/options/CMakeLists.txt |
+| `UNITY_BUILD_BATCH_SIZE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
 | `UNITY_BUILD_CODE_AFTER_INCLUDE` | tests/projects/pch_unity/options/CMakeLists.txt |
 | `UNITY_BUILD_CODE_BEFORE_INCLUDE` | tests/projects/pch_unity/options/CMakeLists.txt |
 | `UNITY_BUILD_MODE` | tests/projects/pch_unity/options/CMakeLists.txt |
-| `UNITY_BUILD_RELOCATABLE` | tests/projects/pch_unity/options/CMakeLists.txt |
-| `UNITY_BUILD_UNIQUE_ID` | tests/projects/pch_unity/options/CMakeLists.txt |
+| `UNITY_BUILD_RELOCATABLE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `UNITY_BUILD_UNIQUE_ID` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
 | `VERIFY_INTERFACE_HEADER_SETS` | <upstream>/Tests/RunCMake/FetchContent/VerifyHeaderSet/CMakeLists.txt |
 | `VERSION` | tests/scripts/core/basics.cmake |
 | `VISIBILITY_INLINES_HIDDEN` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
@@ -2107,10 +2107,10 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_ISPC_HEADER_DIRECTORY` | **UNCOVERED** |
 | `CMAKE_ISPC_HEADER_SUFFIX` | **UNCOVERED** |
 | `CMAKE_ISPC_INSTRUCTION_SETS` | <upstream>/Tests/RunCMake/try_compile/ISPCDuplicateTarget.cmake |
-| `CMAKE_JOB_POOLS` | **UNCOVERED** |
-| `CMAKE_JOB_POOL_COMPILE` | **UNCOVERED** |
-| `CMAKE_JOB_POOL_LINK` | **UNCOVERED** |
-| `CMAKE_JOB_POOL_PRECOMPILE_HEADER` | **UNCOVERED** |
+| `CMAKE_JOB_POOLS` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `CMAKE_JOB_POOL_COMPILE` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `CMAKE_JOB_POOL_LINK` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
+| `CMAKE_JOB_POOL_PRECOMPILE_HEADER` | tests/projects/coverage_gap/job_pool_variables/CMakeLists.txt |
 | `CMAKE_KATE_FILES_MODE` | tests/projects/extra/kate_makefiles/args.txt |
 | `CMAKE_KATE_MAKE_ARGUMENTS` | tests/projects/extra/kate_opts/args.txt |
 | `CMAKE_LANG_ANDROID_TOOLCHAIN_MACHINE` | **UNCOVERED** |
@@ -2375,10 +2375,10 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_TRY_COMPILE_PLATFORM_VARIABLES` | <upstream>/Tests/RunCMake/try_compile/CMP0137-Common.cmake |
 | `CMAKE_TRY_COMPILE_TARGET_TYPE` | tests/projects/try_compile/static_lib/CMakeLists.txt |
 | `CMAKE_TWEAK_VERSION` | tests/scripts/coverage_gap/argv-and-version-metadata.cmake |
-| `CMAKE_UNITY_BUILD` | tests/projects/pch_unity/unity_nmc/CMakeLists.txt |
-| `CMAKE_UNITY_BUILD_BATCH_SIZE` | **UNCOVERED** |
-| `CMAKE_UNITY_BUILD_RELOCATABLE` | **UNCOVERED** |
-| `CMAKE_UNITY_BUILD_UNIQUE_ID` | **UNCOVERED** |
+| `CMAKE_UNITY_BUILD` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `CMAKE_UNITY_BUILD_BATCH_SIZE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `CMAKE_UNITY_BUILD_RELOCATABLE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
+| `CMAKE_UNITY_BUILD_UNIQUE_ID` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |
 | `CMAKE_USER_MAKE_RULES_OVERRIDE` | <upstream>/Tests/RunCMake/CompilerChange/EmptyCompiler.cmake |
 | `CMAKE_USER_MAKE_RULES_OVERRIDE_LANG` | **UNCOVERED** |
 | `CMAKE_USE_RELATIVE_PATHS` | tests/scripts/coverage_gap/variable-rule-messages-default.cmake |
