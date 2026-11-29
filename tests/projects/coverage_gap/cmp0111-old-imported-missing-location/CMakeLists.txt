@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0111OLD C)
+cmake_policy(SET CMP0111 OLD)
+add_library(imp STATIC IMPORTED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE imp)

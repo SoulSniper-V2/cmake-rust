@@ -1,0 +1,7 @@
+cmake_policy(VERSION 3.23)
+set(paren "(")
+while(${paren})
+  message("loop")
+  break()
+endwhile()
+message("done")

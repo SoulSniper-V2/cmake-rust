@@ -1,0 +1,8 @@
+cmake_policy(VERSION 3.24)
+cmake_policy(GET CMP0140 before)
+cmake_policy(PUSH)
+cmake_policy(SET CMP0140 NEW)
+cmake_policy(GET CMP0140 inside)
+cmake_policy(POP)
+cmake_policy(GET CMP0140 after)
+message("before=${before}|inside=${inside}|after=${after}")

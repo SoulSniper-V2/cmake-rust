@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0102NEW NONE)
+cmake_policy(SET CMP0102 NEW)
+mark_as_advanced(NOT_DEFINED_ANYWHERE)
+get_property(is_type_set CACHE NOT_DEFINED_ANYWHERE PROPERTY TYPE SET)
+get_property(type CACHE NOT_DEFINED_ANYWHERE PROPERTY TYPE)
+message(STATUS "type-set=${is_type_set}|type=<${type}>")

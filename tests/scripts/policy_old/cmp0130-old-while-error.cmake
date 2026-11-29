@@ -1,0 +1,7 @@
+cmake_policy(SET CMP0130 OLD)
+set(paren "(")
+while(${paren})
+  message("loop")
+  break()
+endwhile()
+message("done")

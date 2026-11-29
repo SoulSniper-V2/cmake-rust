@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0069NEW C)
+cmake_policy(SET CMP0069 NEW)
+add_library(lib STATIC lib.c)
+set_property(TARGET lib PROPERTY INTERPROCEDURAL_OPTIMIZATION TRUE)

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0110OLD NONE)
+cmake_policy(SET CMP0110 OLD)
+enable_testing()
+add_test(NAME "odd name" COMMAND ${CMAKE_COMMAND} -E echo ok)

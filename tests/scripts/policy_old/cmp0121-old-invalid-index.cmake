@@ -1,0 +1,5 @@
+cmake_policy(SET CMP0121 OLD)
+set(items a b c)
+list(GET items 2good4you out)
+list(GET items not_an_integer zero)
+message("out=${out}|zero=${zero}")

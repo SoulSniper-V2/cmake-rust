@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0083NEW C)
+cmake_policy(SET CMP0083 NEW)
+set(CMAKE_C_LINK_PIE_SUPPORTED TRUE)
+add_executable(app main.c)
+set_property(TARGET app PROPERTY POSITION_INDEPENDENT_CODE TRUE)

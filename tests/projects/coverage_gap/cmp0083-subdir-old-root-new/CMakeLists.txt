@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0083Scope C)
+cmake_policy(SET CMP0083 NEW)
+set(CMAKE_C_LINK_PIE_SUPPORTED TRUE)
+add_subdirectory(sub)

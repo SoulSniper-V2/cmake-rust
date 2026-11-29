@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0166NEW C)
+cmake_policy(SET CMP0166 NEW)
+add_library(dep STATIC lib.c)
+target_link_options(dep INTERFACE -lm)
+add_library(mid STATIC lib.c)
+target_link_libraries(mid PRIVATE dep)
+add_custom_target(show COMMAND ${CMAKE_COMMAND} -E echo "$<TARGET_PROPERTY:mid,INTERFACE_LINK_OPTIONS>")

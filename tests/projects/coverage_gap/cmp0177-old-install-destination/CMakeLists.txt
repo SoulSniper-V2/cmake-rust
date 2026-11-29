@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0177OLD C)
+cmake_policy(SET CMP0177 OLD)
+add_executable(app main.c)
+install(TARGETS app RUNTIME DESTINATION "x/../bin")
+install(FILES lib.c DESTINATION "include/./x")

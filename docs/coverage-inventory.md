@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 20197 files.
+Case inputs scanned: 20333 files.
 
 ## Summary
 
@@ -92,7 +92,7 @@ Case inputs scanned: 20197 files.
 | `install_targets` | tests/scripts/coverage_gap/command-install-targets-script.cmake |
 | `link_directories` | tests/scripts/targets/link_directories.cmake |
 | `project` | tests/cli/arguments.json |
-| `set_source_files_properties` | tests/projects/coverage_gap/external_object_source/CMakeLists.txt |
+| `set_source_files_properties` | tests/projects/coverage_gap/cmp0119-new-source-language/CMakeLists.txt |
 | `set_target_properties` | tests/cli/export.json |
 | `set_tests_properties` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
 | `subdirs` | tests/scripts/targets/project_only_commands.cmake |
@@ -996,7 +996,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMMA` | tests/scripts/core/include_rewritten.cmake |
 | `SEMICOLON` | <upstream>/Tests/RunCMake/CMakeLists.txt |
 | `QUOTE` | tests/scripts/configure_file/escape-quotes.cmake |
-| `TARGET_PROPERTY` | tests/projects/coverage_gap/usage_transitive_compile_chain/CMakeLists.txt |
+| `TARGET_PROPERTY` | tests/projects/coverage_gap/cmp0166-new-private-link-transitive/CMakeLists.txt |
 | `TARGET_NAME` | tests/projects/autogen/ninja/sub/CMakeLists.txt |
 | `TARGET_OBJECTS` | tests/projects/coverage_gap/usage_objectlib_direct_consumers/CMakeLists.txt |
 | `TARGET_POLICY` | <upstream>/Tests/RunCMake/CMP0004/CMP0004-policy-genex.cmake |
@@ -1238,7 +1238,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `IMPORTED_TARGETS` | tests/scripts/property/directory-computed.cmake |
 | `INCLUDE_DIRECTORIES` | tests/cli/directories.json |
 | `INCLUDE_REGULAR_EXPRESSION` | tests/cli/directories.json |
-| `INTERPROCEDURAL_OPTIMIZATION` | tests/projects/platform/clangcl_flags/CMakeLists.txt |
+| `INTERPROCEDURAL_OPTIMIZATION` | tests/projects/coverage_gap/cmp0069-new-ipo-enforced/CMakeLists.txt |
 | `INTERPROCEDURAL_OPTIMIZATION_CONFIG` | **UNCOVERED** |
 | `LABELS` | tests/projects/ninja/labels/CMakeLists.txt |
 | `LINK_DIRECTORIES` | tests/cli/directories.json |
@@ -1413,7 +1413,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `WILL_FAIL` | tests/ctest/properties/CMakeLists.txt |
 | `WORKING_DIRECTORY` | tests/scripts/execute_process/relative-working-directory-files.cmake |
 
-### `prop_tgt` (725/1183 covered)
+### `prop_tgt` (729/1183 covered)
 
 | Property | Coverage |
 |---|---|
@@ -1511,9 +1511,9 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CXX_SCAN_FOR_MODULES` | tests/projects/export/modules_map/CMakeLists.txt |
 | `CXX_STANDARD` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CXX_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
-| `C_EXTENSIONS` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
+| `C_EXTENSIONS` | tests/projects/coverage_gap/cmp0067-new-trycompile-standard/CMakeLists.txt |
 | `C_STANDARD` | tests/projects/basic/compiler_include_paths/CMakeLists.txt |
-| `C_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
+| `C_STANDARD_REQUIRED` | tests/projects/coverage_gap/cmp0067-new-trycompile-standard/CMakeLists.txt |
 | `DEBUGGER_WORKING_DIRECTORY` | <upstream>/Tests/RunCMake/FileAPI/codemodel-v2.cmake |
 | `DEBUG_POSTFIX` | tests/projects/coverage_gap/postfix_config/CMakeLists.txt |
 | `DEFINE_SYMBOL` | <upstream>/Tests/RunCMake/GenerateExportHeader/lib_shared_and_static/CMakeLists.txt |
@@ -1611,12 +1611,12 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `INTERFACE_LINK_LIBRARIES` | tests/projects/targets/link_errors/CMakeLists.txt |
 | `INTERFACE_LINK_LIBRARIES_DIRECT` | <upstream>/Tests/RunCMake/GenEx-LINK_GROUP/add_custom_command-stderr.txt |
 | `INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE` | <upstream>/Tests/RunCMake/GenEx-LINK_GROUP/invalid-property.cmake |
-| `INTERFACE_LINK_OPTIONS` | tests/projects/coverage_gap/usage_imported_interface_props/CMakeLists.txt |
+| `INTERFACE_LINK_OPTIONS` | tests/projects/coverage_gap/cmp0166-new-private-link-transitive/CMakeLists.txt |
 | `INTERFACE_POSITION_INDEPENDENT_CODE` | <upstream>/Tests/RunCMake/PositionIndependentCode/Conflict1-stderr.txt |
 | `INTERFACE_PRECOMPILE_HEADERS` | **UNCOVERED** |
 | `INTERFACE_SOURCES` | <upstream>/Tests/RunCMake/IfacePaths/BinInInstallPrefix-stderr_SOURCES.txt |
 | `INTERFACE_SYSTEM_INCLUDE_DIRECTORIES` | tests/projects/targets/usage/CMakeLists.txt |
-| `INTERPROCEDURAL_OPTIMIZATION` | tests/projects/platform/clangcl_flags/CMakeLists.txt |
+| `INTERPROCEDURAL_OPTIMIZATION` | tests/projects/coverage_gap/cmp0069-new-ipo-enforced/CMakeLists.txt |
 | `INTERPROCEDURAL_OPTIMIZATION_CONFIG` | **UNCOVERED** |
 | `IOS_INSTALL_COMBINED` | <upstream>/Tests/RunCMake/XcodeProject-Device/RunCMakeTest.cmake |
 | `ISPC_HEADER_DIRECTORY` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
@@ -1696,7 +1696,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `PDB_NAME_CONFIG` | **UNCOVERED** |
 | `PDB_OUTPUT_DIRECTORY` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
 | `PDB_OUTPUT_DIRECTORY_CONFIG` | **UNCOVERED** |
-| `POSITION_INDEPENDENT_CODE` | tests/projects/coverage_gap/usage_objectlib_direct_consumers/CMakeLists.txt |
+| `POSITION_INDEPENDENT_CODE` | tests/projects/coverage_gap/cmp0083-new-pie-link/CMakeLists.txt |
 | `POST_INSTALL_SCRIPT` | <upstream>/Tests/RunCMake/CPack/tests/INSTALL_SCRIPTS/test.cmake |
 | `PRECOMPILE_HEADERS` | tests/projects/autogen/imported/CMakeLists.txt |
 | `PRECOMPILE_HEADERS_REUSE_FROM` | tests/projects/platform/msvc_pch_reuse/CMakeLists.txt |
@@ -1924,7 +1924,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_CODELITE_USE_TARGETS` | tests/projects/extra/codelite_opts/args.txt |
 | `CMAKE_COLOR_DIAGNOSTICS` | <upstream>/Tests/RunCMake/Color/DiagColorInEnv.cmake |
 | `CMAKE_COLOR_MAKEFILE` | <upstream>/Tests/RunCMake/Color/DiagColorInEnv.cmake |
-| `CMAKE_COMMAND` | tests/cli/arguments.json |
+| `CMAKE_COMMAND` | tests/scripts/policy_old/cmp0153-new-exec-program.cmake |
 | `CMAKE_COMPILER_2005` | **UNCOVERED** |
 | `CMAKE_COMPILER_IS_GNUCC` | **UNCOVERED** |
 | `CMAKE_COMPILER_IS_GNUCXX` | **UNCOVERED** |
@@ -1967,9 +1967,9 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_CXX_STANDARD` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CMAKE_CXX_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
 | `CMAKE_C_COMPILE_FEATURES` | <upstream>/Tests/RunCMake/target_compile_features/no_matching_c_feature.cmake |
-| `CMAKE_C_EXTENSIONS` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
+| `CMAKE_C_EXTENSIONS` | tests/projects/coverage_gap/cmp0067-new-trycompile-standard/CMakeLists.txt |
 | `CMAKE_C_STANDARD` | tests/projects/basic/compiler_include_paths/CMakeLists.txt |
-| `CMAKE_C_STANDARD_REQUIRED` | tests/projects/coverage_gap/lang_standard_launcher_interaction/CMakeLists.txt |
+| `CMAKE_C_STANDARD_REQUIRED` | tests/projects/coverage_gap/cmp0067-new-trycompile-standard/CMakeLists.txt |
 | `CMAKE_DEBUGGER_WORKING_DIRECTORY` | **UNCOVERED** |
 | `CMAKE_DEBUG_POSTFIX` | tests/projects/targets/defaults/CMakeLists.txt |
 | `CMAKE_DEBUG_TARGET_PROPERTIES` | <upstream>/Tests/RunCMake/CompatibleInterface/AutoUic.cmake |
