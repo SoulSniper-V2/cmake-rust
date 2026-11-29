@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(InstallRules LANGUAGES NONE)
+set(CMAKE_SKIP_INSTALL_RULES OFF)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated.txt" x)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated.txt" DESTINATION share)

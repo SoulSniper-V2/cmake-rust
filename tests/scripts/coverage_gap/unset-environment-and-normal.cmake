@@ -1,0 +1,5 @@
+set(x normal)
+set(ENV{x} env)
+unset(ENV{x})
+unset(x)
+message("x=[${x}] env=[$ENV{x}]")

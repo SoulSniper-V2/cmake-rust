@@ -1,0 +1,5 @@
+file(WRITE in/a.txt "alpha\n")
+file(ARCHIVE_CREATE OUTPUT sample.zip PATHS in FORMAT zip MTIME "2020-01-01 00:00:00 UTC")
+file(ARCHIVE_EXTRACT INPUT sample.zip DESTINATION out)
+file(READ out/in/a.txt a)
+message("a=[${a}]")

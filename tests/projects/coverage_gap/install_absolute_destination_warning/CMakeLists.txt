@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(AbsWarn LANGUAGES NONE)
+set(CMAKE_WARN_ON_ABSOLUTE_INSTALL_DESTINATION ON)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated.txt" x)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated.txt" DESTINATION /opt/coverage-gap)

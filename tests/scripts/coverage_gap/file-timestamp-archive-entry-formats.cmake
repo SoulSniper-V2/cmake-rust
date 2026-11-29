@@ -1,0 +1,7 @@
+file(WRITE in/a.txt "alpha\n")
+file(ARCHIVE_CREATE OUTPUT sample.tar PATHS in FORMAT gnutar MTIME "2020-01-02 03:04:05 UTC")
+file(ARCHIVE_EXTRACT INPUT sample.tar DESTINATION out)
+foreach(f IN ITEMS "%a %A %b %B" "%d %j %w %U" "%y %I %s" "%% %q %e")
+  file(TIMESTAMP out/in/a.txt stamp "${f}" UTC)
+  message("${f}=[${stamp}]")
+endforeach()

@@ -1,0 +1,6 @@
+foreach(i RANGE 0)
+  message("zero=${i}")
+endforeach()
+foreach(j RANGE 2)
+  message("two=${j}")
+endforeach()

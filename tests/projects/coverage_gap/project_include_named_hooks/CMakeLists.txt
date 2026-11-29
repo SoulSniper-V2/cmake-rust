@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+set(CMAKE_PROJECT_MyProj_INCLUDE_BEFORE named-before.cmake)
+set(CMAKE_PROJECT_MyProj_INCLUDE named-after.cmake)
+project(MyProj LANGUAGES NONE)
+message("order=${order}")

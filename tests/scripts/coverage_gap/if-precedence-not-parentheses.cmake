@@ -1,0 +1,8 @@
+foreach(v IN ITEMS 0 1)
+  if(NOT v EQUAL 1)
+    message("${v}:not-equal")
+  endif()
+  if(NOT (v EQUAL 1))
+    message("${v}:not-group")
+  endif()
+endforeach()

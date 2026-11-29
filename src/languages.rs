@@ -42,6 +42,17 @@ fn read(interp: &mut Interp, path: &str) -> bool {
     true
 }
 
+fn required_definition(interp: &mut Interp, name: &str) -> String {
+    if let Some(value) = interp.get_def(name) {
+        return value.to_owned();
+    }
+    interp.error = true;
+    interp.stderr_line(&format!(
+        "CMake Error: Error required internal CMake variable not set, cmake may not be built correctly.\nMissing variable is:\n{name}"
+    ));
+    String::new()
+}
+
 fn set_language_enabled_flag(interp: &mut Interp, lang: &str) {
     // cmState::EnableLanguage keeps EnabledLanguages sorted; the
     // ENABLED_LANGUAGES global property is computed from it on read.
@@ -502,10 +513,9 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             {
                 let env_var = format!("CMAKE_{lang}_COMPILER_ENV_VAR");
                 let compiler = format!("CMAKE_{lang}_COMPILER");
-                if let (Some(var), Some(value)) = (
-                    interp.get_def(&env_var).map(str::to_owned),
-                    interp.get_def(&compiler).map(str::to_owned),
-                ) {
+                let var = required_definition(interp, &env_var);
+                let value = required_definition(interp, &compiler);
+                if !var.is_empty() {
                     unsafe {
                         std::env::set_var(var, value);
                     }

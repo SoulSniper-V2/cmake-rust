@@ -378,7 +378,7 @@ pub fn makefile_link_flags(ctx: &GenCtx, target: &Target, config: &str, language
     {
         append_options_gen(&inputs, &mut flags, expand_list(&options, false));
     }
-    flags.trim_end_matches(cmake_space).to_owned()
+    flags
 }
 
 /// Values for a CUDA device-link build statement.

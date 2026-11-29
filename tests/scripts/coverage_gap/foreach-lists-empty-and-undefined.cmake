@@ -1,0 +1,5 @@
+set(empty "")
+set(values "a;;c")
+foreach(x IN LISTS empty values missing)
+  message("x=[${x}]")
+endforeach()

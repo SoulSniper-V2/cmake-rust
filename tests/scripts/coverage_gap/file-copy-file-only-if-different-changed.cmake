@@ -1,0 +1,5 @@
+file(WRITE src.txt "alpha")
+file(WRITE dest.txt "beta")
+file(COPY_FILE src.txt dest.txt ONLY_IF_DIFFERENT RESULT result)
+file(READ dest.txt content)
+message("result=[${result}] content=[${content}]")

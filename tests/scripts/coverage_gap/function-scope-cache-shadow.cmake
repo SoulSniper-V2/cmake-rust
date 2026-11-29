@@ -1,0 +1,8 @@
+set(x cache-value CACHE STRING "doc")
+function(f)
+  message("in=[${x}] cache=[$CACHE{x}]")
+  set(x local-value)
+  message("local=[${x}] cache=[$CACHE{x}]")
+endfunction()
+f()
+message("out=[${x}] cache=[$CACHE{x}]")

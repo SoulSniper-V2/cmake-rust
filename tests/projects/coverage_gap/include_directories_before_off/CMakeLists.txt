@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(IncludeBeforeOff C)
+set(CMAKE_INCLUDE_DIRECTORIES_BEFORE OFF)
+include_directories(first)
+include_directories(BEFORE second)
+add_executable(app main.c)
+target_include_directories(app PRIVATE third)

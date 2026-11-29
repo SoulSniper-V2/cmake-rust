@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(PackageProps LANGUAGES NONE)
+find_package(DefinitelyMissingCoverageGap QUIET)
+get_property(found GLOBAL PROPERTY PACKAGES_FOUND)
+get_property(missing GLOBAL PROPERTY PACKAGES_NOT_FOUND)
+message("found=[${found}] missing=[${missing}]")

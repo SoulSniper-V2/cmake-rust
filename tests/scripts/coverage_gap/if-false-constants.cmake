@@ -1,0 +1,7 @@
+foreach(v IN ITEMS FALSE OFF NO N 0 IGNORE NOTFOUND x-NOTFOUND)
+  if(${v})
+    message("${v}=true")
+  else()
+    message("${v}=false")
+  endif()
+endforeach()

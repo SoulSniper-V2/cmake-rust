@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(MetaProj VERSION 1.2.3.4 DESCRIPTION "Metadata description" HOMEPAGE_URL "https://example.invalid/meta" LANGUAGES NONE)
+message("pv=${PROJECT_VERSION} major=${PROJECT_VERSION_MAJOR} minor=${PROJECT_VERSION_MINOR} patch=${PROJECT_VERSION_PATCH} tweak=${PROJECT_VERSION_TWEAK}")
+message("named=${MetaProj_VERSION} desc=${PROJECT_DESCRIPTION}/${MetaProj_DESCRIPTION} url=${PROJECT_HOMEPAGE_URL}/${MetaProj_HOMEPAGE_URL}")
+message("cmake=${CMAKE_PROJECT_VERSION} desc=${CMAKE_PROJECT_DESCRIPTION} url=${CMAKE_PROJECT_HOMEPAGE_URL} top=${PROJECT_IS_TOP_LEVEL}/${MetaProj_IS_TOP_LEVEL}")

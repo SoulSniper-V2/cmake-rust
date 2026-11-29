@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(InstallComponent LANGUAGES NONE)
+set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME custom-component)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/generated.txt" "x")
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/generated.txt" DESTINATION share)

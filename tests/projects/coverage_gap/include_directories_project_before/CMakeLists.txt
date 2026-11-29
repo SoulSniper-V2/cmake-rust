@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(IncludeProjectBefore C)
+set(CMAKE_INCLUDE_DIRECTORIES_PROJECT_BEFORE ON)
+include_directories(top)
+add_subdirectory(sub)

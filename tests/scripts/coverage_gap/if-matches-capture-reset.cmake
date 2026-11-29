@@ -1,0 +1,8 @@
+set(input abc123)
+if(input MATCHES "([a-z]+)([0-9]+)")
+  message("m0=${CMAKE_MATCH_0} m1=${CMAKE_MATCH_1} m2=${CMAKE_MATCH_2} count=${CMAKE_MATCH_COUNT}")
+endif()
+if(input MATCHES "zz+(9*)")
+  message("unexpected")
+endif()
+message("after m0=${CMAKE_MATCH_0} m1=${CMAKE_MATCH_1} count=${CMAKE_MATCH_COUNT}")

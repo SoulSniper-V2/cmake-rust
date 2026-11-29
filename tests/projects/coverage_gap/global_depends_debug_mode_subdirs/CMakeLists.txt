@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(DebugSubdirs NONE)
+set_property(GLOBAL PROPERTY GLOBAL_DEPENDS_DEBUG_MODE ON)
+add_custom_target(root)
+add_subdirectory(sub)

@@ -1,0 +1,6 @@
+set(i 0)
+while(i LESS 3)
+  message("i=${i}")
+  math(EXPR i "${i}+1")
+endwhile()
+message("done=${i}")

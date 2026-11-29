@@ -1,0 +1,5 @@
+function(f)
+  set(x PARENT_SCOPE)
+endfunction()
+f()
+message("x=[${x}]")

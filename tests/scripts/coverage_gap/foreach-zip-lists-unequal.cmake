@@ -1,0 +1,5 @@
+set(a 1 2 3)
+set(b x y)
+foreach(x y IN ZIP_LISTS a b)
+  message("${x} ${y}")
+endforeach()

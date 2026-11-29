@@ -1,0 +1,7 @@
+block(PROPAGATE missing)
+endblock()
+if(DEFINED missing)
+  message("missing=${missing}")
+else()
+  message("missing undefined")
+endif()
