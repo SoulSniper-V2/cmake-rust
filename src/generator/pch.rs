@@ -279,7 +279,7 @@ pub fn pch_file_object(
         let pch_rank = |info: &gt::SourceInfo| {
             ["C", "CXX", "OBJC", "OBJCXX"]
                 .iter()
-                .position(|language| info.path == pch_source(ctx, target, config, language, ""))
+                .position(|language| info.path == compute_pch_source(ctx, target, language, ""))
         };
         let query_rank = sources
             .iter()

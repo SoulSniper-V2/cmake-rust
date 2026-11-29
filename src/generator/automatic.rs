@@ -223,7 +223,7 @@ fn add_pch_dependencies_for_config(
                         .is_none_or(|sf| !sf.props.contains("SKIP_PRECOMPILE_HEADERS"))
             })
             .count();
-        if count == 0 && !added.contains(language) {
+        if count == 0 {
             continue;
         }
         let archs = pch::pch_archs(ctx, target, config, language);
