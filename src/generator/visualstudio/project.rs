@@ -1158,6 +1158,13 @@ impl<'a> ProjectWriter<'a> {
             ("PreBuildEvent", crate::state::CustomCommandKind::PreBuild),
             ("PostBuildEvent", crate::state::CustomCommandKind::PostBuild),
         ] {
+            if !target
+                .custom_commands
+                .iter()
+                .any(|command| command.kind == kind)
+            {
+                continue;
+            }
             let mut comments = Vec::new();
             let mut scripts = Vec::new();
             let mut utf8 = false;
@@ -1177,22 +1184,19 @@ impl<'a> ProjectWriter<'a> {
                     continue;
                 }
                 comments.push(evaluated.comment.clone().unwrap_or_default());
-                scripts.push(self.custom_command_text(&evaluated, command.makefile));
+                scripts.push(batch_script(
+                    config,
+                    &self.custom_command_text(&evaluated, command.makefile),
+                ));
                 utf8 |= command.std_pipes_utf8;
             }
             let script = scripts.join("\n");
-            if script.is_empty() {
-                continue;
-            }
             xml.push_str(&format!("    <{name}>\n"));
             if utf8 {
                 xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
             }
             xml.push_str(&tag(6, "Message", &escape_comment(&comments.join("\n"))));
-            xml.push_str(&format!(
-                "      <Command>{}</Command>\n",
-                esc(&batch_script(config, &script))
-            ));
+            xml.push_str(&format!("      <Command>{}</Command>\n", esc(&script)));
             xml.push_str(&format!("    </{name}>\n"));
         }
     }

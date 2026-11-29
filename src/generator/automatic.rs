@@ -186,13 +186,74 @@ fn apply(interp: &mut Interp, key: &str, changes: Changes) {
 
 /// `cmLocalGenerator::AddPchDependencies` (for the single architecture of
 /// non-Apple platforms).
+fn virtual_pch_source(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    path: &str,
+    language: &str,
+) -> gt::SourceInfo {
+    gt::SourceInfo {
+        path: path.to_owned(),
+        language: language.to_owned(),
+        kind: gt::SourceKind::ObjectSource,
+        object_name: gt::object_file_name_for_source(ctx, target, config, path, language),
+        generated: true,
+        object_library: None,
+        backtrace: Vec::new(),
+    }
+}
+
+fn pch_sources_with_virtual(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    virtual_sources: &[gt::SourceInfo],
+) -> Vec<gt::SourceInfo> {
+    let config_ctx = ctx.for_config(config);
+    let mut sources = gt::sources(&config_ctx, target, config).as_ref().clone();
+    for virtual_source in virtual_sources {
+        if !sources
+            .iter()
+            .any(|source| source.path == virtual_source.path)
+        {
+            sources.push(virtual_source.clone());
+        }
+    }
+    sources
+}
+
+fn pch_object_sources(
+    ctx: &GenCtx,
+    target: &Target,
+    virtual_sources: &[gt::SourceInfo],
+) -> Vec<gt::SourceInfo> {
+    let mut result = Vec::new();
+    let mut seen = HashSet::new();
+    for config in &ctx.configs {
+        for source in pch_sources_with_virtual(ctx, target, config, virtual_sources) {
+            if source.kind == gt::SourceKind::ObjectSource && seen.insert(source.path.clone()) {
+                result.push(source);
+            }
+        }
+    }
+    result
+}
+
 fn add_pch_dependencies(ctx: &GenCtx, target: &Target) -> Changes {
     let mut changes = Changes::default();
-    // Languages whose PCH source an earlier configuration added.
-    let mut added = HashSet::new();
+    let mut virtual_sources = Vec::new();
     for config in &ctx.configs {
         let ctx = ctx.for_config(config);
-        add_pch_dependencies_for_config(&ctx, target, config, &mut added, &mut changes);
+        let sources = pch_sources_with_virtual(&ctx, target, config, &virtual_sources);
+        add_pch_dependencies_for_config(
+            &ctx,
+            target,
+            config,
+            &sources,
+            &mut virtual_sources,
+            &mut changes,
+        );
     }
     // cmGeneratorTarget::AddSource inserts its entries unconditionally: the
     // last prepended and the first appended one of each source takes effect.
@@ -209,11 +270,11 @@ fn add_pch_dependencies_for_config(
     ctx: &GenCtx,
     target: &Target,
     config: &str,
-    added: &mut HashSet<&'static str>,
+    sources: &[gt::SourceInfo],
+    virtual_sources: &mut Vec<gt::SourceInfo>,
     changes: &mut Changes,
 ) {
     let dir = target.makefile;
-    let sources = gt::sources(ctx, target, config);
     for language in pch::PCH_LANGUAGES {
         let count = sources
             .iter()
@@ -223,7 +284,7 @@ fn add_pch_dependencies_for_config(
                         .is_none_or(|sf| !sf.props.contains("SKIP_PRECOMPILE_HEADERS"))
             })
             .count();
-        if count == 0 && !added.contains(language) {
+        if count == 0 {
             continue;
         }
         let archs = pch::pch_archs(ctx, target, config, language);
@@ -265,8 +326,29 @@ fn add_pch_dependencies_for_config(
             ));
             if reuse_from.is_none() {
                 changes.add_sources.push((pch_source.clone(), true));
-                added.insert(language);
+                if !virtual_sources
+                    .iter()
+                    .any(|source| source.path == pch_source)
+                {
+                    virtual_sources.push(virtual_pch_source(
+                        ctx,
+                        target,
+                        config,
+                        &pch_source,
+                        language,
+                    ));
+                }
+                let object_sources = pch_object_sources(ctx, target, virtual_sources);
+                pch::cache_pch_file_object_with_sources(
+                    ctx,
+                    target,
+                    config,
+                    language,
+                    arch,
+                    &object_sources,
+                );
             }
+            let _pch_file = pch::pch_file(ctx, target, config, language, arch);
             if is_on_opt(ctx.var(dir, "CMAKE_LINK_PCH").as_deref()) {
                 match reuse_from {
                     None => changes.pch_object_outputs.push((

@@ -257,95 +257,91 @@ pub fn pch_file_object(
     language: &str,
     arch: &str,
 ) -> String {
+    let key = format!("{language}{config}{arch}");
+    if let Some(cached) = target.pch_object_files.borrow().get(&key) {
+        return cached.clone();
+    }
+    let object_sources = object_sources_all_configs(ctx, target);
+    cache_pch_file_object_with_sources(ctx, target, config, language, arch, &object_sources)
+}
+
+pub fn cache_pch_file_object_with_sources(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+    arch: &str,
+    object_sources: &[gt::SourceInfo],
+) -> String {
+    if !supported(language) {
+        return String::new();
+    }
+    let key = format!("{language}{config}{arch}");
+    if let Some(cached) = target.pch_object_files.borrow().get(&key) {
+        return cached.clone();
+    }
+    let object = compute_pch_file_object(ctx, target, config, language, arch, object_sources);
+    target
+        .pch_object_files
+        .borrow_mut()
+        .insert(key, object.clone());
+    object
+}
+
+fn object_sources_all_configs(ctx: &GenCtx, target: &Target) -> Vec<gt::SourceInfo> {
+    let mut result = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for config in &ctx.configs {
+        let config_ctx = ctx.for_config(config);
+        for source in gt::sources(&config_ctx, target, config).iter() {
+            if source.kind == gt::SourceKind::ObjectSource && seen.insert(source.path.clone()) {
+                result.push(source.clone());
+            }
+        }
+    }
+    result
+}
+
+fn natural_visual_object_name(ctx: &GenCtx, info: &gt::SourceInfo) -> String {
+    let mut name = crate::util::filename_without_last_extension(&info.path);
+    if let Some(extension) = ctx.interp.langs.output_extension.get(&info.language) {
+        name.push_str(extension);
+    } else {
+        name.push_str(".obj");
+    }
+    name
+}
+
+fn compute_pch_file_object(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+    arch: &str,
+    object_sources: &[gt::SourceInfo],
+) -> String {
     let source = pch_source(ctx, target, config, language, arch);
     if source.is_empty() {
         return String::new();
     }
-    let sources = gt::sources(ctx, target, config);
     let visual_studio =
         super::visualstudio::is_visual_studio(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""));
     if visual_studio {
         // cmLocalVisualStudioGenerator::ComputeObjectFilenames: MSBuild's
         // basename-based object name wins unless it collides case-insensitively.
-        let natural = |info: &gt::SourceInfo| {
-            let mut name = crate::util::filename_without_last_extension(&info.path);
-            if let Some(extension) = ctx.interp.langs.output_extension.get(&info.language) {
-                name.push_str(extension);
-            } else {
-                name.push_str(".obj");
-            }
-            name
-        };
-        let pch_languages = ["C", "CXX", "OBJC", "OBJCXX"];
-        let pch_rank = |path: &str| {
-            pch_languages
-                .iter()
-                .position(|language| path == compute_pch_source(ctx, target, language, ""))
-        };
-        let query_rank = pch_rank(&source);
-        let current_config = ctx.configs.iter().position(|item| item == config);
-        // Reconstruct the language activation visible to AddPchDependencies.
-        // Once a language's PCH source is added in one configuration, that
-        // unconditional source keeps the language active in later configurations.
-        let mut ever_active = vec![false; pch_languages.len()];
-        let mut activation = std::collections::HashMap::new();
-        let mut original_active = std::collections::HashMap::new();
-        for (config_index, item) in ctx.configs.iter().enumerate() {
-            let item_ctx = ctx.for_config(item);
-            let item_sources = gt::sources(&item_ctx, target, item);
-            for (rank, language) in pch_languages.iter().enumerate() {
-                let active = item_sources.iter().any(|info| {
-                    info.language == *language
-                        && pch_rank(&info.path).is_none()
-                        && crate::commands::target::find_source(
-                            ctx.interp,
-                            target.makefile,
-                            &info.path,
-                        )
-                        .is_none_or(|source| !source.props.contains("SKIP_PRECOMPILE_HEADERS"))
-                });
-                original_active.insert((config_index, rank), active);
-                ever_active[rank] |= active;
-                activation.insert((config_index, rank), ever_active[rank]);
-            }
-        }
         let mut counts = std::collections::HashMap::new();
-        for info in sources
-            .iter()
-            .filter(|info| info.kind == gt::SourceKind::ObjectSource)
-        {
-            // AddPchDependencies processes configurations in order and C,
-            // CXX, OBJC, OBJCXX within each configuration.  A collision with
-            // a later language's generated PCH source is invisible until that
-            // language has been processed in an earlier configuration.
-            if let (Some(config_index), Some(query_rank), Some(other_rank)) =
-                (current_config, query_rank, pch_rank(&info.path))
-            {
-                let active_before = (0..config_index).any(|earlier| {
-                    activation
-                        .get(&(earlier, other_rank))
-                        .copied()
-                        .unwrap_or(false)
-                });
-                let active_now = original_active
-                    .get(&(config_index, other_rank))
-                    .copied()
-                    .unwrap_or(false);
-                if !(active_before || (other_rank < query_rank && active_now)) {
-                    continue;
-                }
-            }
+        for info in object_sources {
             *counts
-                .entry(natural(info).to_ascii_lowercase())
+                .entry(natural_visual_object_name(ctx, info).to_ascii_lowercase())
                 .or_insert(0usize) += 1;
         }
-        return match sources.iter().find(|info| info.path == source) {
+        return match object_sources.iter().find(|info| info.path == source) {
             Some(info) if !info.object_name.is_empty() => {
-                let natural = natural(info);
-                let duplicate = counts
+                let natural = natural_visual_object_name(ctx, info);
+                let object_name = if counts
                     .get(&natural.to_ascii_lowercase())
-                    .is_some_and(|count| *count > 1);
-                let object_name = if duplicate {
+                    .is_some_and(|count| *count > 1)
+                {
                     &info.object_name
                 } else {
                     &natural
@@ -359,7 +355,7 @@ pub fn pch_file_object(
             _ => gt::object_directory(ctx, target, config),
         };
     }
-    match sources.iter().find(|info| info.path == source) {
+    match object_sources.iter().find(|info| info.path == source) {
         Some(info) if !info.object_name.is_empty() => {
             format!(
                 "{}{}",

@@ -1823,6 +1823,18 @@ fn cuda_object_extension(ctx: &GenCtx, target: &Target) -> Option<&'static str> 
     .find_map(|(property, extension)| is_on_opt(target.props.get(property)).then_some(extension))
 }
 
+pub(crate) fn object_file_name_for_source(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    path: &str,
+    language: &str,
+) -> String {
+    object_file_name(ctx, target, config, path, language, &|path, name| {
+        source_prop(ctx, target.makefile, path, name)
+    })
+}
+
 fn object_file_name(
     ctx: &GenCtx,
     target: &Target,

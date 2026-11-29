@@ -71,6 +71,8 @@ pub struct Target {
     pub codegen_dependencies: BTreeSet<String>,
     /// `cmGeneratorTarget::UnityBatchedSourceFiles`.
     pub unity_batched: BTreeSet<String>,
+    /// `cmGeneratorTarget::PchObjectFiles`, keyed by language+config+arch.
+    pub pch_object_files: std::cell::RefCell<HashMap<String, String>>,
     /// `cmTarget::GetFindPackageStack` (enclosing find_package calls).
     pub find_package_stack: Vec<(String, u32)>,
     /// `cmTarget::IsSynthetic`: a BMI-only C++ module target synthesized by
@@ -133,6 +135,7 @@ impl Target {
             traced_utilities: Vec::new(),
             codegen_dependencies: BTreeSet::new(),
             unity_batched: BTreeSet::new(),
+            pch_object_files: std::cell::RefCell::new(HashMap::new()),
             find_package_stack: Vec::new(),
             synthetic: false,
             template_name: None,
