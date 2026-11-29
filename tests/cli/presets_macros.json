@@ -1,0 +1,152 @@
+[
+ {
+  "name": "pf-macro-core",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"${SRC}|${HOST}|${SEP}|${DOLLAR}|${PRESET}|${GEN}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"cacheVariables\":{\"SRC\":\"${sourceDir}\",\"PARENT\":\"${sourceParentDir}\",\"NAME\":\"${sourceDirName}\",\"HOST\":\"${hostSystemName}\",\"SEP\":\"a${pathListSep}b\",\"DOLLAR\":\"${dollar}{x}\",\"PRESET\":\"${presetName}\",\"GEN\":\"${generator}\"}}]}\n"
+  }
+ },
+ {
+  "name": "pf-include-penv",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"include\":[\"$penv{PINCDIR}/sub.json\"]}\n",
+   "inc/sub.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"inc\",\"displayName\":\"Included\"}]}\n"
+  },
+  "env": {
+   "PINCDIR": "inc"
+  }
+ },
+ {
+  "name": "pf-include-filedir",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":4,\"include\":[\"${fileDir}/inc/sub.json\"]}\n",
+   "inc/sub.json": "{\"version\":4,\"configurePresets\":[{\"name\":\"inc\",\"displayName\":\"Included\"}]}\n"
+  }
+ },
+ {
+  "name": "pf-env-expansion-order",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"out=${OUT}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"A\":\"one\",\"B\":\"$env{A}-two\"},\"cacheVariables\":{\"OUT\":\"$env{B}\"}}]}\n"
+  }
+ },
+ {
+  "name": "pf-env-cycle-chain",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"environment\":{\"A\":\"$env{B}\",\"B\":\"$env{C}\",\"C\":\"$env{A}\"}}]}\n"
+  }
+ },
+ {
+  "name": "pf-condition-allof-true",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"condition\":{\"type\":\"allOf\",\"conditions\":[{\"type\":\"const\",\"value\":true},{\"type\":\"equals\",\"lhs\":\"${hostSystemName}\",\"rhs\":\"Linux\"},{\"type\":\"inList\",\"string\":\"b\",\"list\":[\"a\",\"b\"]},{\"type\":\"matches\",\"string\":\"abcdef\",\"regex\":\"cd\"},{\"type\":\"not\",\"condition\":{\"type\":\"equals\",\"lhs\":\"a\",\"rhs\":\"b\"}}]}}]}\n"
+  }
+ },
+ {
+  "name": "pf-condition-anyof",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"displayName\":\"Any\",\"condition\":{\"type\":\"anyOf\",\"conditions\":[{\"type\":\"const\",\"value\":false},{\"type\":\"matches\",\"string\":\"abc\",\"regex\":\"b\"}]}},{\"name\":\"y\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"displayName\":\"No\",\"condition\":{\"type\":\"anyOf\",\"conditions\":[{\"type\":\"const\",\"value\":false},{\"type\":\"equals\",\"lhs\":\"a\",\"rhs\":\"b\"}]}}]}\n"
+  }
+ },
+ {
+  "name": "pf-condition-false-kinds",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"m\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"condition\":{\"type\":\"matches\",\"string\":\"abc\",\"regex\":\"z\"}},{\"name\":\"ne\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"condition\":{\"type\":\"notEquals\",\"lhs\":\"a\",\"rhs\":\"a\"}},{\"name\":\"il\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"condition\":{\"type\":\"inList\",\"string\":\"x\",\"list\":[\"a\",\"b\"]}}]}\n"
+  }
+ },
+ {
+  "name": "pf-condition-invalid-regex",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":6,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"condition\":{\"type\":\"matches\",\"string\":\"abc\",\"regex\":\"[\"}}]}\n"
+  }
+ },
+ {
+  "name": "pf-inherits-chain",
+  "argv": [
+   "--preset",
+   "c"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"${A}|${B}|${C}|${T}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"a\",\"hidden\":true,\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"cacheVariables\":{\"A\":\"base\",\"B\":\"base\",\"T\":{\"type\":\"STRING\",\"value\":\"base\"}}},{\"name\":\"b\",\"inherits\":\"a\",\"cacheVariables\":{\"B\":\"mid\",\"C\":\"mid\"},\"environment\":{\"E\":\"mid\"}},{\"name\":\"c\",\"inherits\":\"b\",\"cacheVariables\":{\"C\":\"child\"}}]}\n"
+  }
+ },
+ {
+  "name": "pf-inherits-diamond",
+  "argv": [
+   "--preset",
+   "d4"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nmessage(STATUS \"${V}|${L}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"d1\",\"hidden\":true,\"cacheVariables\":{\"V\":\"one\",\"L\":\"x\"}},{\"name\":\"d2\",\"hidden\":true,\"inherits\":\"d1\",\"cacheVariables\":{\"V\":\"two\"}},{\"name\":\"d3\",\"hidden\":true,\"inherits\":\"d1\",\"cacheVariables\":{\"L\":\"three\"}},{\"name\":\"d4\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"inherits\":[\"d2\",\"d3\"]}]}\n"
+  }
+ },
+ {
+  "name": "pf-hidden-parent-list",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"h\",\"hidden\":true,\"displayName\":\"Hidden\"},{\"name\":\"v\",\"inherits\":\"h\",\"displayName\":\"Visible\"}]}\n"
+  }
+ },
+ {
+  "name": "pf-cache-variable-forms",
+  "argv": [
+   "--preset",
+   "x"
+  ],
+  "files": {
+   "CMakeLists.txt": "cmake_minimum_required(VERSION 3.20)\nproject(p NONE)\nget_property(t1 CACHE STR PROPERTY TYPE)\nget_property(t2 CACHE FALSEV PROPERTY TYPE)\nget_property(t3 CACHE TRUEV PROPERTY TYPE)\nget_property(t4 CACHE NULLV PROPERTY TYPE)\nget_property(t5 CACHE OBJ PROPERTY TYPE)\nget_property(t6 CACHE UNTYPED PROPERTY TYPE)\nmessage(STATUS \"${STR}|${FALSEV}|${TRUEV}|<${NULLV}>|${OBJ}|${UNTYPED}|${t1}|${t2}|${t3}|${t4}|${t5}|${t6}\")\n",
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"cacheVariables\":{\"STR\":\"text\",\"FALSEV\":false,\"TRUEV\":true,\"NULLV\":null,\"OBJ\":{\"type\":\"PATH\",\"value\":\"/tmp/x\"},\"UNTYPED\":{\"value\":\"abc\"}}}]}\n"
+  }
+ },
+ {
+  "name": "pf-cache-object-extra-key",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"cacheVariables\":{\"X\":{\"value\":\"1\",\"extra\":2}}}]}\n"
+  }
+ },
+ {
+  "name": "pf-cache-number-invalid",
+  "argv": [
+   "--list-presets"
+  ],
+  "files": {
+   "CMakePresets.json": "{\"version\":5,\"configurePresets\":[{\"name\":\"x\",\"generator\":\"Ninja\",\"binaryDir\":\"${sourceDir}/b\",\"cacheVariables\":{\"X\":7}}]}\n"
+  }
+ }
+]
