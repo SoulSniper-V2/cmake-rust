@@ -1,0 +1,22 @@
+{
+  "generator": "Ninja",
+  "config_args": [
+    "-DCMAKE_BUILD_TYPE=Release"
+  ],
+  "build_configs": [
+    ""
+  ],
+  "install_runs": [
+    {}
+  ],
+  "consumer": {
+    "test_install_tree": true,
+    "test_build_tree": false,
+    "uses_user_registry": false,
+    "pkg_name": "mcfg",
+    "dep_pkg_name": null,
+    "config": "Debug",
+    "cps_mode": false,
+    "producer_install_config": "Release"
+  }
+}
