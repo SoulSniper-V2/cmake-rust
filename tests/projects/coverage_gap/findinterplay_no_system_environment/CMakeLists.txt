@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findinterplay_no_system_environment C)
+set(CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH FALSE)
+find_package(ZLIB QUIET)
+message(STATUS "found=${ZLIB_FOUND}")

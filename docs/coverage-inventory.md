@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 20333 files.
+Case inputs scanned: 20469 files.
 
 ## Summary
 
@@ -2041,7 +2041,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_FIND_USE_INSTALL_PREFIX` | tests/scripts/find_package/install-prefix-add.cmake |
 | `CMAKE_FIND_USE_PACKAGE_REGISTRY` | <upstream>/Tests/RunCMake/find_package/ConfigureLog-stderr.txt |
 | `CMAKE_FIND_USE_PACKAGE_ROOT_PATH` | <upstream>/Tests/RunCMake/XcodeProject/XcodeRemoveExcessiveISystem.cmake |
-| `CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH` | <upstream>/Tests/RunCMake/FindBoost/CommonNotFound.cmake |
+| `CMAKE_FIND_USE_SYSTEM_ENVIRONMENT_PATH` | tests/projects/coverage_gap/findinterplay_no_system_environment/CMakeLists.txt |
 | `CMAKE_FIND_USE_SYSTEM_PACKAGE_REGISTRY` | <upstream>/Tests/RunCMake/find_package/ConfigureLog-config.txt |
 | `CMAKE_FOLDER` | **UNCOVERED** |
 | `CMAKE_FRAMEWORK` | <upstream>/Tests/RunCMake/FindLua/FindLuaTest.cmake |
