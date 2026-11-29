@@ -818,209 +818,11 @@ impl<'a> Item<'a> {
     }
 }
 
-struct LinkComputationGuard<'a> {
-    ctx: &'a GenCtx<'a>,
-    cache_hit: bool,
-}
-
-impl Drop for LinkComputationGuard<'_> {
-    fn drop(&mut self) {
-        if self.cache_hit {
-            self.ctx
-                .interp
-                .ext
-                .link_computation_cache_hits
-                .set(self.ctx.interp.ext.link_computation_cache_hits.get() - 1);
-        }
-    }
-}
-
-/// Enter one upstream-memoized link implementation/interface computation.
-/// The computation itself is intentionally not memoized for data yet, but
-/// diagnostics raised by `ResolveLinkItem` are scoped to upstream's first
-/// evaluation. A cache hit suppresses the whole nested recomputation and
-/// does not populate nested cache keys: upstream would not have entered
-/// them at all.
-fn link_computation<'x, 'y>(ctx: &'x GenCtx<'y>, key: String) -> LinkComputationGuard<'x> {
-    if ctx.skip_link_checks.get() || ctx.interp.ext.link_computation_cache_hits.get() != 0 {
-        return LinkComputationGuard {
-            ctx,
-            cache_hit: false,
-        };
-    }
-    let fresh = ctx.interp.ext.link_computations.borrow_mut().insert(key);
-    if fresh {
-        LinkComputationGuard {
-            ctx,
-            cache_hit: false,
-        }
-    } else {
-        ctx.interp
-            .ext
-            .link_computation_cache_hits
-            .set(ctx.interp.ext.link_computation_cache_hits.get() + 1);
-        LinkComputationGuard {
-            ctx,
-            cache_hit: true,
-        }
-    }
-}
-
-/// The computation whose dynamic extent a link-item resolution is in:
-/// upstream's deprecation warning multiplicity differs between implementation
-/// and interface resolutions and between the two usages.
-#[derive(Clone, Copy, PartialEq)]
-enum ResolutionSite {
-    Implementation,
-    Interface,
-}
-
-thread_local! {
-    static RESOLUTION_SITE: std::cell::Cell<Option<(ResolutionSite, bool)>> =
-        const { std::cell::Cell::new(None) };
-}
-
-fn resolution_site() -> Option<(ResolutionSite, bool)> {
-    RESOLUTION_SITE.with(std::cell::Cell::get)
-}
-
-struct ResolutionSiteGuard(Option<(ResolutionSite, bool)>);
-
-impl ResolutionSiteGuard {
-    fn enter(site: ResolutionSite, compile_usage: bool) -> Self {
-        let previous = resolution_site();
-        RESOLUTION_SITE.with(|cell| cell.set(Some((site, compile_usage))));
-        Self(previous)
-    }
-}
-
-impl Drop for ResolutionSiteGuard {
-    fn drop(&mut self) {
-        RESOLUTION_SITE.with(|cell| cell.set(self.0));
-    }
-}
-
-fn link_cache_key(
-    ctx: &GenCtx,
-    kind: &str,
-    owner: &Target,
-    head: Option<&Target>,
-    config: &str,
-    compile_usage: bool,
-) -> String {
-    format!(
-        "{}\0{}\0{}\0{}\0{}\0{}",
-        kind,
-        std::ptr::from_ref(owner) as usize,
-        head.map_or(0, |head| std::ptr::from_ref(head) as usize),
-        config.to_ascii_uppercase(),
-        compile_usage,
-        ctx.interp.ext.link_second_pass.get()
-    )
-}
-
 #[derive(Default)]
 struct Interface<'a> {
     libraries: Vec<Item<'a>>,
     include: Vec<Item<'a>>,
     exclude: Vec<Item<'a>>,
-}
-
-/// How many times upstream resolves (and therefore warns about) one
-/// deprecated link item, compressed into this port's first memoized
-/// computation. `owner` is the target whose list is being scanned. The
-/// counts come from oracle probes of CMake 4.1.0: a link-usage implementation
-/// item resolves in four passes in the primary configuration (compile
-/// features, target dependencies, link information, and the unmemoized
-/// synthetic-target pass) and three in the others; compile-usage items in
-/// three; objects and interface copies add their own resolutions.
-fn deprecation_multiplicity(
-    query: &Query<'_, '_>,
-    owner: &Target,
-    target: Option<&Target>,
-    name: &str,
-) -> usize {
-    let Some((site, compile_usage)) = resolution_site() else {
-        return 1;
-    };
-    if site == ResolutionSite::Interface {
-        // An interface library has no implementation of its own, so its
-        // interface is resolved by every consuming pass; other targets'
-        // interfaces are only resolved when a consumer needs them.
-        return if owner.kind == TargetKind::InterfaceLibrary {
-            2
-        } else {
-            1
-        };
-    }
-    let primary_config = query
-        .ctx
-        .configs
-        .first()
-        .is_none_or(|primary| primary.eq_ignore_ascii_case(query.config));
-    let object_head = owner.kind == TargetKind::ObjectLibrary;
-    let mut count = if compile_usage || object_head || !primary_config {
-        3
-    } else {
-        4
-    };
-    if compile_usage {
-        return count;
-    }
-    // A deprecated object library is resolved twice more than other targets:
-    // its objects are enumerated by the consumer's object resolution passes
-    // in addition to the link implementation passes.
-    if target.is_some_and(|target| target.kind == TargetKind::ObjectLibrary) {
-        count += 2;
-    }
-    // Interface copies resolve once per the owning target's interface
-    // evaluation passes, in the primary configuration only. Static libraries
-    // copy private implementation items behind $<LINK_ONLY:...>; public items
-    // of static, shared and module libraries sit in the interface plainly
-    // (possibly inside generator expressions); object libraries resolve their
-    // copy in one fewer pass.
-    if primary_config
-        && matches!(
-            owner.kind,
-            TargetKind::StaticLibrary
-                | TargetKind::SharedLibrary
-                | TargetKind::ModuleLibrary
-                | TargetKind::ObjectLibrary
-        )
-        && let Some(raw) = owner.props.get("INTERFACE_LINK_LIBRARIES")
-    {
-        let entries: Vec<&str> = raw.split(';').collect();
-        let link_only = format!("$<LINK_ONLY:{name}>");
-        // A user-written $<LINK_ONLY:item> in the implementation is copied
-        // verbatim; upstream does not resolve that copy in an extra pass of
-        // its own (the copy and the item are the same resolution).
-        let user_link_only = owner
-            .props
-            .get("LINK_LIBRARIES")
-            .is_some_and(|raw| raw.contains(&link_only));
-        if owner.kind != TargetKind::ObjectLibrary
-            && entries.iter().any(|entry| *entry == link_only)
-            && !user_link_only
-        {
-            count += 1;
-        } else {
-            // Plain copies, including inside generator expressions: the item
-            // text appears as a list/genex token rather than a substring of a
-            // longer name.
-            let tokens: Vec<&str> = raw
-                .split([';', '<', '>', ':', ','])
-                .filter(|token| !token.is_empty())
-                .collect();
-            if !user_link_only && tokens.contains(&name) {
-                count += if owner.kind == TargetKind::ObjectLibrary {
-                    1
-                } else {
-                    2
-                };
-            }
-        }
-    }
-    count
 }
 
 fn plain_items<'i>(query: &Query<'_, 'i>, owner: &Target, value: &str) -> Vec<Item<'i>> {
@@ -1097,30 +899,17 @@ fn plain_items_bt<'i>(
                 target.kind != TargetKind::Executable || on(target, "ENABLE_EXPORTS")
             });
             // cmGeneratorTarget::ResolveLinkItem: deprecation warning at
-            // the link item's backtrace. Upstream emits once per resolution,
-            // and the number of resolutions of one link item is fixed by how
-            // many passes evaluate the owning list: link-usage implementations
-            // are resolved in the compile-feature pass, the target-dependency
-            // pass, the link-information pass and the unmemoized synthetic
-            // discovery pass; compile-usage implementations in one fewer.
-            // Interface lists resolve once per consuming evaluation. This
-            // port compresses those passes into the first memoized computation
-            // and reproduces their count directly.
-            if query.ctx.interp.ext.link_computation_cache_hits.get() == 0
-                && !query.ctx.skip_link_checks.get()
-                && let Some(deprecation) = target
-                    .and_then(|target| target.props.get("DEPRECATION"))
-                    .filter(|value| !value.is_empty())
+            // the link item's backtrace.
+            if let Some(deprecation) = target
+                .and_then(|target| target.props.get("DEPRECATION"))
+                .filter(|value| !value.is_empty())
             {
                 let name = target.map_or(name.to_owned(), |target| target.name.clone());
-                let multiplicity = deprecation_multiplicity(query, owner, target, &name);
-                for _ in 0..multiplicity {
-                    query.ctx.message(
-                        MessageType::AuthorWarning,
-                        backtrace.to_vec(),
-                        format!("The library that is being linked to, {name}, is marked as being deprecated by the owner.  The message provided by the developer is: \n{deprecation}\n"),
-                    );
-                }
+                query.ctx.message(
+                    MessageType::AuthorWarning,
+                    backtrace.to_vec(),
+                    format!("The library that is being linked to, {name}, is marked as being deprecated by the owner.  The message provided by the developer is: \n{deprecation}\n"),
+                );
             }
             let mut item = Item::new(name, target, &feature);
             item.backtrace = backtrace.to_vec();
@@ -1208,33 +997,6 @@ fn provenanced_items<'i>(
 }
 
 fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interface<'i> {
-    // Most link interfaces do not depend on the consuming head target.
-    // Until expression evaluation exposes HadHeadSensitiveCondition here,
-    // treat expressions as potentially head-sensitive and share plain
-    // interfaces across heads, matching cmGeneratorTarget's reuse rule.
-    let interface_properties = [
-        "INTERFACE_LINK_LIBRARIES",
-        "INTERFACE_LINK_LIBRARIES_DIRECT",
-        "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE",
-    ];
-    let head_sensitive = interface_properties.iter().any(|property| {
-        owner
-            .props
-            .get(property)
-            .is_some_and(|value| value.contains("$<"))
-    });
-    let _computation = link_computation(
-        query.ctx,
-        link_cache_key(
-            query.ctx,
-            "interface",
-            owner,
-            head_sensitive.then_some(head),
-            query.config,
-            query.compile_usage,
-        ),
-    );
-    let _site = ResolutionSiteGuard::enter(ResolutionSite::Interface, query.compile_usage);
     let (value, property) = match owner.props.get("INTERFACE_LINK_LIBRARIES") {
         Some(value) => (Some(value), "INTERFACE_LINK_LIBRARIES"),
         None => (
@@ -1271,18 +1033,6 @@ fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interf
 }
 
 fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
-    let _computation = link_computation(
-        query.ctx,
-        link_cache_key(
-            query.ctx,
-            "implementation",
-            head,
-            None,
-            query.config,
-            query.compile_usage,
-        ),
-    );
-    let _site = ResolutionSiteGuard::enter(ResolutionSite::Implementation, query.compile_usage);
     let original = provenanced_items(query, head, head, "LINK_LIBRARIES");
     let mut direct = DirectLinks {
         query,

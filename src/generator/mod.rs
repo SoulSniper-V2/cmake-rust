@@ -201,18 +201,10 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     if !verify_header_sets::add_targets(interp) {
         return -1;
     }
-    // cmQtAutoGenGlobalInitializer::InitializeCustomTargets. Its constructor
-    // evaluates every target's compile languages and then unconditionally
-    // clears the target's sources cache (and with it the link implementation
-    // memo) even when no AUTOGEN processing applies — the first of upstream's
-    // two cache-clear boundaries.
+    // cmQtAutoGenGlobalInitializer::InitializeCustomTargets.
     let Some(autogen) = autogen::initialize(interp) else {
         return -1;
     };
-    interp
-        .ext
-        .link_cache_epoch
-        .set(interp.ext.link_cache_epoch.get() + 1);
     // cmGlobalGenerator::Compute: ApplyCXXStdTargets and
     // DiscoverSyntheticTargets follow ComputeTargetCompileFeatures (lazy in
     // this implementation).
@@ -223,10 +215,6 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     // the sources computed by synthetic-target discovery are evaluated (and
     // diagnosed) afresh by generation.
     interp.ext.computed_sources.borrow_mut().clear();
-    interp
-        .ext
-        .link_cache_epoch
-        .set(interp.ext.link_cache_epoch.get() + 1);
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its
     // database path, and before TraceDependencies resolves their produced

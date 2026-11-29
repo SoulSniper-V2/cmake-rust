@@ -510,21 +510,6 @@ pub struct Ext {
     /// computations that already ran. Diagnostics they raise are reported
     /// only on the first evaluation of the generation.
     pub computed_sources: std::cell::RefCell<BTreeSet<String>>,
-    /// `cmGeneratorTarget`'s link implementation/interface memoization
-    /// generation. `ClearSourcesCache` increments it.
-    pub link_cache_epoch: std::cell::Cell<usize>,
-    /// Link implementation/interface computations whose first evaluation
-    /// already ran in the current memoization generation. Deprecation
-    /// diagnostics belong to those first evaluations, not to later cache
-    /// hits.
-    pub link_computations: std::cell::RefCell<std::collections::HashSet<String>>,
-    /// Dynamic extent of a cached link computation. Diagnostics from nested
-    /// recomputation are suppressed because upstream would not recompute
-    /// the nested structure through a cache hit.
-    pub link_computation_cache_hits: std::cell::Cell<usize>,
-    /// `ComputeLinkClosure`'s second pass, which resets and recomputes the
-    /// first-pass link implementation/interface memo entries.
-    pub link_second_pass: std::cell::Cell<bool>,
     /// Free-form registry for command modules that need global state.
     pub misc: HashMap<String, String>,
     pub configure_dependencies: std::collections::BTreeSet<String>,
