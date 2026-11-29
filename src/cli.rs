@@ -233,7 +233,9 @@ fn load_environment_presets(options: &mut ConfigureOptions) {
 }
 
 pub(crate) fn known_generator(name: &str) -> bool {
-    if crate::generator::extra::split_generator_name(name).is_some() {
+    if (cfg!(windows) && crate::generator::visualstudio::visual_studio_version(name).is_some())
+        || crate::generator::extra::split_generator_name(name).is_some()
+    {
         return true;
     }
     generator_documentation_entries().lines().any(|line| {
@@ -249,9 +251,8 @@ pub(crate) fn known_generator(name: &str) -> bool {
 const WINDOWS_BASE_GENERATORS: &str = "  Visual Studio 17 2022        = Generates Visual Studio 2022 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 16 2019        = Generates Visual Studio 2019 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 15 2017        = Generates Visual Studio 2017 project files.\n                                 Use -A option to specify architecture.\n  Visual Studio 14 2015        = Generates Visual Studio 2015 project files.\n                                 Use -A option to specify architecture.\n  Borland Makefiles            = Generates Borland makefiles.\n* NMake Makefiles              = Generates NMake makefiles.\n  NMake Makefiles JOM          = Generates JOM makefiles.\n  MSYS Makefiles               = Generates MSYS makefiles.\n  MinGW Makefiles              = Generates a make file for use with\n                                 mingw32-make.\n";
 
 /// Insert the Windows-only base and extra generator entries in upstream
-/// registration order.  The base text already marks NMake as the Windows
-/// default: Visual Studio generators are documented but not implemented by
-/// cmake-rust, so creation falls back to NMake.
+/// registration order.  The default is the newest registered Visual Studio
+/// instance, falling back to NMake just like cmake::EvaluateDefaultGlobalGenerator.
 fn windows_generator_documentation(text: &str) -> String {
     let mut result = text.replacen(
         "  Green Hills MULTI",
@@ -259,6 +260,11 @@ fn windows_generator_documentation(text: &str) -> String {
         1,
     );
     result = result.replacen("* Unix Makefiles", "  Unix Makefiles", 1);
+    let default = crate::generator::visualstudio::default_windows_generator();
+    if default != "NMake Makefiles" {
+        result = result.replacen("* NMake Makefiles", "  NMake Makefiles", 1);
+        result = mark_generator(&result, default);
+    }
     for (before, inserted) in [
         (
             "  CodeBlocks - Ninja",

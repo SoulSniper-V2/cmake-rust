@@ -426,6 +426,9 @@ pub struct Ext {
     /// `cmGlobalGenerator::ExtraGenerator`: the selected IDE extra
     /// generator name (`CodeBlocks`, `Kate`, ...), if any.
     pub extra_generator: Option<String>,
+    /// Visual Studio generator selection state (platform, toolset and
+    /// instance discovery), filled while enabling the first language.
+    pub visual_studio: Option<crate::generator::visualstudio::VsGeneratorState>,
     pub install: crate::install_model::InstallState,
     pub targets: HashMap<String, Target>,
     /// Target names in creation order.

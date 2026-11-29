@@ -993,20 +993,30 @@ fn actual_configure(
                 // cmake.cxx falls back to NMake when no VS installation is
                 // detected.  Ninja remains the Linux default in cmake-rust.
                 let default = if cfg!(windows) {
-                    "NMake Makefiles"
+                    crate::generator::visualstudio::default_windows_generator()
                 } else {
                     "Ninja"
                 };
                 (resolved.clone().unwrap_or_else(|| default.to_owned()), None)
             },
-            |(extra, global)| (global, Some(extra)),
+            |(extra, global)| {
+                let global =
+                    crate::generator::visualstudio::canonical_name(&global).unwrap_or(global);
+                (global, Some(extra))
+            },
         );
+    let visual_studio_supported =
+        cfg!(windows) && crate::generator::visualstudio::is_visual_studio(&generator);
     let makefile_supported = if cfg!(windows) {
         crate::generator::make_flavor::is_makefile_generator(&generator)
     } else {
         generator == "Unix Makefiles"
     };
-    if generator != "Ninja" && generator != "Ninja Multi-Config" && !makefile_supported {
+    if generator != "Ninja"
+        && generator != "Ninja Multi-Config"
+        && !makefile_supported
+        && !visual_studio_supported
+    {
         let name = resolved.as_deref().unwrap_or(&generator);
         let mut message = format!("Could not create named generator {name}");
         if crate::cli::known_generator(name) {
@@ -1022,7 +1032,7 @@ fn actual_configure(
     if cfg!(windows) && requested.is_none() && cached.is_none() {
         println!("-- Building for: {generator}");
     }
-    interp.ext.multi_config = generator == "Ninja Multi-Config";
+    interp.ext.multi_config = generator == "Ninja Multi-Config" || visual_studio_supported;
     interp.ext.no_progress = options.no_progress;
     // cmake::ActualConfigure compares the generator's full name with the
     // cached CMAKE_GENERATOR/CMAKE_EXTRA_GENERATOR pair.

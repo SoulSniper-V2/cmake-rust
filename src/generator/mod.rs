@@ -47,6 +47,7 @@ pub mod target;
 pub mod tests;
 pub mod trace;
 mod verify_header_sets;
+pub mod visualstudio;
 
 #[cfg(test)]
 mod oracle_tests;
