@@ -77,6 +77,7 @@ def cases():
         ("stop-time-invalid", ["-R", "^pass$", "--stop-time", "not-a-time"]),
         ("stop-on-failure", ["-R", "^(fail|skipped-code)$", "--stop-on-failure"]),
         ("deps-and-cost", ["-R", "^depend", "--parallel", "2"]),
+        ("parallel-missing", ["-R", "^(missing-executable|pass)$", "--parallel", "2"]),
         ("quiet-failure", ["-R", "^fail$", "-Q"]),
         ("output-on-failure-env", ["-R", "^fail$"]),
     ):

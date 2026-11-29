@@ -68,7 +68,7 @@ PROJECTS = {
     "tinygltf": {},
     "jansson": {},
     "libzip": {},
-    "minizip-ng": {"args": ["-DMZ_BUILD_TESTS=ON"]},
+    "minizip-ng": {"args": ["-DMZ_BUILD_TESTS=ON", "-DMZ_BUILD_UNIT_TESTS=ON"]},
     "quill": {"args": ["-DQUILL_BUILD_TESTS=ON"], "variable_output": True,
               # quill's threaded backend logs wall-clock-dependent thread
               # ids and backpressure counts that vary every run.
@@ -79,17 +79,23 @@ PROJECTS = {
     "catch2-v2": {},
     # data_frame_test is a long-running benchmark-like integration test;
     # exercise ctest behavior on the rest instead of letting it dominate.
-    "csv-parser": {"run_exclude": "^data_frame_test$"},
+    "csv-parser": {"run_exclude": "^data_frame_test$", "variable_output": True,
+                   # Catch2 seed and per-case wall-clock durations vary in the
+                   # test binaries' own output.
+                   "normalize": [
+                       (rb"(?<=Randomness seeded to: )\d+", b"<SEED>"),
+                       (rb"\b\d+\.\d+ s:", b"<DUR> s:")]},
     "cpp-httplib": {"args": ["-DHTTPLIB_TEST=ON"]},
     "cxxopts": {"args": ["-DCXXOPTS_BUILD_TESTS=ON"]},
     "xsimd": {"args": ["-DBUILD_TESTS=ON", "-DDOWNLOAD_DOCTEST=ON"]},
     "xtl": {"args": ["-DBUILD_TESTS=ON"]},
     "xtensor": {"args": ["-DBUILD_TESTS=ON"]},
-    "websocketpp": {"args": ["-DBUILD_TESTS=ON"]},
+    "websocketpp": {"args": ["-DBUILD_TESTS=ON",
+                             "-DCMAKE_POLICY_VERSION_MINIMUM=3.5"]},
     "fast_float": {"args": ["-DFASTFLOAT_TEST=ON",
                            "-DFASTFLOAT_SUPPLEMENTAL_TESTS=OFF"]},
     "crow": {"args": ["-DCROW_BUILD_TESTS=ON"]},
-    "rapidyaml": {},
+    "rapidyaml": {"args": ["-DRYML_BUILD_TESTS=ON", "-DRYML_VALGRIND=OFF"]},
     # tinyxml2's performance self-test prints a measured wall-clock time.
     "tinyxml2": {"normalize": [
         (rb"\d+\.\d+ milli-seconds", b"<DUR> milli-seconds")]},
@@ -106,7 +112,7 @@ PROJECTS = {
                     b"[<TS>]"),
                    (rb"(?<=seeded to: )\d+", b"<SEED>")]},
     "nlohmann-json": {"ignore_files": ["json_test_data/.git/*", "tests/cmake_*"]},
-    "zstd": {"src": "zstd/build/cmake"},
+    "zstd": {"src": "zstd/build/cmake", "args": ["-DZSTD_BUILD_TESTS=ON"]},
     "libpng": {},
     "libjpeg-turbo": {},
     "benchmark": {},

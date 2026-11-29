@@ -253,7 +253,7 @@ impl Session<'_> {
         affinity: &[usize],
         unavailable: Option<String>,
         previous: Option<&ResultData>,
-    ) {
+    ) -> Option<Box<ResultData>> {
         if previous.is_none() {
             self.log.verbose(&format!("test {}\n", test.index));
         }
@@ -262,9 +262,8 @@ impl Session<'_> {
             self.log,
             self.completed + usize::from(previous.is_some()),
         );
-        if let Err(result) = self.prepare(test, allocation, affinity, unavailable, previous) {
-            let _ = self.sender.send(Event::Done(test.index, result));
-        }
+        self.prepare(test, allocation, affinity, unavailable, previous)
+            .err()
     }
 
     fn prepare(
@@ -373,6 +372,20 @@ impl Session<'_> {
     }
 
     fn finish(&mut self, test: &mut Test, result: &mut ResultData, attempt: usize) -> bool {
+        if !result.labels.is_empty() {
+            let labels = test.lists.entry("LABELS".into()).or_default();
+            labels.append(&mut result.labels);
+            labels.sort();
+            labels.dedup();
+        }
+        self.finish_core(test, result, attempt)
+    }
+
+    fn finish_immediate(&mut self, test: &Test, result: &mut ResultData, attempt: usize) -> bool {
+        self.finish_core(test, result, attempt)
+    }
+
+    fn finish_core(&mut self, test: &Test, result: &mut ResultData, attempt: usize) -> bool {
         let generated = test.property("GENERATED_RESOURCE_SPEC_FILE").to_owned();
         let mut generated_error = None;
         if !generated.is_empty() {
@@ -392,12 +405,6 @@ impl Session<'_> {
                     }
                 }
             }
-        }
-        if !result.labels.is_empty() {
-            let labels = test.lists.entry("LABELS".into()).or_default();
-            labels.append(&mut result.labels);
-            labels.sort();
-            labels.dedup();
         }
         self.columns.result(
             test,
@@ -434,6 +441,26 @@ impl Session<'_> {
     }
 }
 
+fn complete_immediate(
+    session: &mut Session<'_>,
+    test: &Test,
+    position: usize,
+    mut result: Box<ResultData>,
+    allocation: &Allocation,
+    affinity: Vec<usize>,
+    results: &mut [Option<ResultData>],
+) {
+    session.finish_immediate(test, &mut result, 1);
+    session.affinity_free.extend(affinity);
+    session.resources.release(allocation);
+    session.completed += 1;
+    result.completion_order = session.completed;
+    if result.status.failed() {
+        session.failed.push(test.name.clone());
+    }
+    results[position] = Some(*result);
+}
+
 fn start_queued(
     tests: &[Test],
     queued_tests: &mut VecDeque<Queued>,
@@ -448,13 +475,15 @@ fn start_queued(
         let position = queued.position;
         let test = &tests[position];
         let queued = queued_tests.pop_front().unwrap();
-        session.start(
+        if let Some(result) = session.start(
             test,
             &queued.allocation,
             &queued.affinity,
             queued.unavailable,
             None,
-        );
+        ) {
+            let _ = session.sender.send(Event::Done(test.index, result));
+        }
         running[position] = Some(Running {
             allocation: queued.allocation,
             affinity: queued.affinity,
@@ -694,13 +723,26 @@ pub(super) fn run(
                         unavailable,
                     });
                 } else {
-                    session.start(test, &allocation, &affinity, unavailable, None);
-                    running[position] = Some(Running {
-                        allocation,
-                        affinity,
-                        attempt: 1,
-                        jobserver_token: false,
-                    });
+                    if let Some(result) =
+                        session.start(test, &allocation, &affinity, unavailable, None)
+                    {
+                        complete_immediate(
+                            &mut session,
+                            test,
+                            position,
+                            result,
+                            &allocation,
+                            affinity,
+                            &mut results,
+                        );
+                    } else {
+                        running[position] = Some(Running {
+                            allocation,
+                            affinity,
+                            attempt: 1,
+                            jobserver_token: false,
+                        });
+                    }
                 }
                 false
             });
@@ -756,7 +798,11 @@ pub(super) fn run(
                     if repeat {
                         active.attempt += 1;
                         let affinity = active.affinity.clone();
-                        session.start(test, &active.allocation, &affinity, None, Some(&result));
+                        if let Some(result) =
+                            session.start(test, &active.allocation, &affinity, None, Some(&result))
+                        {
+                            let _ = session.sender.send(Event::Done(test.index, result));
+                        }
                     } else {
                         let finished = running[position].take().unwrap();
                         if finished.jobserver_token
