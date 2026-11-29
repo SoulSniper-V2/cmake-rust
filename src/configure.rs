@@ -36,6 +36,9 @@ pub struct ConfigureOptions {
     pub source_dir: String,
     pub binary_dir: String,
     pub project_file: Option<String>,
+    /// `--vs-solution-file` (cmake::VSSolutionFile), accepted only by
+    /// Windows builds with Visual Studio generator support.
+    pub vs_solution_file: Option<String>,
     pub generator: Option<String>,
     pub toolset: Option<String>,
     pub platform: Option<String>,
@@ -809,6 +812,13 @@ pub fn run_configure(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
         return RESTART_CONFIGURE;
     }
     if code != 0 {
+        if cfg!(windows) && options.vs_solution_file.is_some() {
+            // cmake::Configure reports this before attempting the IDE macro
+            // callback when a Visual Studio regeneration fails.
+            interp.stderr_line(
+                "CMake Configure step failed.  Build files cannot be regenerated correctly.  Attempting to stop IDE build.",
+            );
+        }
         return code;
     }
     let generate_profile = project_profile_entry(options, "generate");

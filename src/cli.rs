@@ -1301,6 +1301,7 @@ fn set_option<'a>(
             }
             options.project_file = Some(value.to_owned());
         }
+        "--vs-solution-file" => options.vs_solution_file = Some(value.to_owned()),
         "-G" => {
             if !known_generator(value) {
                 return Err(format!("Could not create named generator {value}"));
