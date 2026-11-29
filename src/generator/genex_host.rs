@@ -62,6 +62,46 @@ impl<'c, 'a> CtxHost<'c, 'a> {
         }
     }
 
+    fn object_paths(
+        &self,
+        name: &str,
+        config: &str,
+        buildsystem: bool,
+    ) -> Result<Vec<String>, String> {
+        let target = self
+            .find(name)
+            .ok_or_else(|| format!("No target \"{name}\""))?;
+        let objects: Vec<String> = if target.imported {
+            gt::mapped_import_config(target, config)
+                .and_then(|info| info.location)
+                .map(|list| crate::util::expand_list(list, false))
+                .unwrap_or_default()
+        } else {
+            let dir = if buildsystem {
+                gt::object_directory_for_buildsystem(self.ctx, target, config)
+            } else {
+                gt::object_directory(self.ctx, target, config)
+            };
+            gt::sources(self.ctx, target, config)
+                .iter()
+                .filter(|source| source.kind == SourceKind::ObjectSource)
+                .map(|source| format!("{dir}{}", source.object_name))
+                .chain(
+                    super::ispc::target_object_names(self.ctx, target, config)
+                        .into_iter()
+                        .map(|name| format!("{dir}{name}")),
+                )
+                .collect()
+        };
+        // cmMakefile::AddTargetObject in the referencing directory.
+        let mut registry = self.ctx.target_objects.borrow_mut();
+        for object in &objects {
+            let path = crate::util::collapse_full_path(object, "");
+            registry.insert((self.dir, path), target.name.clone());
+        }
+        Ok(objects)
+    }
+
     fn artifact_type(
         &self,
         target: &Target,
@@ -349,34 +389,15 @@ impl GenexHost for CtxHost<'_, '_> {
     }
 
     fn target_objects(&self, name: &str, config: &str) -> Result<Vec<String>, String> {
-        let target = self
-            .find(name)
-            .ok_or_else(|| format!("No target \"{name}\""))?;
-        let objects: Vec<String> = if target.imported {
-            gt::mapped_import_config(target, config)
-                .and_then(|info| info.location)
-                .map(|list| crate::util::expand_list(list, false))
-                .unwrap_or_default()
-        } else {
-            let dir = gt::object_directory_for_buildsystem(self.ctx, target, config);
-            gt::sources(self.ctx, target, config)
-                .iter()
-                .filter(|source| source.kind == SourceKind::ObjectSource)
-                .map(|source| format!("{dir}{}", source.object_name))
-                .chain(
-                    super::ispc::target_object_names(self.ctx, target, config)
-                        .into_iter()
-                        .map(|name| format!("{dir}{name}")),
-                )
-                .collect()
-        };
-        // cmMakefile::AddTargetObject in the referencing directory.
-        let mut registry = self.ctx.target_objects.borrow_mut();
-        for object in &objects {
-            let path = crate::util::collapse_full_path(object, "");
-            registry.insert((self.dir, path), target.name.clone());
-        }
-        Ok(objects)
+        self.object_paths(name, config, false)
+    }
+
+    fn target_objects_for_buildsystem(
+        &self,
+        target: &str,
+        config: &str,
+    ) -> Result<Vec<String>, String> {
+        self.object_paths(target, config, true)
     }
 
     fn variable(&self, name: &str) -> Option<String> {
