@@ -57,6 +57,13 @@ NINJA_SMOKE_CASES = [
     "try_compile/static_lib",
 ]
 
+# Visual Studio validation starts with the basic mixed static/shared/exe
+# case.  The mode configures both sides at the same path because project
+# GUIDs intentionally hash the binary directory in upstream CMake.
+VISUAL_STUDIO_CASES = [
+    "basic/c_libs",
+]
+
 
 def variants(path: str) -> list[str]:
     if not path:
@@ -255,6 +262,172 @@ def configure_case(
     return code, build_code, ctest_code, log, ctest_output
 
 
+def configure_visual_studio_side(
+    case: Path,
+    cmake: str,
+    source: Path,
+    build: Path,
+    keep: Path,
+    cmake_args: list[str],
+) -> tuple[int, dict[str, tuple[int | None, int | None, str]], str]:
+    """Configure and exercise one Visual Studio build tree.
+
+    Both sides intentionally use the same source and build paths.  Visual
+    Studio project GUIDs are a hash of the binary directory upstream, so
+    comparing trees generated at different paths would normalize away part
+    of the format rather than compare it.
+    """
+    if source.exists():
+        shutil.rmtree(source)
+    if build.exists():
+        shutil.rmtree(build)
+    if keep.exists():
+        shutil.rmtree(keep)
+    shutil.copytree(case, source, symlinks=True)
+    build.mkdir(parents=True)
+    env = os.environ.copy()
+    env.setdefault("PYTHONUTF8", "1")
+    command = [
+        cmake,
+        "-S",
+        str(source),
+        "-B",
+        str(build),
+        "-G",
+        "Visual Studio 17 2022",
+        *cmake_args,
+        *read_args(case),
+    ]
+    configure_code, stdout, stderr = run_capture(command, source.parent, env)
+    log = f"$ {' '.join(command)}\nexit={configure_code}\n{stdout}{stderr}\n"
+    if configure_code == 0:
+        shutil.copytree(build, keep, symlinks=True)
+    results: dict[str, tuple[int | None, int | None, str]] = {}
+    if configure_code == 0:
+        ctest = ctest_for(cmake)
+        ctest_file = case / "ctest.txt"
+        ctest_args = (
+            [line for line in ctest_file.read_text().splitlines() if line.strip()]
+            if ctest_file.exists()
+            else []
+        )
+        for config in ("Debug", "Release"):
+            build_command = [cmake, "--build", str(build), "--config", config]
+            build_code, build_stdout, build_stderr = run_capture(build_command, build, env)
+            log += f"$ {' '.join(build_command)}\nexit={build_code}\n{build_stdout}{build_stderr}\n"
+            ctest_command = [ctest, "--test-dir", str(build), "-C", config, *ctest_args]
+            ctest_code, ctest_stdout, ctest_stderr = run_capture(ctest_command, build, env)
+            ctest_output = normalize_ctest_output(ctest_stdout + ctest_stderr)
+            log += f"$ {' '.join(ctest_command)}\nexit={ctest_code}\n{ctest_stdout}{ctest_stderr}\n"
+            results[config] = (build_code, ctest_code, ctest_output)
+    return configure_code, results, log
+
+
+def visual_studio_project_mode(args) -> int:
+    case_root = Path(args.case_root)
+    work_root = Path(args.work_root)
+    passed = 0
+    failed = 0
+    reports = []
+    for case_name in args.cases:
+        case = case_root / case_name
+        if not (case / "CMakeLists.txt").is_file():
+            print(f"FAIL {case_name}: missing {case / 'CMakeLists.txt'}")
+            failed += 1
+            continue
+        root = work_root / case_name
+        if root.exists():
+            shutil.rmtree(root)
+        source = root / "src"
+        build = root / "build"
+        oracle_keep = root / "oracle-generated"
+        candidate_keep = root / "candidate-generated"
+        oracle_code, oracle_results, oracle_log = configure_visual_studio_side(
+            case, args.oracle_cmake, source, build, oracle_keep, args.cmake_arg
+        )
+        candidate_code, candidate_results, candidate_log = configure_visual_studio_side(
+            case, args.candidate_cmake, source, build, candidate_keep, args.cmake_arg
+        )
+        replacements = cmake_replacements(args.oracle_cmake, args.candidate_cmake)
+        replacements.extend(
+            [
+                (str(build), "<BUILD>"),
+                (str(source), "<SOURCE>"),
+            ]
+        )
+        ok = True
+        report = ""
+        if oracle_code != candidate_code:
+            ok = False
+            report += f"configure exit differs: oracle={oracle_code} candidate={candidate_code}\n"
+        if oracle_code == 0 and candidate_code == 0:
+            tree_ok, tree_report = compare_trees(
+                oracle_keep,
+                candidate_keep,
+                replacements,
+                args.max_files,
+                args.max_lines,
+            )
+            ok = ok and tree_ok
+            report += tree_report + "\n"
+        for config in ("Debug", "Release"):
+            oracle_build, oracle_ctest, oracle_output = oracle_results.get(
+                config, (None, None, "")
+            )
+            candidate_build, candidate_ctest, candidate_output = candidate_results.get(
+                config, (None, None, "")
+            )
+            if oracle_build != candidate_build:
+                ok = False
+                report += (
+                    f"{config} build exit differs: oracle={oracle_build} "
+                    f"candidate={candidate_build}\n"
+                )
+            if oracle_ctest != candidate_ctest:
+                ok = False
+                report += (
+                    f"{config} ctest exit differs: oracle={oracle_ctest} "
+                    f"candidate={candidate_ctest}\n"
+                )
+            oracle_output = normalize(oracle_output.encode(), replacements).decode(
+                "utf-8-sig", "replace"
+            )
+            candidate_output = normalize(candidate_output.encode(), replacements).decode(
+                "utf-8-sig", "replace"
+            )
+            if oracle_output != candidate_output:
+                ok = False
+                diff = difflib.unified_diff(
+                    oracle_output.splitlines(),
+                    candidate_output.splitlines(),
+                    f"oracle-ctest-{config}",
+                    f"candidate-ctest-{config}",
+                    lineterm="",
+                )
+                report += f"{config} ctest output differs:\n" + "\n".join(
+                    list(diff)[:80]
+                ) + "\n"
+        if ok:
+            passed += 1
+            print(
+                f"PASS {case_name} (configure={candidate_code}, "
+                f"Debug build={candidate_results.get('Debug', (None, None, ''))[0]}, "
+                f"Release build={candidate_results.get('Release', (None, None, ''))[0]}, "
+                f"Debug ctest={candidate_results.get('Debug', (None, None, ''))[1]}, "
+                f"Release ctest={candidate_results.get('Release', (None, None, ''))[1]})"
+            )
+        else:
+            failed += 1
+            print(f"FAIL {case_name}")
+            reports.append(f"===== {case_name} =====\n{report}")
+        (root / "oracle.log").write_text(oracle_log, errors="replace")
+        (root / "candidate.log").write_text(candidate_log, errors="replace")
+    print(f"{passed}/{passed + failed} Visual Studio cases passed")
+    if reports:
+        print("\n" + "\n".join(reports))
+    return 1 if failed else 0
+
+
 def project_mode(args) -> int:
     case_root = Path(args.case_root)
     work_root = Path(args.work_root)
@@ -371,6 +544,7 @@ def main() -> int:
     parser.add_argument("--ctest", action="store_true", help="also run the matching ctest in each build tree")
     parser.add_argument("--ninja", default="ninja", help="ninja executable for Ninja project builds")
     parser.add_argument("--ninja-smoke", action="store_true", help="configure, build and ctest representative Windows-suitable cases with Ninja")
+    parser.add_argument("--visual-studio", action="store_true", help="configure, build Debug/Release, ctest and tree-compare Visual Studio cases")
     parser.add_argument("--max-files", type=int, default=8)
     parser.add_argument("--max-lines", type=int, default=180)
     args = parser.parse_args()
@@ -380,11 +554,18 @@ def main() -> int:
         args.build = True
         args.ctest = True
         args.cases.extend(case for case in NINJA_SMOKE_CASES if case not in args.cases)
+    if args.visual_studio:
+        args.generator = "Visual Studio 17 2022"
+        args.build = True
+        args.ctest = True
+        args.cases.extend(case for case in VISUAL_STUDIO_CASES if case not in args.cases)
     if args.default_cases:
         args.cases.extend(case for case in DEFAULT_CASES if case not in args.cases)
     if args.cases:
         if not args.case_root or not args.work_root or not args.oracle_cmake or not args.candidate_cmake:
             parser.error("project mode needs --case-root, --work-root, --oracle-cmake and --candidate-cmake")
+        if args.visual_studio:
+            return visual_studio_project_mode(args)
         return project_mode(args)
 
     if args.oracle is None or args.candidate is None:

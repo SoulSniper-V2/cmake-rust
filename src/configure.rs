@@ -1481,7 +1481,51 @@ pub fn try_compile_project(
     let mut output = format!("Change Dir: '{bindir}'\n");
     let make = inner.get_safe("CMAKE_MAKE_PROGRAM");
     let generator = inner.get_safe("CMAKE_GENERATOR");
-    let command = if let Some(flavor) = crate::generator::make_flavor::flavor(&generator) {
+    let command = if crate::generator::visualstudio::is_visual_studio(&generator) {
+        // cmGlobalVisualStudio10Generator::GenerateBuildCommand.  TryCompile
+        // passes cmake::NO_BUILD_PARALLEL_LEVEL, so there is no /m flag, and
+        // verbose=true, so MSBuild uses normal verbosity.
+        let mut config = outer.get_safe("CMAKE_TRY_COMPILE_CONFIGURATION");
+        if config.is_empty() {
+            config = "Debug".to_owned();
+        }
+        let target = if target_name.is_empty() {
+            "ALL_BUILD"
+        } else {
+            target_name
+        };
+        let (platform, ide_version) = inner
+            .ext
+            .visual_studio
+            .as_ref()
+            .map(|state| {
+                (
+                    state.platform_name().to_owned(),
+                    state.ide_version().to_owned(),
+                )
+            })
+            .unwrap_or_else(|| {
+                let cached = inner.get_safe("CMAKE_GENERATOR_PLATFORM");
+                let platform = if cached.is_empty() {
+                    if cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64") {
+                        "x64".to_owned()
+                    } else {
+                        "Win32".to_owned()
+                    }
+                } else {
+                    cached.split(',').next().unwrap_or(&cached).to_owned()
+                };
+                (platform.to_owned(), "17.0".to_owned())
+            });
+        vec![
+            make,
+            format!("{target}.vcxproj"),
+            format!("/p:Configuration={config}"),
+            format!("/p:Platform={platform}"),
+            format!("/p:VisualStudioVersion={ide_version}"),
+            "/v:n".to_owned(),
+        ]
+    } else if let Some(flavor) = crate::generator::make_flavor::flavor(&generator) {
         let mut command = vec![
             inner.cmake_command.clone(),
             "-E".to_owned(),
