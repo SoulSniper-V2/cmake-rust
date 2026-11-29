@@ -1714,6 +1714,29 @@ impl<'a> ProjectWriter<'a> {
                 }
             }
             if matches!(tool, "ClCompile" | "ResourceCompile") {
+                if let Some(includes) =
+                    self.source_property(target, &info.path, "INCLUDE_DIRECTORIES")
+                {
+                    for config in self.configs {
+                        let ctx = self.ctx.for_config(config);
+                        let evaluated = ctx.genex(&includes, Some(target), Some(&info.language));
+                        let values = crate::util::expand_list(&evaluated, false)
+                            .into_iter()
+                            .filter(|value| !value.is_empty())
+                            .map(|value| escape_msbuild(&windows_slashes(&value)))
+                            .collect::<Vec<_>>();
+                        if !values.is_empty() {
+                            let mut text = values.join(";");
+                            text.push_str(";%(AdditionalIncludeDirectories)");
+                            inner.push_str(&cond_tag(
+                                6,
+                                "AdditionalIncludeDirectories",
+                                &condition(config, self.state.platform_name()),
+                                &text,
+                            ));
+                        }
+                    }
+                }
                 self.write_pch_source_options(&mut inner, target, info);
                 if self
                     .source_property(target, &info.path, "SKIP_PRECOMPILE_HEADERS")
