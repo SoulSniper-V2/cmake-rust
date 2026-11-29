@@ -409,10 +409,6 @@ impl<'a> ProjectWriter<'a> {
         );
         for config in self.configs {
             let ctx = self.ctx.for_config(config);
-            let outdir = windows_slashes(&format!(
-                "{}/",
-                target::directory(&ctx, target, config, ArtifactType::Runtime)
-            ));
             let intdir = format!(
                 "{}\\{}",
                 windows_slashes(&crate::util::relative_path(
@@ -421,6 +417,16 @@ impl<'a> ProjectWriter<'a> {
                 )),
                 config
             );
+            // cmVisualStudio10TargetGenerator::WritePathAndIncrementalLinkOptions:
+            // OBJECT libraries use their intermediate directory as OutDir.
+            let outdir = if target.kind == TargetKind::ObjectLibrary {
+                format!("{intdir}\\")
+            } else {
+                windows_slashes(&format!(
+                    "{}/",
+                    target::directory(&ctx, target, config, ArtifactType::Runtime)
+                ))
+            };
             let cond = condition(config, self.state.platform_name());
             xml.push_str(&cond_tag(4, "OutDir", &cond, &outdir));
             xml.push_str(&cond_tag(4, "IntDir", &cond, &format!("{intdir}\\")));
@@ -723,9 +729,10 @@ impl<'a> ProjectWriter<'a> {
         {
             for item in info.items.iter() {
                 if item.is_path {
+                    let object_path = self.object_library_path(target, config, &item.value);
                     let relative = relative_path(
                         &self.ctx.interp.makefiles[target.makefile].binary_dir,
-                        &item.value,
+                        &object_path,
                     );
                     let path = windows_slashes(&relative);
                     deps.push(item.formatted(&path));
@@ -1428,12 +1435,19 @@ impl<'a> ProjectWriter<'a> {
                 target::SourceKind::ObjectSource
                     | target::SourceKind::UnityBatched
                     | target::SourceKind::ModuleDefinition
+                    | target::SourceKind::ExternalObject
             ) {
                 continue;
             }
-            let path = windows_slashes(&source.path);
+            let path = if source.kind == target::SourceKind::ExternalObject {
+                windows_slashes(&self.external_object_path(source, &self.configs[0]))
+            } else {
+                windows_slashes(&source.path)
+            };
             if source.kind == target::SourceKind::ModuleDefinition {
                 xml.push_str(&format!("    <None Include=\"{}\" />\n", attr_esc(&path)));
+            } else if source.kind == target::SourceKind::ExternalObject {
+                xml.push_str(&format!("    <Object Include=\"{}\" />\n", attr_esc(&path)));
             } else {
                 match source.language.as_str() {
                     "RC" => xml.push_str(&format!(
@@ -1448,6 +1462,44 @@ impl<'a> ProjectWriter<'a> {
             }
         }
         xml.push_str("  </ItemGroup>\n");
+    }
+
+    /// Visual Studio's object-library object path for a generic expanded
+    /// `$<TARGET_OBJECTS>` path.  MSBuild names objects from the source
+    /// basename unless a basename collision requires the unique name, and the
+    /// configuration component remains the literal `$(Configuration)` in
+    /// project files.
+    fn object_library_path(&self, target: &Target, config: &str, path: &str) -> String {
+        let Some(library_name) = target::target_object_library(self.ctx, target.makefile, path)
+        else {
+            return path.to_owned();
+        };
+        let Some(library) = self
+            .ctx
+            .targets_in_order()
+            .into_iter()
+            .find(|candidate| candidate.name == library_name)
+        else {
+            return path.to_owned();
+        };
+        visual_studio_object_path(self.ctx, library, config, path)
+            .unwrap_or_else(|| path.to_owned())
+    }
+
+    fn external_object_path(&self, source: &target::SourceInfo, config: &str) -> String {
+        let Some(library_name) = source.object_library.as_deref() else {
+            return source.path.clone();
+        };
+        let Some(library) = self
+            .ctx
+            .targets_in_order()
+            .into_iter()
+            .find(|candidate| candidate.name == library_name)
+        else {
+            return source.path.clone();
+        };
+        visual_studio_object_path(self.ctx, library, config, &source.path)
+            .unwrap_or_else(|| source.path.clone())
     }
 
     fn write_project_references(
@@ -1492,6 +1544,7 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("  <ItemGroup>\n");
         let mut any = false;
         let mut module_definitions = Vec::new();
+        let mut objects = Vec::new();
         for source in sources.iter() {
             if matches!(
                 source.kind,
@@ -1505,6 +1558,13 @@ impl<'a> ProjectWriter<'a> {
             } else if source.kind == target::SourceKind::ModuleDefinition {
                 module_definitions.push(source);
                 any = true;
+            } else if source.kind == target::SourceKind::ExternalObject {
+                let filter = if source.object_library.is_some() {
+                    "Object Libraries"
+                } else {
+                    "Object Files"
+                };
+                objects.push((source, filter));
             }
         }
         xml.push_str("  </ItemGroup>\n");
@@ -1526,11 +1586,28 @@ impl<'a> ProjectWriter<'a> {
             }
             xml.push_str("  </ItemGroup>\n");
         }
-        xml.push_str("  <ItemGroup>\n");
+        if !objects.is_empty() {
+            xml.push_str("  <ItemGroup>\n");
+            for (source, filter) in &objects {
+                xml.push_str(&format!(
+                    "    <Object Include=\"{}\">\n      <Filter>{filter}</Filter>\n    </Object>\n",
+                    attr_esc(&windows_slashes(
+                        &self.external_object_path(source, &self.configs[0])
+                    ))
+                ));
+            }
+            xml.push_str("  </ItemGroup>\n");
+        }
+        let mut filters = BTreeSet::new();
         if any {
-            let guid = project_guid(&self.ctx.interp.home_binary, "SG_Filter_Source Files");
+            filters.insert("Source Files");
+        }
+        filters.extend(objects.iter().map(|(_, filter)| *filter));
+        xml.push_str("  <ItemGroup>\n");
+        for filter in filters {
+            let guid = project_guid(&self.ctx.interp.home_binary, &format!("SG_Filter_{filter}"));
             xml.push_str(&format!(
-                "    <Filter Include=\"Source Files\">\n      <UniqueIdentifier>{{{guid}}}</UniqueIdentifier>\n    </Filter>\n"
+                "    <Filter Include=\"{filter}\">\n      <UniqueIdentifier>{{{guid}}}</UniqueIdentifier>\n    </Filter>\n"
             ));
         }
         xml.push_str("  </ItemGroup>\n</Project>\n");
@@ -1606,6 +1683,48 @@ pub enum UtilityRule<'a> {
     },
     #[allow(dead_code)]
     Phantom(std::marker::PhantomData<&'a ()>),
+}
+
+fn visual_studio_object_path(
+    ctx: &GenCtx,
+    library: &Target,
+    config: &str,
+    path: &str,
+) -> Option<String> {
+    if library.imported {
+        return None;
+    }
+    let object_dir = target::object_directory(ctx, library, config);
+    let config_suffix = format!("{config}/");
+    let prefix = object_dir.strip_suffix(&config_suffix)?;
+    let wanted = collapse_full_path(path, "");
+    let sources = target::sources(ctx, library, config);
+    let mut counts = std::collections::HashMap::new();
+    for source in sources
+        .iter()
+        .filter(|source| source.kind == target::SourceKind::ObjectSource)
+    {
+        let name = visual_studio_object_name(ctx, source);
+        *counts.entry(name.to_ascii_lowercase()).or_insert(0usize) += 1;
+    }
+    for source in sources
+        .iter()
+        .filter(|source| source.kind == target::SourceKind::ObjectSource)
+    {
+        let generic = collapse_full_path(&format!("{object_dir}{}", source.object_name), "");
+        if generic != wanted {
+            continue;
+        }
+        let mut name = visual_studio_object_name(ctx, source);
+        if counts
+            .get(&name.to_ascii_lowercase())
+            .is_some_and(|count| *count > 1)
+        {
+            name = source.object_name.clone();
+        }
+        return Some(format!("{prefix}$(Configuration)/{name}"));
+    }
+    None
 }
 
 fn visual_studio_object_name(ctx: &GenCtx, source: &target::SourceInfo) -> String {
