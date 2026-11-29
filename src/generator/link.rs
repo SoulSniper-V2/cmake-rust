@@ -616,7 +616,9 @@ impl<'a, 'i> Query<'a, 'i> {
 
     /// `cmOutputConverter::EscapeForShell(value, true)`.
     fn escape(&self, value: &str, flags: u32) -> String {
-        use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_IS_UNIX, FLAG_MAKE, NINJA_UNIX};
+        use crate::outconv::{
+            FLAG_ALLOW_MAKE_VARIABLES, FLAG_IS_UNIX, FLAG_MAKE, FLAG_NINJA, NINJA_UNIX,
+        };
         let flags = flags
             | if self.base_computer {
                 if self.link_script_shell {
@@ -624,6 +626,10 @@ impl<'a, 'i> Query<'a, 'i> {
                 } else {
                     FLAG_MAKE | FLAG_IS_UNIX
                 }
+            } else if cfg!(windows) {
+                // cmGlobalNinjaGenerator sets UseWindowsShell on Windows, so
+                // Shell_GetArgument does not use the Unix quoting rules.
+                FLAG_MAKE | FLAG_NINJA
             } else {
                 NINJA_UNIX
             };

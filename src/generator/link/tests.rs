@@ -322,12 +322,50 @@ fn line(query: &Query<'_, '_>, target: &Target) -> LinkLine {
 }
 
 fn ninja_dep(query: &Query<'_, '_>, path: &str) -> String {
-    query
+    let path = query
         .ninja_path(path)
         .replace('$', "$$")
         .replace(' ', "$ ")
-        .replace(':', "$:")
-        .replace(ROOT, "@ROOT@")
+        .replace(':', "$:");
+    // ConvertToNinjaPath has already turned ROOT's slashes into backslashes
+    // on Windows. Normalize either spelling back to the fixture placeholder.
+    if cfg!(windows) {
+        path.replace(&ROOT.replace('/', "\\"), "@ROOT@")
+    } else {
+        path.replace(ROOT, "@ROOT@")
+    }
+}
+
+/// Apply the path spelling part of the Windows shell conversion to a
+/// Linux-recorded LINK_LIBRARIES fixture. Linker flags (starting with '-') are
+/// not paths and keep their slashes; path tokens use backslashes on Windows.
+fn shell_libraries_want(want: String) -> String {
+    if !cfg!(windows) {
+        return want;
+    }
+    let mut out = String::new();
+    let mut token = String::new();
+    let convert = |token: &mut String, out: &mut String| {
+        if !token.is_empty() {
+            let first = token.trim_start_matches(['\'', '"']).chars().next();
+            if first != Some('-') {
+                out.push_str(&token.replace('/', "\\"));
+            } else {
+                out.push_str(token);
+            }
+            token.clear();
+        }
+    };
+    for ch in want.chars() {
+        if ch.is_whitespace() {
+            convert(&mut token, &mut out);
+            out.push(ch);
+        } else {
+            token.push(ch);
+        }
+    }
+    convert(&mut token, &mut out);
+    out
 }
 
 fn target_artifact(query: &Query<'_, '_>, target: &Target) -> String {
@@ -409,6 +447,14 @@ fn cmake_4_1_ninja_edges() {
             continue;
         }
         for (name, mut expected) in fixture.edges {
+            if cfg!(windows) && case == "rpath_origin" {
+                // The Windows shell does not quote or backslash-escape '$'.
+                // Ninja still doubles it for its own variable syntax. Oracle
+                // evidence: -Wl,-rpath,$$ORIGIN/lib.
+                expected.libraries = expected
+                    .libraries
+                    .replace("\"\\$$ORIGIN/lib\"", "$$ORIGIN/lib");
+            }
             if cfg!(windows) && case == "link_full" {
                 // The Linux fixture machine has libm.so.6 and therefore its
                 // SONAME suppresses CMAKE_PLATFORM_USES_PATH_WHEN_NO_SONAME.
@@ -416,7 +462,6 @@ fn cmake_4_1_ninja_edges() {
                 // fallback asks the linker to search for the library instead
                 // of depending on the full path.
                 expected.libraries = "-lm".into();
-                expected.implicit.clear();
             }
             let target = ctx.target(&name).unwrap();
             let line = line(&query, target);
@@ -465,7 +510,7 @@ fn cmake_4_1_ninja_edges() {
             check(
                 "LINK_LIBRARIES",
                 vec![line.libraries.replace(ROOT, "@ROOT@")],
-                vec![expected.libraries],
+                vec![shell_libraries_want(expected.libraries)],
             );
             check(
                 "LINK_PATH",

@@ -23,9 +23,9 @@ BINARY_SUFFIXES = {
 SKIP_NAMES = {
     "CMakeConfigureLog.yaml", "CMakeError.log", "CMakeOutput.log",
     "cmake.check_cache", "progress.marks", "manifest.rc", "intermediate.manifest",
-    "embed.manifest",
+    "embed.manifest", ".ninja_log", ".ninja_deps",
 }
-SKIP_DIRS = {"CMakeScratch"}
+SKIP_DIRS = {"CMakeScratch", "Testing"}
 DEFAULT_CASES = [
     "basic/c_libs",
     "makefiles/custom_command_program_relative",
@@ -34,6 +34,13 @@ DEFAULT_CASES = [
     "install/subdir_dest",
     "install/dll",
     "try_compile/static_lib",
+]
+NINJA_SMOKE_CASES = [
+    "basic/c_libs",
+    "ninja/ctest_subdirs_relative",
+    "platform/windows_exe_exports",
+    "targets/additional_clean",
+    "targets/custom",
 ]
 
 
@@ -163,6 +170,16 @@ def run_capture(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int
     return proc.returncode, proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace")
 
 
+def ctest_for(cmake: str) -> str:
+    suffix = ".exe" if cmake.lower().endswith(".exe") else ""
+    return str(Path(cmake).with_name(f"ctest{suffix}"))
+
+
+def normalize_ctest_output(text: str) -> str:
+    text = re.sub(r"\s+[0-9.]+ sec", " <SEC>", text)
+    return text.replace("\r\n", "\n")
+
+
 def configure_case(
     case: Path,
     cmake: str,
@@ -170,8 +187,10 @@ def configure_case(
     build: Path,
     generator: str,
     build_too: bool,
+    run_ctest: bool,
+    ninja: str,
     cmake_args: list[str],
-) -> tuple[int, int | None, str]:
+) -> tuple[int, int | None, int | None, str, str]:
     shutil.copytree(case, source, symlinks=True)
     build.mkdir(parents=True)
     env = os.environ.copy()
@@ -180,12 +199,30 @@ def configure_case(
     code, stdout, stderr = run_capture(command, source.parent, env)
     log = f"$ {' '.join(command)}\nexit={code}\n{stdout}{stderr}\n"
     build_code = None
+    ctest_code = None
+    ctest_output = ""
     if build_too and code == 0:
-        make = "nmake" if "NMake" in generator else "make"
-        code2, stdout2, stderr2 = run_capture([make, "/nologo"] if make == "nmake" else [make], build, env)
+        if "Ninja" in generator:
+            tool_command = [ninja, "-C", str(build)]
+            shown = ninja
+        elif "NMake" in generator:
+            tool_command = ["nmake", "/nologo"]
+            shown = "nmake"
+        else:
+            tool_command = ["make"]
+            shown = "make"
+        code2, stdout2, stderr2 = run_capture(tool_command, build, env)
         build_code = code2
-        log += f"$ {make}\nexit={code2}\n{stdout2}{stderr2}\n"
-    return code, build_code, log
+        log += f"$ {shown}\nexit={code2}\n{stdout2}{stderr2}\n"
+    if run_ctest and code == 0:
+        ctest = ctest_for(cmake)
+        ctest_file = case / "ctest.txt"
+        ctest_args = [line for line in ctest_file.read_text().splitlines() if line.strip()] if ctest_file.exists() else []
+        command = [ctest, "--test-dir", str(build), *ctest_args]
+        ctest_code, stdout3, stderr3 = run_capture(command, build, env)
+        ctest_output = normalize_ctest_output(stdout3 + stderr3)
+        log += f"$ {' '.join(command)}\nexit={ctest_code}\n{stdout3}{stderr3}\n"
+    return code, build_code, ctest_code, log, ctest_output
 
 
 def project_mode(args) -> int:
@@ -207,11 +244,13 @@ def project_mode(args) -> int:
         candidate_build = root / "candidate" / "build"
         oracle_source = root / "oracle" / "src"
         candidate_source = root / "candidate" / "src"
-        oracle_code, oracle_build_code, oracle_log = configure_case(
-            case, args.oracle_cmake, oracle_source, oracle_build, args.generator, args.build, args.cmake_arg
+        oracle_code, oracle_build_code, oracle_ctest_code, oracle_log, oracle_ctest_output = configure_case(
+            case, args.oracle_cmake, oracle_source, oracle_build, args.generator, args.build, args.ctest,
+            args.ninja, args.cmake_arg
         )
-        candidate_code, candidate_build_code, candidate_log = configure_case(
-            case, args.candidate_cmake, candidate_source, candidate_build, args.generator, args.build, args.cmake_arg
+        candidate_code, candidate_build_code, candidate_ctest_code, candidate_log, candidate_ctest_output = configure_case(
+            case, args.candidate_cmake, candidate_source, candidate_build, args.generator, args.build, args.ctest,
+            args.ninja, args.cmake_arg
         )
         replacements = cmake_replacements(args.oracle_cmake, args.candidate_cmake)
         replacements.extend(
@@ -237,9 +276,34 @@ def project_mode(args) -> int:
         if args.build and oracle_build_code != candidate_build_code:
             ok = False
             report += f"\nbuild exit differs: oracle={oracle_build_code} candidate={candidate_build_code}"
+        if args.ctest:
+            oracle_ctest_output = normalize(
+                oracle_ctest_output.encode(), replacements
+            ).decode("utf-8-sig", "replace")
+            candidate_ctest_output = normalize(
+                candidate_ctest_output.encode(), replacements
+            ).decode("utf-8-sig", "replace")
+            if oracle_ctest_code != candidate_ctest_code:
+                ok = False
+                report += f"\nctest exit differs: oracle={oracle_ctest_code} candidate={candidate_ctest_code}"
+            if oracle_ctest_output != candidate_ctest_output:
+                ok = False
+                diff = difflib.unified_diff(
+                    oracle_ctest_output.splitlines(),
+                    candidate_ctest_output.splitlines(),
+                    "oracle-ctest",
+                    "candidate-ctest",
+                    lineterm="",
+                )
+                report += "\nctest output differs:\n" + "\n".join(list(diff)[:80])
         if ok:
             passed += 1
-            print(f"PASS {case_name} (configure={candidate_code}" + (f", build={candidate_build_code}" if args.build else "") + ")")
+            print(
+                f"PASS {case_name} (configure={candidate_code}"
+                + (f", build={candidate_build_code}" if args.build else "")
+                + (f", ctest={candidate_ctest_code}" if args.ctest else "")
+                + ")"
+            )
         else:
             failed += 1
             print(f"FAIL {case_name}")
@@ -268,10 +332,18 @@ def main() -> int:
     parser.add_argument("--generator", default="NMake Makefiles")
     parser.add_argument("--cmake-arg", action="append", default=[], help="additional cmake configure argument")
     parser.add_argument("--build", action="store_true", help="also build generated project trees")
+    parser.add_argument("--ctest", action="store_true", help="also run the matching ctest in each build tree")
+    parser.add_argument("--ninja", default="ninja", help="ninja executable for Ninja project builds")
+    parser.add_argument("--ninja-smoke", action="store_true", help="configure, build and ctest five representative cases with Ninja")
     parser.add_argument("--max-files", type=int, default=8)
     parser.add_argument("--max-lines", type=int, default=180)
     args = parser.parse_args()
 
+    if args.ninja_smoke:
+        args.generator = "Ninja"
+        args.build = True
+        args.ctest = True
+        args.cases.extend(case for case in NINJA_SMOKE_CASES if case not in args.cases)
     if args.default_cases:
         args.cases.extend(case for case in DEFAULT_CASES if case not in args.cases)
     if args.cases:
