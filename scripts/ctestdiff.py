@@ -251,7 +251,10 @@ def normalize(data, work, path, inflate_compressed=True):
     if path.suffix == ".xml":
         data = re.sub(rb'(?<=timestamp=")[^"]*', b"<DATETIME>", data)
         data = re.sub(rb'(?<=time=")[^"]*', b"<SECONDS>", data)
-    if path.name in ("Test.xml", "Configure.xml", "Build.xml", "Done.xml"):
+    # Wall-clock epochs and dates in every dashboard part.
+    if path.name in ("Test.xml", "Configure.xml", "Build.xml", "Done.xml",
+                     "Upload.xml", "Update.xml", "Coverage.xml", "MemCheck.xml",
+                     "Notes.xml"):
         data = re.sub(rb"(?<=Time>)\d+(?=</)", b"<EPOCH>", data)
         data = re.sub(rb"(?<=time>)\d+(?=</)", b"<EPOCH>", data)
         data = re.sub(rb"(?<=ElapsedMinutes>)\d+", b"<MIN>", data)
