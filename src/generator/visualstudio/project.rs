@@ -7,7 +7,9 @@ use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different}
 use crate::cache::convert_to_unix_slashes;
 use crate::generator::ctx::GenCtx;
 use crate::generator::custom;
-use crate::generator::flags::compile_target_vars;
+use crate::generator::flags::{
+    include_directories, usage_item_fragments, visual_studio_compile_flags,
+};
 use crate::generator::target::{self, ArtifactType};
 use crate::state::{Target, TargetKind};
 use crate::util::{collapse_full_path, is_full_path, relative_path};
@@ -167,7 +169,7 @@ impl<'a> ProjectWriter<'a> {
                 ));
                 xml.push_str("    </PostBuildEvent>\n");
             } else {
-                self.write_midl(&mut xml, &[]);
+                self.write_empty_midl(&mut xml);
             }
             xml.push_str("  </ItemDefinitionGroup>\n");
         }
@@ -480,23 +482,70 @@ impl<'a> ProjectWriter<'a> {
         options.fix_exception_handling_default();
         options.add_flag("UseFullPaths", "false");
         options.add_flag("AssemblerListingLocation", "$(IntDir)");
-        let vars = compile_target_vars(&ctx, target, config, lang);
-        options.parse(&vars.flags);
-        // cmGeneratorTarget::GetCompileDefinitions followed by CMAKE_INTDIR
-        // and the export macro.  The shell-formatted defines are already
-        // evaluated; move the export macro after CMAKE_INTDIR as upstream does.
-        let mut defines = parse_dash_values(&vars.defines, 'D');
-        let export = target
-            .props
-            .get("DEFINE_SYMBOL")
-            .map(str::to_owned)
-            .unwrap_or_else(|| crate::util::make_c_identifier(&format!("{}_EXPORTS", target.name)));
-        if let Some(pos) = defines.iter().position(|d| *d == export) {
-            let value = defines.remove(pos);
-            defines.push(value);
+
+        let compile = visual_studio_compile_flags(&ctx, target, config, lang);
+        let mut flags = compile.flags;
+        let sys_include_flag = ctx.var_safe(
+            target.makefile,
+            &format!("CMAKE_INCLUDE_SYSTEM_FLAG_{lang}"),
+        );
+        let include_list = include_directories(&ctx, target, config, lang, false);
+        if !sys_include_flag.is_empty() {
+            let mut got_system = false;
+            for (dir, system, _) in include_list {
+                let dir = convert_to_unix_slashes(&dir);
+                if system {
+                    let flag = sys_include_flag
+                        .trim()
+                        .replace("-external:I", "/external:I");
+                    options.append_flag_string("AdditionalOptions", &format!("{flag} \"{dir}\""));
+                    got_system = true;
+                } else {
+                    options.add_includes([dir]);
+                }
+            }
+            if got_system {
+                let warning = ctx.var_safe(
+                    target.makefile,
+                    &format!("CMAKE_INCLUDE_SYSTEM_FLAG_{lang}_WARNING"),
+                );
+                if !warning.is_empty() {
+                    flags.push(' ');
+                    flags.push_str(&warning);
+                }
+            }
+        } else {
+            options.add_includes(
+                include_list
+                    .into_iter()
+                    .map(|(dir, _, _)| convert_to_unix_slashes(&dir)),
+            );
+        }
+
+        options.parse(&flags);
+        options.parse(&compile.define_flags);
+        let mut defines: Vec<String> =
+            usage_item_fragments(&ctx, target, config, lang, "COMPILE_DEFINITIONS")
+                .into_iter()
+                .map(|(define, _)| define.strip_prefix("-D").unwrap_or(&define).to_owned())
+                .collect();
+        defines.push(format!("CMAKE_INTDIR=\"{config}\""));
+        if matches!(
+            target.kind,
+            TargetKind::SharedLibrary | TargetKind::ModuleLibrary
+        ) || (target.kind == TargetKind::Executable
+            && crate::util::is_on_opt(target.props.get("ENABLE_EXPORTS")))
+        {
+            let export = target
+                .props
+                .get("DEFINE_SYMBOL")
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    crate::util::make_c_identifier(&format!("{}_EXPORTS", target.name))
+                });
+            defines.extend(crate::util::expand_list(&export, false));
         }
         options.add_defines(defines);
-        options.add_includes(parse_dash_values(&vars.includes, 'I'));
         for required in [
             "BasicRuntimeChecks",
             "ForceConformanceInForLoopScope",
@@ -517,6 +566,7 @@ impl<'a> ProjectWriter<'a> {
             }
         }
         options.remove_flag("CompileAs");
+        options.prepend_inherited_string("AdditionalOptions");
         options
     }
 
@@ -583,7 +633,7 @@ impl<'a> ProjectWriter<'a> {
         );
         xml.push_str("    </ClCompile>\n");
         self.write_rc(xml, target, config, &options);
-        self.write_midl(xml, &options.includes);
+        self.write_midl(xml, target, config);
         self.write_symbol_export_event(xml, target, config);
         match target.kind {
             TargetKind::StaticLibrary | TargetKind::ObjectLibrary => {
@@ -614,7 +664,13 @@ impl<'a> ProjectWriter<'a> {
         );
         rc.parse(&flags);
         rc.defines.extend(cl.defines.iter().cloned());
-        rc.includes.extend(cl.includes.iter().cloned());
+        let ctx = self.ctx.for_config(config);
+        rc.includes.extend(
+            include_directories(&ctx, target, config, "RC", false)
+                .into_iter()
+                .map(|(dir, _, _)| convert_to_unix_slashes(&dir)),
+        );
+        rc.prepend_inherited_string("AdditionalOptions");
         xml.push_str("    <ResourceCompile>\n");
         write_defines(xml, &rc, "RC");
         write_includes(xml, &rc);
@@ -622,20 +678,19 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("    </ResourceCompile>\n");
     }
 
-    fn write_midl(&self, xml: &mut String, includes: &[String]) {
+    fn write_midl(&self, xml: &mut String, target: &Target, config: &str) {
         xml.push_str("    <Midl>\n");
-        let values = includes
-            .iter()
-            .map(|v| windows_slashes(v))
+        let ctx = self.ctx.for_config(config);
+        let values = include_directories(&ctx, target, config, "MIDL", false)
+            .into_iter()
+            .map(|(dir, _, _)| windows_slashes(&dir))
             .collect::<Vec<_>>();
-        let mut text = values.join(";");
-        if !text.is_empty() {
-            text.push(';');
-        }
-        text.push_str("%(AdditionalIncludeDirectories)");
-        xml.push_str(&tag(6, "AdditionalIncludeDirectories", &text));
-        xml.push_str("      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>\n      <HeaderFileName>%(Filename).h</HeaderFileName>\n      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>\n      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>\n      <ProxyFileName>%(Filename)_p.c</ProxyFileName>\n");
-        xml.push_str("    </Midl>\n");
+        write_midl_include_values(xml, &values);
+    }
+
+    fn write_empty_midl(&self, xml: &mut String) {
+        xml.push_str("    <Midl>\n");
+        write_midl_include_values(xml, &[]);
     }
 
     fn write_symbol_export_objects(
@@ -855,7 +910,7 @@ impl<'a> ProjectWriter<'a> {
                 "  <ItemDefinitionGroup Condition=\"{}\">\n",
                 attr_esc(&condition(config, self.state.platform_name()))
             ));
-            self.write_midl(&mut xml, &[]);
+            self.write_midl(&mut xml, target, config);
             self.write_events(&mut xml, target, config);
             xml.push_str("  </ItemDefinitionGroup>\n");
         }
@@ -1746,32 +1801,35 @@ fn machine(platform: &str) -> &'static str {
     }
 }
 
+/// `cmLocalVisualStudioGenerator::ConstructScript` rendering for one
+/// argument vector, including Visual Studio make-variable-aware quoting.
+pub(super) fn shell_command_line(argv: &[String]) -> String {
+    let flags = crate::outconv::FLAG_VSIDE | crate::outconv::FLAG_ALLOW_MAKE_VARIABLES;
+    let mut line = String::new();
+    for (index, argument) in argv.iter().enumerate() {
+        if index != 0 {
+            line.push(' ');
+        }
+        line.push_str(&crate::outconv::escape_for_shell(argument, flags));
+    }
+    line
+}
+
 fn batch_script(_config: &str, command: &str) -> String {
     format!(
         "setlocal\n{command}\nif %errorlevel% neq 0 goto :cmEnd\n:cmEnd\nendlocal & call :cmErrorLevel %errorlevel% & goto :cmDone\n:cmErrorLevel\nexit /b %1\n:cmDone\nif %errorlevel% neq 0 goto :VCEnd"
     )
 }
 
-fn parse_dash_values(flags: &str, kind: char) -> Vec<String> {
-    let mut result = Vec::new();
-    let args = crate::util::parse_windows_command_line(flags);
-    let mut take = false;
-    for arg in args {
-        if take {
-            result.push(arg);
-            take = false;
-        } else if (arg.starts_with("-") || arg.starts_with("/"))
-            && arg.len() >= 2
-            && arg.as_bytes()[1] == kind as u8
-        {
-            if arg.len() == 2 {
-                take = true;
-            } else {
-                result.push(arg[2..].to_owned());
-            }
-        }
+fn write_midl_include_values(xml: &mut String, values: &[String]) {
+    let mut text = values.join(";");
+    if !text.is_empty() {
+        text.push(';');
     }
-    result
+    text.push_str("%(AdditionalIncludeDirectories)");
+    xml.push_str(&tag(6, "AdditionalIncludeDirectories", &text));
+    xml.push_str("      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>\n      <HeaderFileName>%(Filename).h</HeaderFileName>\n      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>\n      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>\n      <ProxyFileName>%(Filename)_p.c</ProxyFileName>\n");
+    xml.push_str("    </Midl>\n");
 }
 
 fn write_includes(xml: &mut String, options: &Options) {
@@ -1810,11 +1868,16 @@ fn write_defines(xml: &mut String, options: &Options, lang: &str) {
 
 fn write_flag_map(xml: &mut String, options: &Options) {
     for (key, value) in &options.flags {
-        let mut joined = value.joined();
+        let joined = value.joined();
         if joined.contains('\n') {
             xml.push_str(&format!("      <{key}>{joined}</{key}>\n"));
         } else {
-            joined = escape_msbuild(&joined);
+            let joined = value
+                .values()
+                .iter()
+                .map(|item| escape_msbuild(item))
+                .collect::<Vec<_>>()
+                .join(";");
             xml.push_str(&tag(6, key, &joined));
         }
     }

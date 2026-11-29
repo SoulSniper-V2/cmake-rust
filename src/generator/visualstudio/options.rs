@@ -54,6 +54,9 @@ impl FlagValue {
     pub fn joined(&self) -> String {
         self.0.join(";")
     }
+    pub fn values(&self) -> &[String] {
+        &self.0
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

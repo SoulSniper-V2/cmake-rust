@@ -406,8 +406,63 @@ pub(crate) fn fortran_module_dir(ctx: &GenCtx, target: &Target) -> Option<String
 
 fn target_flags(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
     let mut flags = flags_blob(inputs, filter_arch);
+    append_directory_define_flags(&mut flags, inputs);
     append_compile_options_tail(&mut flags, inputs);
     flags
+}
+
+fn append_directory_define_flags(flags: &mut String, inputs: &Flags<'_, '_>) {
+    // cmMakefile::GetDefineFlags: add_definitions arguments that are not
+    // -D/-/D definitions (initially " ").
+    if let Some(raw) = inputs
+        .ctx
+        .interp
+        .ext
+        .directory_define_flags
+        .get(&inputs.target.makefile)
+    {
+        append(flags, raw);
+    }
+}
+
+/// The target-wide compile flags the Visual Studio generator parses for
+/// ClCompile, separated from cmMakefile::GetDefineFlags as upstream does.
+pub struct VisualStudioCompileFlags {
+    pub flags: String,
+    pub define_flags: String,
+}
+
+pub fn visual_studio_compile_flags(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    lang: &str,
+) -> VisualStudioCompileFlags {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang,
+    };
+    // cmLocalGenerator::AddLanguageFlags for cmBuildStep::Compile.  Unlike
+    // GetTargetCompileFlags it does not add architecture, IPO, PIC,
+    // visibility, or color-diagnostic flags.
+    let mut flags = inputs.config_flags(&format!("CMAKE_{lang}_FLAGS"));
+    super::standard::append_standard(&inputs, &mut flags);
+    inputs.language_flags_tail(&mut flags, false);
+    append_compile_options_tail(&mut flags, &inputs);
+    let define_flags = inputs
+        .ctx
+        .interp
+        .ext
+        .directory_define_flags
+        .get(&inputs.target.makefile)
+        .cloned()
+        .unwrap_or_else(|| " ".to_owned());
+    VisualStudioCompileFlags {
+        flags,
+        define_flags,
+    }
 }
 
 fn target_flags_prefix(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
@@ -499,17 +554,6 @@ fn target_flags_prefix(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
         );
     }
 
-    // cmMakefile::GetDefineFlags: add_definitions arguments that are not
-    // -D/-/D definitions (initially " ").
-    if let Some(raw) = inputs
-        .ctx
-        .interp
-        .ext
-        .directory_define_flags
-        .get(&inputs.target.makefile)
-    {
-        append(&mut flags, raw);
-    }
     flags
 }
 
