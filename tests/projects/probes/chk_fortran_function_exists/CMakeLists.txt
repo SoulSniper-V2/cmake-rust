@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x Fortran)
+include(CheckFortranFunctionExists)
+check_fortran_function_exists(exp HAVE_F_EXP)
+check_fortran_function_exists(no_such_function HAVE_F_NO)
+message(STATUS "exp=${HAVE_F_EXP} no=${HAVE_F_NO}")

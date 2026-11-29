@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(inner C)
+if(MY_TC_VALUE STREQUAL "yes")
+ add_executable(tool good.c)
+else()
+ add_executable(tool bad.c)
+endif()

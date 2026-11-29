@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckCSourceCompiles)
+set(CMAKE_REQUIRED_QUIET ON)
+check_c_source_compiles("int main(void){return 0;}\n" QUIET_OK)
+check_c_source_compiles("int main(void){broken}\n" QUIET_BAD)
+unset(CMAKE_REQUIRED_QUIET)
+message(STATUS "quiet=${QUIET_OK}/${QUIET_BAD}")

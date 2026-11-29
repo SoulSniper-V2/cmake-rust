@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+include(CheckIPOSupported)
+check_ipo_supported(RESULT ipo OUTPUT ipoout LANGUAGES C CXX)
+message(STATUS "ipo=${ipo} out=[${ipoout}]")

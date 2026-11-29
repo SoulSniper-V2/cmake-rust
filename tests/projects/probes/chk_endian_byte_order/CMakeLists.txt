@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+include(TestBigEndian)
+test_big_endian(IS_BIG)
+message(STATUS "big=${IS_BIG} corder=${CMAKE_C_BYTE_ORDER} cxxorder=${CMAKE_CXX_BYTE_ORDER}")
