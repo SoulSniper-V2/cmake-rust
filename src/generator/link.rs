@@ -378,21 +378,7 @@ pub(crate) fn interface_link_items<'i>(
         .into_iter()
         .map(|item| (item.text, item.target))
         .collect();
-    // Drop duplicate verification diagnostics of an already-computed
-    // interface, but keep first-computation deprecation warnings: those are
-    // memoized with the computation itself, so they only appear here when
-    // this evaluation is the first one upstream would have diagnosed too.
-    let mut errors = ctx.errors.borrow_mut();
-    let deprecations: Vec<_> = errors[reported..]
-        .iter()
-        .filter(|diagnostic| {
-            matches!(diagnostic, super::ctx::Diagnostic::Message(MessageType::AuthorWarning, _, text) if text.contains("marked as being deprecated"))
-        })
-        .cloned()
-        .collect();
-    errors.truncate(reported);
-    errors.extend(deprecations);
-    drop(errors);
+    ctx.errors.borrow_mut().truncate(reported);
     items
 }
 
