@@ -311,6 +311,10 @@ pub struct Interp {
     pub in_try_compile: bool,
     /// `--debug-trycompile`: keep try_compile directories and log events.
     pub debug_trycompile: bool,
+    /// Whether interpreter diagnostics carry terminal attributes. Standalone
+    /// cmSystemTools-era utility paths construct their own cmake object and
+    /// do not install cmakemain's colored message callback.
+    pub color_diagnostics: bool,
     /// `--debug-output` and the `--debug-find*` options.
     pub debug: DebugOptions,
     /// `cmake::DebugAdapter` (cmDebuggerAdapter): present when `--debugger`
@@ -401,6 +405,7 @@ impl Interp {
             request_return: false,
             in_try_compile: false,
             debug_trycompile: false,
+            color_diagnostics: true,
             debug: DebugOptions::default(),
             debugger: None,
             ignore_compile_warning_as_error: false,
@@ -1280,6 +1285,11 @@ impl Interp {
                     "\n".to_owned()
                 } else {
                     format!("{suffix}\n")
+                };
+                let attrs = if self.color_diagnostics {
+                    attrs
+                } else {
+                    crate::stdio::NO_ATTRS
                 };
                 crate::stdio::print_err_then_plain(attrs, text, &plain);
             }

@@ -1472,6 +1472,7 @@ pub(super) fn depends(args: &[String]) -> i32 {
 
     let root = configure::find_cmake_root().unwrap_or_default();
     let mut interp = Interp::new(Mode::Script, &home_dir, &home_out_dir, &root);
+    interp.color_diagnostics = false;
     configure::add_default_definitions(&mut interp);
     // Snapshot for the directory being scanned (start-out / start-src).
     interp.makefiles.push(Makefile {

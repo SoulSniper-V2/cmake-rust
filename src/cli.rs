@@ -684,7 +684,11 @@ fn open_project(args: &[String], cwd: &str) -> i32 {
         .status()
     {
         Ok(status) if status.success() => 0,
-        _ => 1,
+        Ok(_) => 1,
+        Err(error) => {
+            eprintln!("{}", crate::cmcmd::process_error(&error));
+            1
+        }
     }
 }
 
