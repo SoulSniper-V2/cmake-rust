@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_x11 C)
+find_package(X11 REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE X11::X11)

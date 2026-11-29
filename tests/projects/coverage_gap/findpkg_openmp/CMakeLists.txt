@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_openmp C)
+find_package(OpenMP COMPONENTS C REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE OpenMP::OpenMP_C)

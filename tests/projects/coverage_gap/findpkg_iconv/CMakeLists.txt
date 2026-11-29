@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_iconv C)
+find_package(Iconv REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE Iconv::Iconv)
