@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 20469 files.
+Case inputs scanned: 20713 files.
 
 ## Summary
 
@@ -633,7 +633,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 
 | Keyword/token | Coverage |
 |---|---|
-| `NULL` | <upstream>/Tests/RunCMake/CTestTimeout/TestTimeout.c |
+| `NULL` | tests/cli/presets_macros.json |
 | `NUMBER` | tests/scripts/misc/host-cpu.cmake |
 | `STRING` | tests/scripts/cmake_path/append-string.cmake |
 | `BOOLEAN` | <upstream>/Tests/RunCMake/CXXModules/check-json.cmake |
@@ -1029,7 +1029,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 
 | Option | Coverage |
 |---|---|
-| `--fresh` | tests/cli/script.json |
+| `--fresh` | tests/cli/presets_driver.json |
 | `--find-package` | tests/cli/find-package.json |
 | `--graphviz` | tests/cli/arguments.json |
 | `--print-config-dir` | tests/cli/arguments.json |
@@ -1222,7 +1222,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 
 | Property | Coverage |
 |---|---|
-| `ADDITIONAL_CLEAN_FILES` | tests/projects/multi_config/additional_clean/CMakeLists.txt |
+| `ADDITIONAL_CLEAN_FILES` | tests/projects/custom_graph/custom_clean_behavior/CMakeLists.txt |
 | `ADDITIONAL_MAKE_CLEAN_FILES` | tests/projects/coverage_gap/additional_make_clean_files/CMakeLists.txt |
 | `BINARY_DIR` | tests/scripts/core/crlf-list-file.cmake |
 | `BUILDSYSTEM_TARGETS` | tests/projects/basic/initial_cache/CMakeLists.txt |
@@ -1342,7 +1342,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `LANGUAGE` | tests/scripts/property/global-computed.cmake |
 | `LOCATION` | tests/cli/export.json |
 | `MACOSX_PACKAGE_LOCATION` | tests/projects/platform/darwin_app/CMakeLists.txt |
-| `OBJECT_DEPENDS` | tests/projects/install/target_objects/CMakeLists.txt |
+| `OBJECT_DEPENDS` | tests/projects/custom_graph/objectdepends_generated_header/use/CMakeLists.txt |
 | `OBJECT_OUTPUTS` | tests/projects/coverage_gap/object_outputs_source/CMakeLists.txt |
 | `SKIP_AUTOGEN` | **UNCOVERED** |
 | `SKIP_AUTOMOC` | tests/projects/autogen/ninja/CMakeLists.txt |
@@ -1417,7 +1417,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 
 | Property | Coverage |
 |---|---|
-| `ADDITIONAL_CLEAN_FILES` | tests/projects/multi_config/additional_clean/CMakeLists.txt |
+| `ADDITIONAL_CLEAN_FILES` | tests/projects/custom_graph/custom_clean_behavior/CMakeLists.txt |
 | `AIX_EXPORT_ALL_SYMBOLS` | tests/projects/platform/aix_shared/CMakeLists.txt |
 | `AIX_SHARED_LIBRARY_ARCHIVE` | tests/projects/install/aix/CMakeLists.txt |
 | `ALIASED_TARGET` | tests/projects/targets/alias_errors/CMakeLists.txt |
@@ -1974,7 +1974,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_DEBUG_POSTFIX` | tests/projects/targets/defaults/CMakeLists.txt |
 | `CMAKE_DEBUG_TARGET_PROPERTIES` | <upstream>/Tests/RunCMake/CompatibleInterface/AutoUic.cmake |
 | `CMAKE_DEFAULT_BUILD_TYPE` | tests/projects/autogen/nmc-cross/args.txt |
-| `CMAKE_DEFAULT_CONFIGS` | tests/projects/cxxmodules/bdb_cross/args.txt |
+| `CMAKE_DEFAULT_CONFIGS` | tests/projects/custom_graph/nmc_append_genex/args.txt |
 | `CMAKE_DEPENDS_IN_PROJECT_ONLY` | tests/cli/colors.json |
 | `CMAKE_DEPENDS_USE_COMPILER` | tests/scripts/coverage_gap/variable-rule-messages-default.cmake |
 | `CMAKE_DIRECTORY_LABELS` | tests/projects/ninja/labels/sub/CMakeLists.txt |
@@ -2369,7 +2369,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `CMAKE_TLS_CAINFO` | <upstream>/Tests/RunCMake/FetchContent/VarPassthroughs.cmake |
 | `CMAKE_TLS_VERIFY` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
 | `CMAKE_TLS_VERSION` | <upstream>/Tests/RunCMake/CTestCommandLine/RunCMakeTest.cmake |
-| `CMAKE_TOOLCHAIN_FILE` | <upstream>/Tests/RunCMake/CMakePresets/GoodToolchain.json.in |
+| `CMAKE_TOOLCHAIN_FILE` | tests/cli/presets_configure.json |
 | `CMAKE_TRY_COMPILE_CONFIGURATION` | tests/projects/multi_config/try_compile_config/CMakeLists.txt |
 | `CMAKE_TRY_COMPILE_NO_PLATFORM_VARIABLES` | <upstream>/Tests/RunCMake/try_compile/CMP0137-Common.cmake |
 | `CMAKE_TRY_COMPILE_PLATFORM_VARIABLES` | <upstream>/Tests/RunCMake/try_compile/CMP0137-Common.cmake |
