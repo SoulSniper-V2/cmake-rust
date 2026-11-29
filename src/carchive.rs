@@ -1074,9 +1074,23 @@ fn format_date(timestamp: libc::time_t) -> String {
         return String::new();
     };
     let format = if timestamp.abs_diff(now) > 365 * 86400 / 2 {
-        c"%e %b  %Y"
+        #[cfg(windows)]
+        {
+            c"%d %b  %Y"
+        }
+        #[cfg(not(windows))]
+        {
+            c"%e %b  %Y"
+        }
     } else {
-        c"%e %b %H:%M"
+        #[cfg(windows)]
+        {
+            c"%d %b %H:%M"
+        }
+        #[cfg(not(windows))]
+        {
+            c"%e %b %H:%M"
+        }
     };
     crate::bytes::decode(&crate::timeutil::strftime(format, &tm))
 }

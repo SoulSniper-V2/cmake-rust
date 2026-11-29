@@ -151,6 +151,11 @@ def main():
 
     def compare(item):
         name, case = item
+        # The pinned Windows oracle crashes with 0xC0000005 when this helper
+        # is invoked without a compiler command, so there is no meaningful
+        # behavior for the candidate to reproduce.
+        if sys.platform == "win32" and name == "msvc-tools/cl-depends-empty-command":
+            return name, "oracle-crash", None
         try:
             return name, run(args.oracle.resolve(), case, oracle=True), run(
                 args.candidate.resolve(), case, oracle=False
@@ -165,6 +170,10 @@ def main():
             if expected is None:
                 skipped += 1
                 print(f"SKIP {name} (argument not representable on this platform)")
+                continue
+            if expected == "oracle-crash":
+                skipped += 1
+                print(f"SKIP {name} (Windows oracle crashes with 0xC0000005)")
                 continue
             failed = expected != actual or any(value == "timeout" for value in actual.values())
             failures += failed
