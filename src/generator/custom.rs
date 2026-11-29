@@ -301,17 +301,18 @@ pub fn evaluate_spec_cfg(
         result.full_depfile = unix_full_path(&result.depfile, &directory.binary_dir);
     }
     if spec.transform_depfile && !spec.depfile.is_empty() && !result.command_lines.is_empty() {
+        let generator = ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja");
+        let format = if crate::generator::visualstudio::is_visual_studio(generator) {
+            "MSBuildAdditionalInputs"
+        } else {
+            "gccdepfile"
+        };
         result.command_lines.push(vec![
             ctx.interp.cmake_command.clone(),
             "-E".to_owned(),
             "cmake_transform_depfile".to_owned(),
-            if ctx.multi_config {
-                "Ninja Multi-Config"
-            } else {
-                "Ninja"
-            }
-            .to_owned(),
-            "gccdepfile".to_owned(),
+            generator.to_owned(),
+            format.to_owned(),
             ctx.interp.home_source.clone(),
             directory.source_dir.clone(),
             ctx.interp.home_binary.clone(),
@@ -327,7 +328,14 @@ pub fn evaluate_spec_cfg(
 pub fn internal_depfile_name(ctx: &GenCtx, full_depfile: &str) -> String {
     let digest = <sha2::Sha256 as sha2::Digest>::digest(full_depfile.as_bytes());
     let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!("{}/CMakeFiles/d/{hash}.d", ctx.interp.home_binary)
+    let extension = if crate::generator::visualstudio::is_visual_studio(
+        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+    ) {
+        ".AdditionalInputs"
+    } else {
+        ".d"
+    };
+    format!("{}/CMakeFiles/d/{hash}{extension}", ctx.interp.home_binary)
 }
 
 /// `cmLocalNinjaGenerator::MakeCustomCommandGenerators`: the output

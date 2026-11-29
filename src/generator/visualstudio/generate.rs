@@ -140,7 +140,7 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     for target in &normal {
         if target
             .target
-            .is_some_and(|t| !matches!(t.kind, TargetKind::Utility))
+            .is_some_and(|target| !target_is_excluded(ctx, 0, target))
         {
             all_refs.push(target.clone());
         }
@@ -206,7 +206,7 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
                     .iter()
                     .filter(|t| {
                         t.target
-                            .is_some_and(|x| !matches!(x.kind, TargetKind::Utility))
+                            .is_some_and(|target| !target_is_excluded(ctx, 0, target))
                     })
                     .map(|t| t.name.clone()),
             );
@@ -265,6 +265,39 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         zero.is_some(),
     )?;
     write_solution(ctx, &state, &configs, &sln)
+}
+
+fn target_is_excluded(ctx: &GenCtx, root: usize, target: &crate::state::Target) -> bool {
+    if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
+        let mut true_count = 0;
+        let mut false_count = 0;
+        for config in &ctx.configs {
+            let evaluated = ctx.for_config(config).genex(value, Some(target), None);
+            if crate::util::is_on(&evaluated) {
+                true_count += 1;
+            } else {
+                false_count += 1;
+            }
+        }
+        if true_count > 0 && false_count == 0 {
+            return true;
+        }
+    }
+    let mut at = Some(target.makefile);
+    while let Some(dir) = at {
+        if dir == root {
+            return false;
+        }
+        if ctx.interp.makefiles[dir]
+            .props
+            .get("EXCLUDE_FROM_ALL")
+            .is_some_and(crate::util::is_on)
+        {
+            return true;
+        }
+        at = ctx.interp.makefiles[dir].parent;
+    }
+    false
 }
 
 fn use_folder_property(ctx: &GenCtx) -> bool {

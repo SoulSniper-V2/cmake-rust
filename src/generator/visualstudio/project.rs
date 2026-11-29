@@ -10,7 +10,7 @@ use crate::generator::custom;
 use crate::generator::flags::compile_target_vars;
 use crate::generator::target::{self, ArtifactType};
 use crate::state::{Target, TargetKind};
-use crate::util::relative_path;
+use crate::util::{collapse_full_path, is_full_path, relative_path};
 
 fn esc(value: &str) -> String {
     super::xml::escape_xml(value)
@@ -18,6 +18,22 @@ fn esc(value: &str) -> String {
 
 fn attr_esc(value: &str) -> String {
     super::xml::escape_attr(value)
+}
+
+fn escape_comment(comment: &str) -> String {
+    let mut out = String::new();
+    for ch in comment.chars() {
+        match ch {
+            '\r' => {}
+            '\n' => out.push('\t'),
+            '"' | '|' | '&' | '<' | '>' | '^' => {
+                out.push('^');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn tag(indent: usize, name: &str, value: &str) -> String {
@@ -156,6 +172,7 @@ impl<'a> ProjectWriter<'a> {
             xml.push_str("  </ItemDefinitionGroup>\n");
         }
         let force_rule = matches!(rule, UtilityRule::Force { .. });
+        let mut depfile_import = false;
         match rule.clone() {
             UtilityRule::RegenerateZero { rule_file, inputs } => {
                 let stamps: Vec<String> = self
@@ -185,33 +202,48 @@ impl<'a> ProjectWriter<'a> {
                 );
             }
             UtilityRule::RegenerateNormal { list_file, inputs } => {
-                let inputs: Vec<String> = inputs
-                    .iter()
-                    .filter(|input| **input != list_file)
-                    .cloned()
-                    .collect();
-                let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
-                let command = format!(
-                    "{} -S{} -B{} --check-stamp-file {}/CMakeFiles/generate.stamp",
-                    windows_slashes(&self.ctx.interp.cmake_command),
-                    self.ctx.interp.home_source,
-                    self.ctx.interp.home_binary,
-                    self.ctx.interp.home_binary
-                );
-                let message = format!(
-                    "Building Custom Rule {}",
-                    convert_to_unix_slashes(&list_file)
-                );
-                self.write_custom_build(
-                    &mut xml,
-                    &list_file,
-                    &message,
-                    &command,
-                    &inputs,
-                    &[stamp],
-                    false,
-                    true,
-                );
+                let existing =
+                    crate::commands::target::find_known_source(self.ctx.interp, 0, &list_file)
+                        .and_then(|index| {
+                            self.ctx.interp.ext.sources[&0][index]
+                                .custom_command
+                                .as_ref()
+                                .map(|command| (index, command))
+                        });
+                if let Some((index, command)) = existing {
+                    let generated = self.ctx.interp.ext.sources[&0][index].generated;
+                    depfile_import |=
+                        self.write_custom_rule(&mut xml, &list_file, generated, command)?;
+                } else {
+                    let inputs: Vec<String> = inputs
+                        .iter()
+                        .filter(|input| **input != list_file)
+                        .cloned()
+                        .collect();
+                    let stamp =
+                        format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
+                    let command = format!(
+                        "{} -S{} -B{} --check-stamp-file {}/CMakeFiles/generate.stamp",
+                        windows_slashes(&self.ctx.interp.cmake_command),
+                        self.ctx.interp.home_source,
+                        self.ctx.interp.home_binary,
+                        self.ctx.interp.home_binary
+                    );
+                    let message = format!(
+                        "Building Custom Rule {}",
+                        convert_to_unix_slashes(&list_file)
+                    );
+                    self.write_custom_build(
+                        &mut xml,
+                        &list_file,
+                        &message,
+                        &command,
+                        &inputs,
+                        &[stamp],
+                        false,
+                        true,
+                    );
+                }
             }
             UtilityRule::Force {
                 ref rule_file,
@@ -238,6 +270,9 @@ impl<'a> ProjectWriter<'a> {
         self.write_project_references(&mut xml, project, references);
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n");
         xml.push_str("  <ImportGroup Label=\"ExtensionTargets\">\n  </ImportGroup>\n");
+        if depfile_import {
+            self.write_depfile_import(&mut xml);
+        }
         xml.push_str("</Project>");
         write_if_different(&project.project_path(), xml.as_bytes())?;
         match &rule {
@@ -817,12 +852,15 @@ impl<'a> ProjectWriter<'a> {
             self.write_events(&mut xml, target, config);
             xml.push_str("  </ItemDefinitionGroup>\n");
         }
-        let rules = self.write_custom_commands(&mut xml, target)?;
+        let (rules, depfile_import) = self.write_custom_commands(&mut xml, target)?;
         self.write_utility_sources(&mut xml, target);
         xml.push_str("  <ItemGroup />\n");
         self.write_project_references(&mut xml, project, references);
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n");
         xml.push_str("  <ImportGroup Label=\"ExtensionTargets\">\n  </ImportGroup>\n");
+        if depfile_import {
+            self.write_depfile_import(&mut xml);
+        }
         xml.push_str("</Project>");
         write_if_different(&project.project_path(), xml.as_bytes())?;
         self.write_user_utility_filters(project, target, &rules)
@@ -851,7 +889,9 @@ impl<'a> ProjectWriter<'a> {
                 {
                     continue;
                 }
-                comments.push(evaluated.comment.clone().unwrap_or_default());
+                comments.push(escape_comment(
+                    &evaluated.comment.clone().unwrap_or_default(),
+                ));
                 scripts.push(self.custom_command_text(&evaluated, command.makefile));
             }
             let script = scripts.join("\n");
@@ -920,7 +960,7 @@ impl<'a> ProjectWriter<'a> {
         &self,
         xml: &mut String,
         target: &Target,
-    ) -> std::io::Result<Vec<String>> {
+    ) -> std::io::Result<(Vec<String>, bool)> {
         let ctx = self.ctx.for_config(&self.configs[0]);
         let sources = target::sources(&ctx, target, &self.configs[0]);
         let list_file = format!(
@@ -929,28 +969,130 @@ impl<'a> ProjectWriter<'a> {
         );
         let mut visited = BTreeSet::new();
         let mut rules = Vec::new();
+        let mut depfile_import = false;
         for source in sources.iter() {
-            if source.path == list_file || !visited.insert(source.path.clone()) {
+            if source.path == list_file {
                 continue;
             }
-            let Some(index) = crate::commands::target::find_known_source(
-                self.ctx.interp,
+            self.write_custom_command_source(
+                xml,
                 target.makefile,
                 &source.path,
-            ) else {
-                continue;
+                &mut visited,
+                &mut rules,
+                &mut depfile_import,
+            )?;
+        }
+        self.write_vcproj_build_rule(xml, target, &list_file, &mut rules, &mut depfile_import)?;
+        Ok((rules, depfile_import))
+    }
+
+    fn write_custom_command_source(
+        &self,
+        xml: &mut String,
+        makefile: usize,
+        path: &str,
+        visited: &mut BTreeSet<String>,
+        rules: &mut Vec<String>,
+        depfile_import: &mut bool,
+    ) -> std::io::Result<()> {
+        if !visited.insert(path.to_owned()) {
+            return Ok(());
+        }
+        let Some(index) =
+            crate::commands::target::find_known_source(self.ctx.interp, makefile, path)
+        else {
+            return Ok(());
+        };
+        let source = &self.ctx.interp.ext.sources[&makefile][index];
+        let Some(command) = source.custom_command.as_ref() else {
+            // cmTargetTraceDependencies::Trace follows each target source's
+            // own name through the output-to-source map.  This is what reaches
+            // the rule source producing a utility target's symbolic output.
+            if let Some(entry) = crate::commands::custom_actions::source_with_output(
+                self.ctx.interp,
+                makefile,
+                path,
+                false,
+            ) && let Some(producer_index) = entry.source
+                && producer_index != index
+            {
+                let producer = &self.ctx.interp.ext.sources[&makefile][producer_index];
+                let producer_path = producer.location.path();
+                return self.write_custom_command_source(
+                    xml,
+                    makefile,
+                    &producer_path,
+                    visited,
+                    rules,
+                    depfile_import,
+                );
+            }
+            return Ok(());
+        };
+        let mut depends = BTreeSet::new();
+        for config in self.configs {
+            let config_ctx = self.ctx.for_config(config);
+            let spec = custom::spec_from_command(&config_ctx, command);
+            let evaluated = custom::evaluate_spec_cfg(&config_ctx, &spec, config, config);
+            depends.extend(evaluated.raw_depends);
+        }
+        for dependency in depends {
+            let lookup = if is_full_path(&dependency) {
+                dependency.clone()
+            } else {
+                let binary = &self.ctx.interp.makefiles[makefile].binary_dir;
+                collapse_full_path(
+                    &format!("{binary}/{dependency}"),
+                    &self.ctx.interp.home_binary,
+                )
             };
-            let Some(command) = self.ctx.interp.ext.sources[&target.makefile][index]
+            if let Some(entry) = crate::commands::custom_actions::source_with_output(
+                self.ctx.interp,
+                makefile,
+                &lookup,
+                false,
+            ) && let Some(dep_index) = entry.source
+            {
+                let dep_source = &self.ctx.interp.ext.sources[&makefile][dep_index];
+                let dep_path = dep_source.location.path();
+                self.write_custom_command_source(
+                    xml,
+                    makefile,
+                    &dep_path,
+                    visited,
+                    rules,
+                    depfile_import,
+                )?;
+            }
+        }
+        *depfile_import |=
+            self.write_custom_rule(xml, &source.location.path(), source.generated, command)?;
+        rules.push(source.location.path());
+        Ok(())
+    }
+
+    fn write_vcproj_build_rule(
+        &self,
+        xml: &mut String,
+        target: &Target,
+        list_file: &str,
+        rules: &mut Vec<String>,
+        depfile_import: &mut bool,
+    ) -> std::io::Result<()> {
+        if let Some(index) =
+            crate::commands::target::find_known_source(self.ctx.interp, target.makefile, list_file)
+            && let Some(command) = self.ctx.interp.ext.sources[&target.makefile][index]
                 .custom_command
                 .as_ref()
-            else {
-                continue;
-            };
-            self.write_custom_rule(xml, &source.path, source.generated, command)?;
-            rules.push(source.path.clone());
+        {
+            let source = &self.ctx.interp.ext.sources[&target.makefile][index];
+            *depfile_import |= self.write_custom_rule(xml, list_file, source.generated, command)?;
+            rules.push(list_file.to_owned());
+            return Ok(());
         }
         self.write_regeneration_rule(xml, target);
-        Ok(rules)
+        Ok(())
     }
 
     fn write_custom_rule(
@@ -959,7 +1101,7 @@ impl<'a> ProjectWriter<'a> {
         include: &str,
         source_generated: bool,
         command: &crate::state::CustomCommand,
-    ) -> std::io::Result<()> {
+    ) -> std::io::Result<bool> {
         if include.ends_with(".rule") && !std::path::Path::new(include).exists() {
             write_if_different(include, b"# generated from CMake\n")?;
         }
@@ -982,6 +1124,7 @@ impl<'a> ProjectWriter<'a> {
             && !command.uses_terminal
             && (command.main_dependency.is_empty() || !source_generated)
             && !disable_parallel;
+        let mut have_depfile = false;
         for config in self.configs {
             let config_ctx = self.ctx.for_config(config);
             let spec = custom::spec_from_command(&config_ctx, command);
@@ -1007,7 +1150,7 @@ impl<'a> ProjectWriter<'a> {
                     format!("Generating {}", paths.join(", "))
                 }
             });
-            xml.push_str(&cond_tag(6, "Message", &cond, &message));
+            xml.push_str(&cond_tag(6, "Message", &cond, &escape_comment(&message)));
             let script = self.custom_command_text(&evaluated, command.makefile);
             xml.push_str(&format!(
                 "      <Command Condition=\"{}\">{}</Command>\n",
@@ -1060,9 +1203,28 @@ impl<'a> ProjectWriter<'a> {
             if symbolic && self.state.version >= 16 {
                 xml.push_str(&cond_tag(6, "VerifyInputsAndOutputsExist", &cond, "false"));
             }
+            if !evaluated.full_depfile.is_empty() {
+                have_depfile = true;
+                let internal = custom::internal_depfile_name(&config_ctx, &evaluated.full_depfile);
+                xml.push_str(&cond_tag(
+                    6,
+                    "DepFileAdditionalInputsFile",
+                    &cond,
+                    &windows_slashes(&internal),
+                ));
+            }
         }
         xml.push_str("    </CustomBuild>\n  </ItemGroup>\n");
-        Ok(())
+        Ok(have_depfile)
+    }
+
+    fn write_depfile_import(&self, xml: &mut String) {
+        let root = self.ctx.var_safe(0, "CMAKE_ROOT");
+        let path = format!("{root}/Templates/MSBuild/CustomBuildDepFile.targets");
+        xml.push_str(&format!(
+            "  <Import Project=\"{}\" />\n",
+            attr_esc(&windows_slashes(&path))
+        ));
     }
 
     fn write_utility_sources(&self, xml: &mut String, target: &Target) {
@@ -1115,10 +1277,13 @@ impl<'a> ProjectWriter<'a> {
                 ));
             }
         }
-        xml.push_str(&format!(
-            "    <CustomBuild Include=\"{}\" />\n  </ItemGroup>\n",
-            attr_esc(&windows_slashes(&list_file))
-        ));
+        if !rules.iter().any(|rule| rule == &list_file) {
+            xml.push_str(&format!(
+                "    <CustomBuild Include=\"{}\" />\n",
+                attr_esc(&windows_slashes(&list_file))
+            ));
+        }
+        xml.push_str("  </ItemGroup>\n");
         let ctx = self.ctx.for_config(&self.configs[0]);
         let sources = target::sources(&ctx, target, &self.configs[0]);
         xml.push_str("  <ItemGroup>\n");
@@ -1131,14 +1296,14 @@ impl<'a> ProjectWriter<'a> {
                 attr_esc(&windows_slashes(&source.path))
             ));
         }
-        xml.push_str("  </ItemGroup>\n  <ItemGroup>\n");
+        xml.push_str("  </ItemGroup>\n");
         if cmake_rules {
             let guid = project_guid(&self.ctx.interp.home_binary, "SG_Filter_CMake Rules");
             xml.push_str(&format!(
-                "    <Filter Include=\"CMake Rules\">\n      <UniqueIdentifier>{{{guid}}}</UniqueIdentifier>\n    </Filter>\n"
+                "  <ItemGroup>\n    <Filter Include=\"CMake Rules\">\n      <UniqueIdentifier>{{{guid}}}</UniqueIdentifier>\n    </Filter>\n  </ItemGroup>\n"
             ));
         }
-        xml.push_str("  </ItemGroup>\n</Project>\n");
+        xml.push_str("</Project>\n");
         write_if_different(
             &format!("{}.filters", project.project_path()),
             xml.as_bytes(),
