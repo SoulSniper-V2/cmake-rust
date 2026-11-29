@@ -589,7 +589,10 @@ fn add_utility_command(
     // generator with per-config-unique byproducts the output is
     // config-suffixed and the target joins PerConfigUtilityTargets.
     let output =
-        if interp.ext.multi_config && has_unique_byproducts(interp, dir, &byproducts, &backtrace) {
+        if interp.ext.multi_config
+            && interp.get_def("CMAKE_GENERATOR") == Some("Ninja Multi-Config")
+            && has_unique_byproducts(interp, dir, &byproducts, &backtrace)
+        {
             let base = format!("{}/CMakeFiles/{name}-", interp.makefiles[dir].binary_dir);
             for config in interp.ext.gen_configs.clone() {
                 let force = format!("{base}{config}");
