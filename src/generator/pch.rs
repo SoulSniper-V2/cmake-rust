@@ -289,6 +289,7 @@ pub fn pch_file_object(
         // unconditional source keeps the language active in later configurations.
         let mut ever_active = vec![false; pch_languages.len()];
         let mut activation = std::collections::HashMap::new();
+        let mut original_active = std::collections::HashMap::new();
         for (config_index, item) in ctx.configs.iter().enumerate() {
             let item_ctx = ctx.for_config(item);
             let item_sources = gt::sources(&item_ctx, target, item);
@@ -303,17 +304,11 @@ pub fn pch_file_object(
                         )
                         .is_none_or(|source| !source.props.contains("SKIP_PRECOMPILE_HEADERS"))
                 });
+                original_active.insert((config_index, rank), active);
                 ever_active[rank] |= active;
                 activation.insert((config_index, rank), ever_active[rank]);
             }
         }
-        let query_active = match (current_config, query_rank) {
-            (Some(config_index), Some(rank)) => activation
-                .get(&(config_index, rank))
-                .copied()
-                .unwrap_or(false),
-            _ => true,
-        };
         let mut counts = std::collections::HashMap::new();
         for info in sources
             .iter()
@@ -325,8 +320,6 @@ pub fn pch_file_object(
             // language has been processed in an earlier configuration.
             if let (Some(config_index), Some(query_rank), Some(other_rank)) =
                 (current_config, query_rank, pch_rank(&info.path))
-                && query_active
-                && other_rank > query_rank
             {
                 let active_before = (0..config_index).any(|earlier| {
                     activation
@@ -334,7 +327,11 @@ pub fn pch_file_object(
                         .copied()
                         .unwrap_or(false)
                 });
-                if !active_before {
+                let active_now = original_active
+                    .get(&(config_index, other_rank))
+                    .copied()
+                    .unwrap_or(false);
+                if !(active_before || (other_rank < query_rank && active_now)) {
                     continue;
                 }
             }

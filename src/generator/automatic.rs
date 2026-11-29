@@ -332,10 +332,16 @@ fn add_pch_dependencies_for_config(
                             } else {
                                 format!("LINK_FLAGS_{config_upper}")
                             };
-                            let escaped = crate::outconv::escape_for_shell(
-                                &object,
-                                crate::outconv::NINJA_UNIX,
-                            );
+                            let escaped = if super::visualstudio::is_visual_studio(
+                                ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+                            ) {
+                                object.replace('/', "\\")
+                            } else {
+                                crate::outconv::escape_for_shell(
+                                    &object,
+                                    crate::outconv::NINJA_UNIX,
+                                )
+                            };
                             changes
                                 .target_appends
                                 .push((property, format!(" {escaped}"), true));
@@ -447,7 +453,14 @@ fn copy_pch_compile_pdb(
     let output = config_genex(&format!(
         "{target_compile_pdb_dir}{pdb_prefix}{reuse_from}.pdb"
     ));
-    let command = crate::state::CustomCommand {
+    let visual_studio =
+        super::visualstudio::is_visual_studio(interp.get_def("CMAKE_GENERATOR").unwrap_or(""));
+    let mut command = crate::state::CustomCommand {
+        kind: if visual_studio {
+            crate::state::CustomCommandKind::PreBuild
+        } else {
+            crate::state::CustomCommandKind::Output
+        },
         makefile: dir,
         command_lines: vec![vec![
             config_genex(&interp.cmake_command),
@@ -455,47 +468,56 @@ fn copy_pch_compile_pdb(
             config_genex("-P"),
             config_genex(&copy_script),
         ]],
-        outputs: vec![output.clone()],
         depends: vec![pch_file],
         comment: Some(String::new()),
         escape_allow_make_vars: true,
+        std_pipes_utf8: true,
         ..Default::default()
     };
-    for output in &command.outputs {
-        crate::commands::target::mark_generated(interp, dir, output);
-    }
-    crate::commands::custom_actions::run_action(
-        interp,
-        &mut super::expand_output_genex,
-        crate::state::GeneratorAction::Output {
-            command,
-            replace: false,
-        },
-    );
-    // The copy rule's output: not scanned for modules, and a target source.
-    // A per-configuration output stays a generator expression, which the
-    // target's sources evaluate for each configuration.
-    let rule = if output.contains("$<") {
-        output.clone()
+    if visual_studio {
+        command.byproducts.push(output.clone());
+        command.target = Some(target_name.clone());
+        let target = interp.ext.targets.get_mut(key).expect("target");
+        target.custom_commands.push(command);
     } else {
-        crate::util::collapse_full_path(&output, &current_binary)
-    };
-    let source = crate::commands::target::get_or_create_source(interp, dir, &rule);
-    source.props.set("CXX_SCAN_FOR_MODULES", "0".to_owned());
-    // Sources injected at generate time carry the makefile's persistent
-    // file-scope frame (cmLocalGenerator::DirectoryBacktrace).
-    let makefile = &interp.makefiles[dir];
-    let file = makefile
-        .list_files
-        .first()
-        .cloned()
-        .unwrap_or_else(|| format!("{}/CMakeLists.txt", makefile.source_dir));
-    let backtrace = [crate::messages::Frame::directory(
-        std::rc::Rc::from(file.as_str()),
-        dir,
-    )];
+        command.outputs.push(output.clone());
+        for output in &command.outputs {
+            crate::commands::target::mark_generated(interp, dir, output);
+        }
+        crate::commands::custom_actions::run_action(
+            interp,
+            &mut super::expand_output_genex,
+            crate::state::GeneratorAction::Output {
+                command,
+                replace: false,
+            },
+        );
+        // The copy rule's output: not scanned for modules, and a target source.
+        // A per-configuration output stays a generator expression, which the
+        // target's sources evaluate for each configuration.
+        let rule = if output.contains("$<") {
+            output.clone()
+        } else {
+            crate::util::collapse_full_path(&output, &current_binary)
+        };
+        let source = crate::commands::target::get_or_create_source(interp, dir, &rule);
+        source.props.set("CXX_SCAN_FOR_MODULES", "0".to_owned());
+        // Sources injected at generate time carry the makefile's persistent
+        // file-scope frame (cmLocalGenerator::DirectoryBacktrace).
+        let makefile = &interp.makefiles[dir];
+        let file = makefile
+            .list_files
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("{}/CMakeLists.txt", makefile.source_dir));
+        let backtrace = [crate::messages::Frame::directory(
+            std::rc::Rc::from(file.as_str()),
+            dir,
+        )];
+        let target = interp.ext.targets.get_mut(key).expect("target");
+        target.insert_entry("SOURCES", &rule, &backtrace, false);
+    }
     let target = interp.ext.targets.get_mut(key).expect("target");
-    target.insert_entry("SOURCES", &rule, &backtrace, false);
     target
         .props
         .set("COMPILE_PDB_OUTPUT_DIRECTORY", target_compile_pdb_dir);

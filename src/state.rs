@@ -276,6 +276,8 @@ pub struct CustomCommand {
     /// `cmCustomCommand::SetEscapeAllowMakeVars`, set when the command is
     /// attached at generate time.
     pub escape_allow_make_vars: bool,
+    /// `cmCustomCommand::GetStdPipesUTF8`.
+    pub std_pipes_utf8: bool,
     /// `cmCustomCommand::SetTarget`: the owning target's name for TARGET
     /// (PRE_BUILD/PRE_LINK/POST_BUILD) commands.
     pub target: Option<String>,

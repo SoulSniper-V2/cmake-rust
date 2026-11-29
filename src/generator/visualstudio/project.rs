@@ -809,6 +809,7 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("    </ClCompile>\n");
         self.write_rc(xml, target, config, &options);
         self.write_midl(xml, target, config);
+        self.write_events(xml, target, config);
         self.write_symbol_export_event(xml, target, config);
         match target.kind {
             TargetKind::StaticLibrary | TargetKind::ObjectLibrary => {
@@ -1159,6 +1160,7 @@ impl<'a> ProjectWriter<'a> {
         ] {
             let mut comments = Vec::new();
             let mut scripts = Vec::new();
+            let mut utf8 = false;
             for command in target
                 .custom_commands
                 .iter()
@@ -1174,17 +1176,19 @@ impl<'a> ProjectWriter<'a> {
                 {
                     continue;
                 }
-                comments.push(escape_comment(
-                    &evaluated.comment.clone().unwrap_or_default(),
-                ));
+                comments.push(evaluated.comment.clone().unwrap_or_default());
                 scripts.push(self.custom_command_text(&evaluated, command.makefile));
+                utf8 |= command.std_pipes_utf8;
             }
             let script = scripts.join("\n");
             if script.is_empty() {
                 continue;
             }
             xml.push_str(&format!("    <{name}>\n"));
-            xml.push_str(&tag(6, "Message", &comments.join("\n")));
+            if utf8 {
+                xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+            }
+            xml.push_str(&tag(6, "Message", &escape_comment(&comments.join("\n"))));
             xml.push_str(&format!(
                 "      <Command>{}</Command>\n",
                 esc(&batch_script(config, &script))
