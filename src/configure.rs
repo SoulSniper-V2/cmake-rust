@@ -124,9 +124,17 @@ pub(crate) fn project_list_file(dir: &str, name: &str) -> String {
 
 /// `cmSystemTools::Error`.
 pub fn system_error(interp: Option<&mut Interp>, message: &str) {
-    crate::cmcmd::error(message);
     if let Some(interp) = interp {
+        let text = format!("CMake Error: {message}");
+        let stack = interp.debug_stack();
+        crate::stdio::print_err_then_plain(
+            crate::stdio::TermAttr::Normal.bit(),
+            &text,
+            &format!("{stack}\n"),
+        );
         interp.error = true;
+    } else {
+        crate::cmcmd::error(message);
     }
 }
 
@@ -444,7 +452,9 @@ pub fn print_trace_format_version(options: &ConfigureOptions) {
     match &options.trace_redirect {
         Some(path) => {
             if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(path) {
-                let _ = writeln!(file, "{header}");
+                let _ = file.write_all(&crate::platform::text_stream_bytes(
+                    format!("{header}\n").as_bytes(),
+                ));
             }
         }
         None => eprintln!("{header}"),
@@ -998,6 +1008,9 @@ fn actual_configure(
         }
         system_error(Some(interp), &message);
         return -1;
+    }
+    if cfg!(windows) && requested.is_none() && cached.is_none() {
+        println!("-- Building for: {generator}");
     }
     interp.ext.multi_config = generator == "Ninja Multi-Config";
     interp.ext.no_progress = options.no_progress;

@@ -86,7 +86,12 @@ impl ResultsLog {
             });
             // StreamWriterBuilder defaults (tab indentation, sorted keys,
             // multi-line arrays) and no trailing newline.
-            std::fs::write(path, crate::commands::string::json::stream_value(&document))?;
+            std::fs::write(
+                path,
+                crate::platform::text_stream_bytes(
+                    crate::commands::string::json::stream_value(&document).as_bytes(),
+                ),
+            )?;
             Ok(())
         };
         if write().is_err() {

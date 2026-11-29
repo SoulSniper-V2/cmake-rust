@@ -55,26 +55,35 @@ pub fn main() -> i32 {
         Some("--workflow") => crate::presets::cli::workflow(&args[1..], &cwd),
         Some("--open") => open_project(&args[1..], &cwd),
         Some("--print-config-dir") => {
-            if let Ok(dir) = std::env::var("CMAKE_CONFIG_DIR") {
-                println!("{dir}");
-                return 0;
-            }
-            let config = std::env::var("XDG_CONFIG_HOME").ok().or_else(|| {
-                let home = std::env::var("HOME").ok()?;
-                let suffix = if cfg!(target_os = "macos") {
-                    "Library/Application Support"
-                } else {
-                    ".config"
-                };
-                Some(format!("{home}/{suffix}"))
+            let config = std::env::var("CMAKE_CONFIG_DIR").ok().or_else(|| {
+                #[cfg(windows)]
+                {
+                    windows_local_appdata().map(|config| format!("{config}/CMake"))
+                }
+                #[cfg(not(windows))]
+                {
+                    let config = std::env::var("XDG_CONFIG_HOME").ok().or_else(|| {
+                        let home = std::env::var("HOME").ok()?;
+                        let suffix = if cfg!(target_os = "macos") {
+                            "Library/Application Support"
+                        } else {
+                            ".config"
+                        };
+                        Some(format!("{home}/{suffix}"))
+                    })?;
+                    let name = if cfg!(target_os = "macos") {
+                        "CMake"
+                    } else {
+                        "cmake"
+                    };
+                    Some(format!("{config}/{name}"))
+                }
             });
             if let Some(config) = config {
-                let name = if cfg!(target_os = "macos") {
-                    "CMake"
-                } else {
-                    "cmake"
-                };
-                println!("{config}/{name}");
+                #[cfg(windows)]
+                println!("{}", config.replace('/', "\\"));
+                #[cfg(not(windows))]
+                println!("{config}");
             } else {
                 println!();
             }
@@ -82,6 +91,31 @@ pub fn main() -> i32 {
         }
         _ => documentation(args).unwrap_or_else(|| project_or_script(&argv, &cwd)),
     }
+}
+
+#[cfg(windows)]
+fn windows_local_appdata() -> Option<String> {
+    use windows_sys::Win32::System::Com::CoTaskMemFree;
+    use windows_sys::Win32::UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath};
+
+    let mut wide = std::ptr::null_mut();
+    // SAFETY: the output pointer is valid; a successful result is a
+    // null-terminated CoTaskMem allocation freed below.
+    let result =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, 0, std::ptr::null_mut(), &mut wide) };
+    if result < 0 || wide.is_null() {
+        return None;
+    }
+    let mut len = 0;
+    // SAFETY: wide is null-terminated.
+    while unsafe { *wide.add(len) } != 0 {
+        len += 1;
+    }
+    // SAFETY: wide points to len UTF-16 code units before its terminator.
+    let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(wide, len) });
+    // SAFETY: wide was allocated by SHGetKnownFolderPath.
+    unsafe { CoTaskMemFree(wide.cast()) };
+    Some(text.replace('\\', "/"))
 }
 
 /// cmakemain's `cmDocumentation::CheckOptions` / `PrintRequestedDocumentation`.
@@ -118,7 +152,12 @@ fn documentation(args: &[String]) -> Option<i32> {
                 print!("\n\n");
             }
             print!("{out}");
-        } else if std::fs::write(&item.filename, out).is_err() {
+        } else if std::fs::write(
+            &item.filename,
+            crate::platform::text_stream_bytes(out.as_bytes()),
+        )
+        .is_err()
+        {
             result = false;
         }
         result &= ok;
@@ -645,7 +684,11 @@ fn open_project(args: &[String], cwd: &str) -> i32 {
         .status()
     {
         Ok(status) if status.success() => 0,
-        _ => 1,
+        Ok(_) => 1,
+        Err(error) => {
+            eprintln!("{}", crate::cmcmd::process_error(&error));
+            1
+        }
     }
 }
 

@@ -1149,7 +1149,7 @@ impl Stdout {
     }
 
     fn write(&self, text: &str) {
-        if self.0.is_null() {
+        if cfg!(windows) || self.0.is_null() {
             print!("{text}");
             return;
         }

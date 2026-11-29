@@ -35,6 +35,14 @@ impl FileTime {
     }
 }
 
+fn write_stdout_text(text: &str) {
+    let _ = io::stdout().write_all(&crate::platform::text_stream_bytes(text.as_bytes()));
+}
+
+fn write_stderr_text(text: &str) {
+    let _ = io::stderr().write_all(&crate::platform::text_stream_bytes(text.as_bytes()));
+}
+
 fn stream_lines(text: &str, strip_cr: bool) -> Vec<&str> {
     if text.is_empty() {
         return Vec::new();
@@ -75,7 +83,9 @@ impl BindExpLib {
         #[cfg(windows)]
         {
             let Ok(data) = std::fs::read(crate::bytes::path(filename)) else {
-                eprintln!("Couldn't open file '{filename}' with CreateFile()");
+                write_stderr_text(&format!(
+                    "Couldn't open file '{filename}' with CreateFile()\n"
+                ));
                 return false;
             };
             match coff::dump_file(&data, &mut self.symbols, &mut self.data_symbols) {
@@ -86,7 +96,9 @@ impl BindExpLib {
                 }
                 coff::Dump::Bitcode => {}
                 coff::Dump::Unrecognized(machine) => {
-                    println!("unrecognized file format in '{filename}, {machine}'");
+                    write_stdout_text(&format!(
+                        "unrecognized file format in '{filename}, {machine}'\n"
+                    ));
                     return false;
                 }
             }
@@ -105,7 +117,7 @@ impl BindExpLib {
         ];
         let result = run_single_command(&command, true);
         if result.ret != 0 {
-            eprintln!("llvm-nm returned an error: {}", result.stdout);
+            write_stderr_text(&format!("llvm-nm returned an error: {}\n", result.stdout));
             return false;
         }
         for line in stream_lines(&result.stdout, false) {
@@ -113,11 +125,11 @@ impl BindExpLib {
                 continue;
             }
             let Some(sym_end) = line.find(' ') else {
-                eprintln!("Couldn't parse llvm-nm output line: {line}");
+                write_stderr_text(&format!("Couldn't parse llvm-nm output line: {line}\n"));
                 return false;
             };
             if line.len() < sym_end + 1 {
-                eprintln!("Couldn't parse llvm-nm output line: {line}");
+                write_stderr_text(&format!("Couldn't parse llvm-nm output line: {line}\n"));
                 return false;
             }
             let sym_type = line.as_bytes().get(sym_end + 1).copied().unwrap_or(0);
@@ -137,7 +149,7 @@ impl BindExpLib {
 
     fn add_definition_file(&mut self, filename: &str) -> bool {
         let Ok(bytes) = fs::read(filename) else {
-            eprintln!("Couldn't open definition file '{filename}'");
+            write_stderr_text(&format!("Couldn't open definition file '{filename}'\n"));
             return false;
         };
         let text = String::from_utf8_lossy(&bytes);
@@ -357,7 +369,7 @@ impl VsLink {
                 }
                 index += 1;
             } else {
-                eprintln!("unknown argument '{arg}'");
+                write_stderr_text(&format!("unknown argument '{arg}'\n"));
                 return false;
             }
         }
@@ -406,15 +418,15 @@ impl VsLink {
     fn link(mut self) -> i32 {
         if self.incremental && (self.link_generates_manifest || !self.user_manifests.is_empty()) {
             if self.verbose {
-                println!("Visual Studio Incremental Link with embedded manifests");
+                write_stdout_text("Visual Studio Incremental Link with embedded manifests\n");
             }
             return self.link_incremental();
         }
         if self.verbose {
             if !self.incremental {
-                println!("Visual Studio Non-Incremental Link");
+                write_stdout_text("Visual Studio Non-Incremental Link\n");
             } else {
-                println!("Visual Studio Incremental Link without manifests");
+                write_stdout_text("Visual Studio Incremental Link without manifests\n");
             }
         }
         self.link_non_incremental()
@@ -423,7 +435,7 @@ impl VsLink {
     fn link_incremental(&mut self) -> i32 {
         let abs_manifest_file = pathresolver::to_normalized_path_on_disk(&self.manifest_file);
         if self.verbose {
-            println!("Create {}", self.manifest_file_rc);
+            write_stdout_text(&format!("Create {}\n", self.manifest_file_rc));
         }
         {
             let Ok(mut output) = File::create(&self.manifest_file_rc) else {
@@ -438,7 +450,7 @@ impl VsLink {
         }
         if !file_exists(&self.manifest_file) {
             if self.verbose {
-                println!("Create empty: {}", self.manifest_file);
+                write_stdout_text(&format!("Create empty: {}\n", self.manifest_file));
             }
             if self.user_manifests.is_empty() {
                 let _ = File::create(&self.manifest_file);
@@ -577,8 +589,8 @@ fn run_command(
     ret_code_okay: Option<fn(i32) -> bool>,
 ) -> bool {
     if verbose {
-        println!("{comment}:");
-        println!("{}", command.join(" "));
+        write_stdout_text(&format!("{comment}:\n"));
+        write_stdout_text(&format!("{}\n", command.join(" ")));
     }
     let result = run_single_command(command, true);
     let ret_code_success = result.ret == 0 || ret_code_okay.is_some_and(|okay| okay(result.ret));
@@ -596,13 +608,13 @@ fn run_command(
         } else {
             result.ret.to_string()
         };
-        print!(
+        write_stdout_text(&format!(
             "{comment}: command \"{}\" failed (exit code {exit_code}) with the following output:\n{}",
             command.join(" "),
             result.stdout
-        );
+        ));
     } else if verbose && !result.stdout.contains("Resource Compiler Version") {
-        print!("{}", result.stdout);
+        write_stdout_text(&result.stdout);
     }
     success
 }

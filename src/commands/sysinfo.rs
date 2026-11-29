@@ -642,9 +642,13 @@ impl HostInformation {
         };
         let host = computer_name(ComputerNamePhysicalDnsHostname);
         info.os.insert("OS_NAME", "Windows".into());
-        info.os.insert("OS_RELEASE", String::new());
-        info.os.insert("OS_VERSION", String::new());
-        info.os.insert("OS_PLATFORM", std::env::consts::ARCH.into());
+        let (release, version) = windows_os_version();
+        info.os.insert("OS_RELEASE", release);
+        info.os.insert("OS_VERSION", version);
+        info.os.insert(
+            "OS_PLATFORM",
+            std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_default(),
+        );
         info.os.insert("HOSTNAME", host);
         info.os
             .insert("FQDN_WINDOWS", computer_name(ComputerNameDnsFullyQualified));
@@ -748,6 +752,8 @@ impl HostInformation {
             "HAS_AMD_3DNOW_PLUS" => boolean(flag("3dnowext")),
             "HAS_SERIAL_NUMBER" => boolean(flag("pn")),
             "PROCESSOR_SERIAL_NUMBER" => String::new(),
+            #[cfg(windows)]
+            "MSYSTEM_PREFIX" => msystem_prefix(),
             "PROCESSOR_NAME" => self.processor_name(),
             "PROCESSOR_DESCRIPTION" => {
                 let model = self
@@ -777,6 +783,130 @@ impl HostInformation {
         }
         .into()
     }
+}
+
+#[cfg(windows)]
+fn windows_os_version() -> (String, String) {
+    use windows_sys::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOEXW};
+
+    let mut info: OSVERSIONINFOEXW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+    // SAFETY: info is a valid version-info structure whose size field is set.
+    if unsafe { GetVersionExW((&raw mut info).cast()) } == 0 {
+        return (String::new(), String::new());
+    }
+    let mut release = String::new();
+    if info.dwMajorVersion <= 4 {
+        release.push_str("NT");
+    }
+    if info.dwMajorVersion == 5 && info.dwMinorVersion == 0 {
+        release.push_str("2000");
+    }
+    if info.dwMajorVersion == 5 && matches!(info.dwMinorVersion, 1 | 2) {
+        release.push_str("XP");
+    }
+    const VER_NT_WORKSTATION: u8 = 1;
+    const VER_NT_SERVER: u8 = 3;
+    const VER_SUITE_DATACENTER: u16 = 0x80;
+    const VER_SUITE_ENTERPRISE: u16 = 0x2;
+    const VER_SUITE_PERSONAL: u16 = 0x200;
+    if info.wProductType == VER_NT_WORKSTATION {
+        if info.dwMajorVersion == 6 && info.dwMinorVersion == 0 {
+            release.push_str("Vista");
+        }
+        if info.dwMajorVersion == 6 && info.dwMinorVersion == 1 {
+            release.push('7');
+        }
+        if info.wSuiteMask & VER_SUITE_PERSONAL != 0 {
+            release.push_str(" Personal");
+        } else {
+            release.push_str(" Professional");
+        }
+    } else if info.wProductType == VER_NT_SERVER {
+        if info.dwMajorVersion == 5 && info.dwMinorVersion == 1 {
+            release.push_str(".NET");
+        }
+        if info.wSuiteMask & VER_SUITE_DATACENTER != 0 {
+            release.push_str(" DataCenter Server");
+        } else if info.wSuiteMask & VER_SUITE_ENTERPRISE != 0 {
+            release.push_str(" Advanced Server");
+        } else {
+            release.push_str(" Server");
+        }
+    }
+    let csd_len = info
+        .szCSDVersion
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(info.szCSDVersion.len());
+    let csd = String::from_utf16_lossy(&info.szCSDVersion[..csd_len]);
+    let version = if info.dwMajorVersion <= 4 {
+        format!(
+            "version {}.{} {} (Build {})",
+            info.dwMajorVersion,
+            info.dwMinorVersion,
+            csd,
+            info.dwBuildNumber & 0xffff
+        )
+    } else {
+        format!("{} (Build {})", csd, info.dwBuildNumber & 0xffff)
+    };
+    (release, version)
+}
+
+#[cfg(windows)]
+fn msystem_prefix() -> String {
+    let Ok(msystem) = std::env::var("MSYSTEM") else {
+        return String::new();
+    };
+    if msystem.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut prefix) = std::env::var("MSYSTEM_PREFIX") {
+        prefix = prefix.replace('\\', "/");
+        if std::path::Path::new(&prefix).is_dir() {
+            return prefix;
+        }
+    }
+    let prefixes: &[&str] = match msystem.as_str() {
+        "MSYS" => &["/usr"],
+        "MINGW32" => &["/mingw32", "/mingw"],
+        "MINGW64" => &["/mingw64"],
+        "UCRT64" => &["/ucrt64"],
+        "CLANG32" => &["/clang32"],
+        "CLANG64" => &["/clang64"],
+        "CLANGARM64" => &["/clangarm64"],
+        _ => &[],
+    };
+    find_msystem_prefix(prefixes)
+}
+
+#[cfg(windows)]
+fn find_msystem_prefix(prefixes: &[&str]) -> String {
+    for prefix in prefixes {
+        for mut command in [Command::new("cygpath"), {
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!("cd \"{prefix}\" && cmd //c cd"));
+            command
+        }] {
+            if command.get_program() == "cygpath" {
+                command.arg("-w").arg(prefix);
+            }
+            if let Ok(output) = command.output()
+                && output.status.success()
+            {
+                let mut out = String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .replace('\\', "/");
+                if std::path::Path::new(&out).is_dir() {
+                    return std::mem::take(&mut out);
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 #[cfg(unix)]
@@ -1021,7 +1151,7 @@ fn host_system_information(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 fn registry_query(interp: &mut Interp, result: &str, args: &[String]) -> CmdResult {
-    let Some((_, args)) = args.split_first() else {
+    let Some((args_key, args)) = args.split_first() else {
         return err("missing <key> specification.");
     };
     let mut options = BTreeMap::new();
@@ -1072,6 +1202,7 @@ fn registry_query(interp: &mut Interp, result: &str, args: &[String]) -> CmdResu
         interp.issue(MessageType::FatalError, &errors);
         return Ok(());
     }
+    let _ = args_key;
     let view = options.get("VIEW").copied().unwrap_or_default();
     if !matches!(
         view,
@@ -1088,13 +1219,162 @@ fn registry_query(interp: &mut Interp, result: &str, args: &[String]) -> CmdResu
         return err("given mutually exclusive sub-options VALUE, VALUE_NAMES or SUBKEYS.");
     }
     interp.set_def(result, "");
+    #[cfg(windows)]
+    let registry_error = {
+        let key = args_key;
+        let value_name = options.get("VALUE").copied().unwrap_or("");
+        match windows_registry_read_value(key, value_name) {
+            Ok(value) => {
+                interp.set_def(result, value);
+                String::new()
+            }
+            Err(error) => error,
+        }
+    };
+    #[cfg(not(windows))]
+    let registry_error = "No Registry on this platform.".to_owned();
     if let Some(error) = options
         .get("ERROR_VARIABLE")
         .filter(|name| !name.is_empty())
     {
-        interp.set_def(*error, "No Registry on this platform.");
+        interp.set_def(*error, registry_error);
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn windows_registry_read_value(key: &str, value_name: &str) -> Result<String, String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_CONFIG, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        HKEY_USERS, KEY_READ, REG_DWORD, REG_EXPAND_SZ, REG_QWORD, REG_SZ, RegCloseKey,
+        RegOpenKeyExW, RegQueryValueExW,
+    };
+
+    let split = key.find(['\\', '/']).map_or(key.len(), |index| index);
+    let root = &key[..split];
+    let subkey = if split == key.len() {
+        ""
+    } else {
+        &key[split + 1..]
+    };
+    let root: HKEY = if root.eq_ignore_ascii_case("HKCU")
+        || root.eq_ignore_ascii_case("HKEY_CURRENT_USER")
+    {
+        HKEY_CURRENT_USER
+    } else if root.eq_ignore_ascii_case("HKLM") || root.eq_ignore_ascii_case("HKEY_LOCAL_MACHINE") {
+        HKEY_LOCAL_MACHINE
+    } else if root.eq_ignore_ascii_case("HKCR") || root.eq_ignore_ascii_case("HKEY_CLASSES_ROOT") {
+        HKEY_CLASSES_ROOT
+    } else if root.eq_ignore_ascii_case("HKCC") || root.eq_ignore_ascii_case("HKEY_CURRENT_CONFIG")
+    {
+        HKEY_CURRENT_CONFIG
+    } else if root.eq_ignore_ascii_case("HKU") || root.eq_ignore_ascii_case("HKEY_USERS") {
+        HKEY_USERS
+    } else {
+        return Err(format!("{root}: invalid root key."));
+    };
+    fn wide(text: &str) -> Vec<u16> {
+        text.replace('/', "\\")
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+    fn system_error(code: u32) -> String {
+        use windows_sys::Win32::Foundation::LocalFree;
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            FORMAT_MESSAGE_ALLOCATE_BUFFER, FORMAT_MESSAGE_FROM_SYSTEM, FormatMessageW,
+        };
+
+        let mut message: *mut u16 = std::ptr::null_mut();
+        // SAFETY: FormatMessage allocates the output buffer when requested;
+        // it is freed with LocalFree below.
+        let len = unsafe {
+            FormatMessageW(
+                FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ALLOCATE_BUFFER,
+                std::ptr::null(),
+                code,
+                0,
+                (&raw mut message).cast(),
+                1024,
+                std::ptr::null(),
+            )
+        };
+        if len == 0 || message.is_null() {
+            return "Windows Registry: unexpected error.".to_owned();
+        }
+        // SAFETY: message points to len UTF-16 code units.
+        let text =
+            String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(message, len as usize) });
+        // SAFETY: message was allocated by FormatMessageW.
+        unsafe { LocalFree(message.cast()) };
+        text.trim().to_owned()
+    }
+    let subkey_wide = wide(subkey);
+    let mut handle = std::ptr::null_mut();
+    // SAFETY: all output pointers are valid and subkey_wide is null-terminated.
+    let status = unsafe { RegOpenKeyExW(root, subkey_wide.as_ptr(), 0, KEY_READ, &mut handle) };
+    if status != ERROR_SUCCESS {
+        return Err(system_error(status));
+    }
+    struct Close(HKEY);
+    impl Drop for Close {
+        fn drop(&mut self) {
+            // SAFETY: the key was opened successfully and is closed once.
+            unsafe { RegCloseKey(self.0) };
+        }
+    }
+    let _close = Close(handle);
+    let name_wide = wide(value_name);
+    let mut kind = 0;
+    let mut size = 0u32;
+    // SAFETY: querying the size with a null data pointer is valid.
+    let status = unsafe {
+        RegQueryValueExW(
+            handle,
+            name_wide.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(system_error(status));
+    }
+    let mut data = vec![0u8; usize::max(size as usize, 1)];
+    // SAFETY: data has size writable bytes and all other pointers are valid.
+    let status = unsafe {
+        RegQueryValueExW(
+            handle,
+            name_wide.as_ptr(),
+            std::ptr::null(),
+            &mut kind,
+            data.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(system_error(status));
+    }
+    match kind {
+        REG_SZ | REG_EXPAND_SZ => {
+            let units = size as usize / 2;
+            let wide = unsafe { std::slice::from_raw_parts(data.as_ptr().cast::<u16>(), units) };
+            let len = wide
+                .iter()
+                .position(|unit| *unit == 0)
+                .unwrap_or(wide.len());
+            Ok(String::from_utf16_lossy(&wide[..len]))
+        }
+        REG_DWORD if size >= 4 => {
+            Ok(u32::from_le_bytes(data[..4].try_into().expect("four bytes")).to_string())
+        }
+        REG_QWORD if size >= 8 => {
+            Ok(u64::from_le_bytes(data[..8].try_into().expect("eight bytes")).to_string())
+        }
+        other => Err(format!("{other}: unsupported type.")),
+    }
 }
 
 /// `cmBuildCommand`.

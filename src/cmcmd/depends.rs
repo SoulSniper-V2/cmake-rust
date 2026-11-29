@@ -333,13 +333,14 @@ impl LocalGen {
 /// place.  With `copy_if_different` the destination is left untouched when
 /// the content is identical.  `None` result mirrors a failed open.
 pub(super) fn write_generated(path: &str, content: &str, copy_if_different: bool) -> bool {
+    let data = crate::platform::text_stream_bytes(&crate::bytes::encode(content));
     if copy_if_different
         && let Ok(existing) = std::fs::read(path)
-        && existing == crate::bytes::encode(content).as_ref()
+        && existing == data
     {
         return true;
     }
-    std::fs::write(path, &*crate::bytes::encode(content)).is_ok()
+    std::fs::write(path, data).is_ok()
 }
 
 /// `cmLocalUnixMakefileGenerator3::WriteDisclaimer`.
@@ -721,7 +722,10 @@ impl<'a> DependsC<'a> {
                 out.push('\n');
             }
         }
-        let _ = std::fs::write(&self.cache_file_name, out);
+        let _ = std::fs::write(
+            &self.cache_file_name,
+            crate::platform::text_stream_bytes(out.as_bytes()),
+        );
     }
 
     /// `cmDependsC::Scan`: parse one file's include directives.
@@ -1468,6 +1472,7 @@ pub(super) fn depends(args: &[String]) -> i32 {
 
     let root = configure::find_cmake_root().unwrap_or_default();
     let mut interp = Interp::new(Mode::Script, &home_dir, &home_out_dir, &root);
+    interp.color_diagnostics = false;
     configure::add_default_definitions(&mut interp);
     // Snapshot for the directory being scanned (start-out / start-src).
     interp.makefiles.push(Makefile {
