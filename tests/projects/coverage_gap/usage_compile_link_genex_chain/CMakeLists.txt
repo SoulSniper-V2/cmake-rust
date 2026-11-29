@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusagecompilelinkgenexchain C)
+
+add_library(a STATIC a.c)
+add_library(b STATIC b.c)
+target_compile_definitions(a INTERFACE $<$<COMPILE_LANGUAGE:C>:CHAIN_C>)
+target_link_options(a INTERFACE $<$<LINK_LANGUAGE:C>:-Wl,--as-needed>)
+target_link_libraries(b PUBLIC a)
+target_compile_definitions(b INTERFACE $<BUILD_INTERFACE:CHAIN_BUILD>)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE b)

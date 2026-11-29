@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 20018 files.
+Case inputs scanned: 20078 files.
 
 ## Summary
 
@@ -13,7 +13,7 @@ Case inputs scanned: 20018 files.
 | file/string/list/cmake_path/cmake_language subcommands | 141 | 141 |
 | `cmake -E` commands | 32 | 32 |
 | Generator expressions | 120 | 121 |
-| Documented properties | 435 | 588 |
+| Documented properties | 436 | 588 |
 | Documented variables | 426 | 771 |
 | Executable long options | 143 | 165 |
 
@@ -996,7 +996,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMMA` | tests/scripts/core/include_rewritten.cmake |
 | `SEMICOLON` | <upstream>/Tests/RunCMake/CMakeLists.txt |
 | `QUOTE` | tests/scripts/configure_file/escape-quotes.cmake |
-| `TARGET_PROPERTY` | tests/projects/coverage_gap/usage_transitive_compile_props/CMakeLists.txt |
+| `TARGET_PROPERTY` | tests/projects/coverage_gap/usage_transitive_compile_chain/CMakeLists.txt |
 | `TARGET_NAME` | tests/projects/autogen/ninja/sub/CMakeLists.txt |
 | `TARGET_OBJECTS` | tests/projects/coverage_gap/usage_target_objects_iface/CMakeLists.txt |
 | `TARGET_POLICY` | <upstream>/Tests/RunCMake/CMP0004/CMP0004-policy-genex.cmake |
@@ -1016,9 +1016,9 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMPILE_LANG_AND_ID` | tests/projects/coverage_gap/usage_compile_lang_and_id/CMakeLists.txt |
 | `COMPILE_LANGUAGE` | tests/cli/directories.json |
 | `LINK_LANG_AND_ID` | <upstream>/Tests/RunCMake/CMakeLists.txt |
-| `LINK_LANGUAGE` | tests/projects/coverage_gap/usage_link_language/CMakeLists.txt |
-| `LINK_LIBRARY` | tests/projects/link/items/CMakeLists.txt |
-| `LINK_GROUP` | tests/projects/export/error_order_link_cycle/CMakeLists.txt |
+| `LINK_LANGUAGE` | tests/projects/coverage_gap/usage_compile_link_genex_chain/CMakeLists.txt |
+| `LINK_LIBRARY` | tests/projects/coverage_gap/usage_link_library_whole_archive/CMakeLists.txt |
+| `LINK_GROUP` | tests/projects/coverage_gap/usage_link_group_rescan_cycle/CMakeLists.txt |
 | `HOST_LINK` | tests/projects/cuda/device_link_options/CMakeLists.txt |
 | `DEVICE_LINK` | tests/projects/cuda/device_link_options/CMakeLists.txt |
 | `SHELL_PATH` | <upstream>/Tests/RunCMake/GeneratorExpression/BadSHELL_PATH-stderr.txt |
@@ -1651,7 +1651,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `LINK_FLAGS_CONFIG` | **UNCOVERED** |
 | `LINK_INTERFACE_LIBRARIES` | tests/projects/targets/link_errors/CMakeLists.txt |
 | `LINK_INTERFACE_LIBRARIES_CONFIG` | **UNCOVERED** |
-| `LINK_INTERFACE_MULTIPLICITY` | **UNCOVERED** |
+| `LINK_INTERFACE_MULTIPLICITY` | tests/projects/coverage_gap/usage_static_cycle_multiplicity/CMakeLists.txt |
 | `LINK_INTERFACE_MULTIPLICITY_CONFIG` | **UNCOVERED** |
 | `LINK_LIBRARIES` | tests/projects/multi_config/try_compile_config/CMakeLists.txt |
 | `LINK_LIBRARIES_ONLY_TARGETS` | <upstream>/Tests/RunCMake/GenEx-LINK_GROUP/only-targets-stderr.txt |
@@ -1729,8 +1729,8 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `Swift_MODULE_DIRECTORY` | <upstream>/Tests/RunCMake/Swift/CMP0195-common.cmake |
 | `Swift_MODULE_NAME` | <upstream>/Tests/RunCMake/Swift/CMP0195-common.cmake |
 | `TEST_LAUNCHER` | <upstream>/Tests/RunCMake/CrosscompilingEmulator/AddTest.cmake |
-| `TRANSITIVE_COMPILE_PROPERTIES` | tests/projects/coverage_gap/usage_transitive_compile_props/CMakeLists.txt |
-| `TRANSITIVE_LINK_PROPERTIES` | tests/projects/coverage_gap/usage_transitive_link_props/CMakeLists.txt |
+| `TRANSITIVE_COMPILE_PROPERTIES` | tests/projects/coverage_gap/usage_transitive_compile_chain/CMakeLists.txt |
+| `TRANSITIVE_LINK_PROPERTIES` | tests/projects/coverage_gap/usage_transitive_link_chain/CMakeLists.txt |
 | `TYPE` | tests/scripts/file/install-basic.cmake |
 | `UNITY_BUILD` | tests/projects/autogen/imported/CMakeLists.txt |
 | `UNITY_BUILD_BATCH_SIZE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |

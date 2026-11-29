@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusagetransitivelinkchain C)
+
+add_library(a STATIC a.c)
+add_library(b STATIC b.c)
+define_property(TARGET PROPERTY CUSTOM_LINK_PROP)
+set_target_properties(a PROPERTIES CUSTOM_LINK_PROP -Wl,--as-needed TRANSITIVE_LINK_PROPERTIES CUSTOM_LINK_PROP)
+target_link_options(a INTERFACE $<TARGET_PROPERTY:CUSTOM_LINK_PROP>)
+target_link_libraries(b PUBLIC a)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE b)

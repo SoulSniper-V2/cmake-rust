@@ -1,0 +1,10 @@
+cmake_minimum_required(VERSION 3.20)
+project(Pusageobjectusagevisibility C)
+
+add_library(obj OBJECT a.c)
+target_compile_definitions(obj INTERFACE OBJ_IFACE PRIVATE OBJ_PRIVATE)
+target_compile_options(obj INTERFACE -DOBJ_OPT)
+add_library(mid STATIC b.c)
+target_link_libraries(mid PUBLIC obj)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE mid)
