@@ -47,6 +47,7 @@ impl FlagValue {
             self.0[0].push_str(value);
         }
     }
+    #[allow(dead_code)]
     pub fn single(&self) -> Option<&str> {
         (self.0.len() == 1).then_some(self.0[0].as_str())
     }
@@ -60,6 +61,7 @@ pub enum Tool {
     Compiler,
     ResourceCompiler,
     Linker,
+    #[allow(dead_code)]
     Librarian,
 }
 
@@ -205,6 +207,7 @@ impl Options {
         self.append_flag_string(&self.unknown_field.clone(), &escape_vshell(flag));
     }
 
+    #[allow(dead_code)]
     pub fn add_define(&mut self, define: impl Into<String>) {
         self.defines.push(define.into());
     }
@@ -220,6 +223,7 @@ impl Options {
             .or_default()
             .set(value.to_owned());
     }
+    #[allow(dead_code)]
     pub fn append_flag(&mut self, key: &str, value: &str) {
         self.flags
             .entry(key.to_owned())
@@ -238,9 +242,11 @@ impl Options {
     pub fn has_flag(&self, key: &str) -> bool {
         self.flags.contains_key(key)
     }
+    #[allow(dead_code)]
     pub fn get_flag(&self, key: &str) -> Option<&str> {
         self.flags.get(key).and_then(FlagValue::single)
     }
+    #[allow(dead_code)]
     pub fn prepend_inherited_string(&mut self, key: &str) {
         if let Some(value) = self.flags.get_mut(key)
             && value.0.len() == 1

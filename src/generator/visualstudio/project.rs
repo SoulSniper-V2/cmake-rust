@@ -9,7 +9,7 @@ use crate::generator::ctx::GenCtx;
 use crate::generator::flags::compile_target_vars;
 use crate::generator::target::{self, ArtifactType};
 use crate::state::{Target, TargetKind};
-use crate::util::{expand_list, filename_name, relative_path};
+use crate::util::relative_path;
 
 fn esc(value: &str) -> String {
     super::xml::escape_xml(value)
@@ -195,7 +195,7 @@ impl<'a> ProjectWriter<'a> {
                     false,
                 );
             }
-            UtilityRule::None | UtilityRule::Phantom(_) => {}
+            UtilityRule::Phantom(_) => {}
         }
         xml.push_str("  <ItemGroup>\n  </ItemGroup>\n");
         if !force_rule {
@@ -575,6 +575,7 @@ impl<'a> ProjectWriter<'a> {
         );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_custom_build(
         &self,
         xml: &mut String,
@@ -706,11 +707,7 @@ impl<'a> ProjectWriter<'a> {
                 any = true;
             }
         }
-        xml.push_str(if any {
-            "  </ItemGroup>\n"
-        } else {
-            "  </ItemGroup>\n"
-        });
+        xml.push_str("  </ItemGroup>\n");
         let list_file = format!(
             "{}/CMakeLists.txt",
             self.ctx.interp.makefiles[target.makefile].source_dir
@@ -746,6 +743,7 @@ impl<'a> ProjectWriter<'a> {
         )
     }
 
+    #[allow(dead_code)]
     pub fn write_utility_filters(
         &self,
         project: &VsTarget<'a>,
@@ -784,7 +782,6 @@ impl<'a> ProjectWriter<'a> {
 }
 
 pub enum UtilityRule<'a> {
-    None,
     RegenerateZero {
         rule_file: String,
         inputs: Vec<String>,

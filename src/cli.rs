@@ -2433,7 +2433,7 @@ fn run_visual_studio_build(
         }
         let result = match Command::new(&command[0])
             .args(&command[1..])
-            .current_dir(&dir)
+            .current_dir(dir)
             .status()
         {
             Ok(status) => status.code().unwrap_or(1),

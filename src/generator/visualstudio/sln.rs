@@ -3,7 +3,6 @@
 use super::project::VsTarget;
 use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different};
 use crate::generator::ctx::GenCtx;
-use crate::state::TargetKind;
 
 const CXX_PROJECT_TYPE: &str = "8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942";
 
@@ -88,12 +87,5 @@ pub fn write_solution(
     write_if_different(
         &format!("{}/{name}.sln", ctx.interp.home_binary),
         out.as_bytes(),
-    )
-}
-
-pub fn is_build_target(kind: TargetKind) -> bool {
-    !matches!(
-        kind,
-        TargetKind::InterfaceLibrary | TargetKind::GlobalTarget
     )
 }

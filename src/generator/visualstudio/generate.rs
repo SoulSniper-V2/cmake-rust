@@ -1,14 +1,12 @@
 //! Generation entry point for the Visual Studio generator family.
 
-use std::collections::BTreeMap;
-
 use md5::{Digest, Md5};
 
 use super::project::{ProjectWriter, UtilityRule, VsTarget};
 use super::sln::{SlnProject, write_solution};
-use super::{VsGeneratorState, write_if_different};
+use super::write_if_different;
 use crate::generator::ctx::GenCtx;
-use crate::state::{Target, TargetKind};
+use crate::state::TargetKind;
 
 pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     let Some(state) = ctx.interp.ext.visual_studio.clone() else {
@@ -223,10 +221,7 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         } else {
             Vec::new()
         };
-        let build = match project.name.as_str() {
-            "INSTALL" | "RUN_TESTS" => false,
-            _ => true,
-        };
+        let build = !matches!(project.name.as_str(), "INSTALL" | "RUN_TESTS");
         sln.push(SlnProject {
             target: project,
             dependencies: deps,
