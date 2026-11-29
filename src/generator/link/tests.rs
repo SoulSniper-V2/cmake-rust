@@ -433,6 +433,9 @@ fn cmake_4_1_ninja_edges() {
             for target in ctx.targets_in_order() {
                 information::compute(&query, target);
             }
+            // Link-item verification is cmGlobalGenerator's final
+            // CheckTargetLinkLibraries pass over the memoized structures.
+            super::check_link_libraries(&ctx);
             let diagnostics = ctx.errors.borrow();
             assert!(
                 diagnostics.iter().any(|d| {

@@ -159,11 +159,6 @@ pub struct GenCtx<'a> {
     /// Link-information diagnostics already issued, per configuration:
     /// cmComputeLinkInformation runs once per target and configuration.
     pub link_diagnostics: Rc<RefCell<std::collections::HashSet<String>>>,
-    /// Set while evaluating a link implementation that is not memoized
-    /// (`DiscoverSyntheticTargets`): `cmGeneratorTarget::CheckLinkLibraries`
-    /// only verifies the memoized link structures, so such an evaluation
-    /// never reports link-item verification errors.
-    pub skip_link_checks: Rc<std::cell::Cell<bool>>,
     /// Free-form memo for expensive per-target computations.
     pub memo: Rc<RefCell<HashMap<String, String>>>,
     /// Backtrace table referenced by generator-expression provenance ids.
@@ -294,7 +289,6 @@ impl<'a> GenCtx<'a> {
             default_configs: interp.ext.gen_default_configs.clone(),
             errors: Rc::new(RefCell::new(Vec::new())),
             link_diagnostics: Rc::new(RefCell::new(std::collections::HashSet::new())),
-            skip_link_checks: Rc::default(),
             memo: Rc::new(RefCell::new(HashMap::new())),
             backtraces: Rc::new(RefCell::new(Vec::new())),
             target_objects: Rc::new(RefCell::new(HashMap::new())),
@@ -808,10 +802,16 @@ impl<'a> GenCtx<'a> {
                 | "INTERFACE_LINK_LIBRARIES_DIRECT"
                 | "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE"
         ) || root_property.starts_with("IMPORTED_LINK_INTERFACE_LIBRARIES");
-        // cmGeneratorTarget::ComputeLinkClosure second pass: link-library
-        // expressions see the first pass's linker language.
+        // Link-library expressions are evaluated with the head's
+        // cmGeneratorTarget::LinkerLanguage member: the hard-coded language
+        // from the constructor (HAS_CXX or LINKER_LANGUAGE), or during the
+        // ComputeLinkClosure second pass the first pass's linker language.
         let second_pass_language = if language.is_none() && link {
-            self.memo.borrow().get(&second_pass_key(&head_key)).cloned()
+            self.memo
+                .borrow()
+                .get(&second_pass_key(&head_key))
+                .cloned()
+                .or_else(|| super::target::fixed_linker_language(head).map(str::to_owned))
         } else {
             None
         };

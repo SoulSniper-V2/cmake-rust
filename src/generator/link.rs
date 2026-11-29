@@ -395,23 +395,98 @@ pub fn target_depends(ctx: &GenCtx, target: &Target) -> std::rc::Rc<Vec<TargetDe
 }
 
 /// `cmGlobalGenerator::CheckTargetLinkLibraries` +
-/// `cmGeneratorTarget::CheckLinkLibraries`: verify the memoized link
-/// structures at the end of generation. Implementation items are verified
-/// when a target's link implementation is computed (`implementation`); the
-/// remaining check is the forced `GetLinkInterfaceLibraries(config, this,
-/// UseTo::Link)` evaluation for targets with LINK_LIBRARIES_ONLY_TARGETS
-/// enabled, which verifies the interface even when nothing consumes it.
+/// `cmGeneratorTarget::CheckLinkLibraries` (cmGeneratorTarget_Link.cxx):
+/// verify the link structures memoized during generation.  Targets with
+/// LINK_LIBRARIES_ONLY_TARGETS first force `GetLinkInterfaceLibraries(config,
+/// this, UseTo::Link)` for every generator configuration; then every
+/// memoized UseTo::Link implementation (`LinkImplMap`) and every completed
+/// UseTo::Link interface entry (`LinkInterfaceMap`) is verified.  The first
+/// failing item ends the target's checks.  Unmemoized evaluations (the
+/// `DiscoverSyntheticTargets` top-level implementation) are never verified.
 pub(crate) fn check_link_libraries(ctx: &GenCtx<'_>) {
     let keys = ctx.interp.ext.target_order.clone();
     for key in keys {
         let Some(target) = ctx.interp.ext.targets.get(&key) else {
             continue;
         };
-        if target.kind == TargetKind::GlobalTarget || !on(target, "LINK_LIBRARIES_ONLY_TARGETS") {
+        if target.kind == TargetKind::GlobalTarget {
             continue;
         }
-        let query = Query::new(ctx, &ctx.config, "");
-        interface(&query, target, target);
+        if on(target, "LINK_LIBRARIES_ONLY_TARGETS") {
+            for config in &ctx.configs {
+                let query = Query::new(ctx, config, "");
+                interface(&query, target, target);
+            }
+        }
+        let target_key = ctx.target_key(target);
+        let (implementations, interfaces) = {
+            let caches = ctx.link_caches.borrow();
+            let mut implementations: Vec<(String, StoredLinkImplementation)> = caches
+                .implementations
+                .iter()
+                .filter(|((owner, _, compile_usage), _)| owner == &target_key && !compile_usage)
+                .filter_map(|((_, config, _), slot)| match slot {
+                    LinkCacheSlot::Done(stored) => Some((config.clone(), stored.clone())),
+                    LinkCacheSlot::Computing => None,
+                })
+                .collect();
+            implementations.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut interfaces: Vec<(String, Vec<StoredLinkInterface>)> = caches
+                .interfaces
+                .iter()
+                .filter(|((owner, _, compile_usage), _)| owner == &target_key && !compile_usage)
+                .map(|((_, config, _), heads)| {
+                    let entries = heads
+                        .values()
+                        .filter_map(|slot| match slot {
+                            LinkCacheSlot::Done(stored) => Some(stored.clone()),
+                            LinkCacheSlot::Computing => None,
+                        })
+                        .collect();
+                    (config.clone(), entries)
+                })
+                .collect();
+            interfaces.sort_by(|a, b| a.0.cmp(&b.0));
+            (implementations, interfaces)
+        };
+        let config_of = |upper: &str| {
+            ctx.configs
+                .iter()
+                .find(|config| config.eq_ignore_ascii_case(upper))
+                .cloned()
+                .unwrap_or_else(|| upper.to_owned())
+        };
+        let mut ok = true;
+        for (config, stored) in &implementations {
+            let config = config_of(config);
+            let query = Query::new(ctx, &config, "");
+            if !validate_items(
+                &query,
+                target,
+                &materialize_items(ctx, &stored.libraries),
+                false,
+            ) {
+                ok = false;
+                break;
+            }
+        }
+        if !ok {
+            continue;
+        }
+        'interfaces: for (config, entries) in &interfaces {
+            let config = config_of(config);
+            let query = Query::new(ctx, &config, "");
+            for stored in entries {
+                if !validate_items(
+                    &query,
+                    target,
+                    &materialize_items(ctx, &stored.libraries),
+                    true,
+                ) {
+                    break 'interfaces;
+                }
+            }
+        }
     }
 }
 
@@ -1021,11 +1096,16 @@ fn plain_items_bt<'i>(
     items
 }
 
-fn validate_items(query: &Query<'_, '_>, owner: &Target, items: &[Item<'_>], interface: bool) {
+/// `cmGeneratorTarget::VerifyLinkItemColons` and `VerifyLinkItemIsTarget`
+/// over one memoized item list; false once an item fails (upstream's
+/// CheckLinkLibraries then stops checking this target).
+fn validate_items(
+    query: &Query<'_, '_>,
+    owner: &Target,
+    items: &[Item<'_>],
+    interface: bool,
+) -> bool {
     const REASONS: &str = "Possible reasons include:\n  * There is a typo in the target name.\n  * A find_package call is missing for an IMPORTED target.\n  * An ALIAS target is missing.\n";
-    if query.ctx.skip_link_checks.get() {
-        return;
-    }
     let only_targets = on(owner, "LINK_LIBRARIES_ONLY_TARGETS");
     for item in items.iter().filter(|item| item.target.is_none()) {
         let name = &item.text;
@@ -1049,7 +1129,7 @@ fn validate_items(query: &Query<'_, '_>, owner: &Target, items: &[Item<'_>], int
                 backtrace,
                 format!("{role}:\n  {name}\nbut the target was not found.  {REASONS}"),
             );
-            return;
+            return false;
         }
         if only_targets && !name.starts_with(['-', '$', '`']) && !name.contains(['/', '\\']) {
             let role = if interface {
@@ -1058,9 +1138,10 @@ fn validate_items(query: &Query<'_, '_>, owner: &Target, items: &[Item<'_>], int
                 "it links to"
             };
             query.error_at(backtrace, format!("Target \"{}\" has LINK_LIBRARIES_ONLY_TARGETS enabled, but {role}:\n  {name}\nwhich is not a target.  {REASONS}", owner.name));
-            return;
+            return false;
         }
     }
+    true
 }
 
 /// Provenance-tracked link items of `property` on `owner`: one evaluated
@@ -1436,6 +1517,48 @@ fn interface_second_pass<'i>(
 /// head implementation is reset first; each visited interface is reset as it
 /// is reached, and static/shared library implementations beneath it are
 /// reset for the implementation reads performed by `ComputeLinkInterface`.
+/// The targets `cmTargetCollectLinkLanguages` visits for
+/// `cmGeneratorTarget::ComputeLinkClosure`: the link implementation's
+/// targets, then (depth first, each once) the libraries of each visited
+/// target's link interface for this head.  Unlike
+/// `GetLinkImplementationClosure` this is not memoized: after the second-pass
+/// reset it observes the re-evaluated implementation and interfaces.
+pub(crate) fn link_language_targets<'i>(
+    ctx: &GenCtx<'i>,
+    target: &'i Target,
+    config: &str,
+) -> Vec<&'i Target> {
+    fn visit<'i>(
+        query: &Query<'_, 'i>,
+        owner: &'i Target,
+        head: &'i Target,
+        visited: &mut HashSet<String>,
+        output: &mut Vec<&'i Target>,
+    ) {
+        if !visited.insert(query.ctx.target_key(owner)) {
+            return;
+        }
+        output.push(owner);
+        for dep in interface(query, owner, head)
+            .libraries
+            .iter()
+            .filter_map(|item| item.target)
+        {
+            visit(query, dep, head, visited, output);
+        }
+    }
+    let query = Query::with_usage(ctx, config, "", false);
+    let mut visited = HashSet::from([ctx.target_key(target)]);
+    let mut output = Vec::new();
+    for dep in implementation(&query, target)
+        .iter()
+        .filter_map(|item| item.target)
+    {
+        visit(&query, dep, target, &mut visited, &mut output);
+    }
+    output
+}
+
 pub(crate) fn second_pass_link_closure(ctx: &GenCtx, target: &Target, config: &str) {
     fn visit<'i>(
         query: &Query<'_, 'i>,
@@ -1504,7 +1627,6 @@ fn compute_interface<'i>(
         item.target
             .is_none_or(|target| !std::ptr::eq(target, owner))
     });
-    validate_items(query, owner, &libraries, true);
     let include = provenanced_items(query, owner, head, "INTERFACE_LINK_LIBRARIES_DIRECT");
     sensitivity.head |= include.sensitivity.head;
     sensitivity.context |= include.sensitivity.context;
@@ -1570,7 +1692,6 @@ fn compute_implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Evaluated
     direct
         .items
         .retain(|item| !direct.excluded.contains(&item.identity()));
-    validate_items(query, head, &direct.items, false);
     EvaluatedItems {
         items: direct.items,
         sensitivity: direct.sensitivity,

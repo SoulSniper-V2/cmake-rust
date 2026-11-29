@@ -2618,7 +2618,7 @@ pub(super) fn closure_languages(ctx: &GenCtx, target: &Target, config: &str) -> 
     target_languages(ctx, target, config, &sources(ctx, target, config), &mut own);
     let mut languages: Vec<String> = own.into_iter().collect();
     // cmTargetCollectLinkLanguages: only static libraries propagate.
-    for provider in link_closure(ctx, target, config) {
+    for provider in super::link::link_language_targets(ctx, target, config) {
         if provider.kind != TargetKind::StaticLibrary {
             continue;
         }
@@ -2752,7 +2752,7 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
     // second pass. Most targets require only the first pass.
     ctx.memo.borrow_mut().insert(key.clone(), String::new());
     let compute = || {
-        let closure = link_closure(ctx, target, config);
+        let closure = super::link::link_language_targets(ctx, target, config);
         let sources = sources(ctx, target, config);
         // cmTargetCollectLinkLanguages reports the sensitivity recorded by
         // the memoized implementation/interface evaluations themselves.  A
