@@ -19,7 +19,10 @@ use std::collections::HashSet;
 use std::path::Path;
 use std::rc::Rc;
 
-use super::ctx::GenCtx;
+use super::ctx::{
+    GenCtx, GenexOutcome, LinkCacheSlot, StoredLinkImplementation, StoredLinkInterface,
+    StoredLinkItem,
+};
 #[cfg(test)]
 use super::target::SourceInfo;
 use super::target::{self, ArtifactType};
@@ -356,7 +359,11 @@ pub(super) fn implementation_targets<'i>(
     config: &str,
     language: &str,
 ) -> Vec<&'i Target> {
-    implementation(&Query::new(ctx, config, language), target)
+    // DiscoverSyntheticTargets uses a local cmOptionalLinkImplementation:
+    // the top-level implementation is deliberately not memoized. Interface
+    // computations followed inside it still use the persistent target caches.
+    compute_implementation(&Query::new(ctx, config, language), target)
+        .items
         .into_iter()
         .filter_map(|item| item.target)
         .collect()
@@ -471,6 +478,28 @@ trait GeneratorQueries {
         ctx.genex_with_dag(text, owner, head, property, language)
     }
 
+    /// `eval` with the compiled expression's sensitivity metadata.  Test
+    /// generators that override `eval` keep the metadata-free default.
+    #[allow(clippy::too_many_arguments)]
+    fn eval_outcome(
+        &self,
+        ctx: &GenCtx,
+        text: &str,
+        owner: &Target,
+        head: &Target,
+        property: &str,
+        language: Option<&str>,
+        compile_usage: bool,
+        backtrace: &[crate::messages::Frame],
+    ) -> GenexOutcome {
+        let _ = compile_usage;
+        let _ = backtrace;
+        GenexOutcome {
+            value: self.eval(ctx, text, owner, head, property, language),
+            ..GenexOutcome::default()
+        }
+    }
+
     fn artifact(
         &self,
         ctx: &GenCtx,
@@ -522,7 +551,29 @@ trait GeneratorQueries {
 }
 
 struct Generator;
-impl GeneratorQueries for Generator {}
+impl GeneratorQueries for Generator {
+    fn eval_outcome(
+        &self,
+        ctx: &GenCtx,
+        text: &str,
+        owner: &Target,
+        head: &Target,
+        property: &str,
+        language: Option<&str>,
+        compile_usage: bool,
+        backtrace: &[crate::messages::Frame],
+    ) -> GenexOutcome {
+        ctx.genex_with_dag_bt_outcome(
+            text,
+            owner,
+            head,
+            property,
+            property,
+            (language, compile_usage),
+            backtrace,
+        )
+    }
+}
 
 /// `cmGeneratorTarget::ComputeTargetManifest` of every target.
 fn manifest(ctx: &GenCtx) -> DirectoryContents {
@@ -578,12 +629,22 @@ pub(crate) struct Query<'a, 'i> {
 
 impl<'a, 'i> Query<'a, 'i> {
     pub(crate) fn new(ctx: &'a GenCtx<'i>, config: &'a str, language: &'a str) -> Self {
+        Self::with_usage(ctx, config, language, false)
+    }
+
+    /// `new` for a `UseTo::Compile` or `UseTo::Link` computation.
+    pub(crate) fn with_usage(
+        ctx: &'a GenCtx<'i>,
+        config: &'a str,
+        language: &'a str,
+        compile_usage: bool,
+    ) -> Self {
         Self {
             ctx,
             config,
             language,
             generator: &Generator,
-            compile_usage: false,
+            compile_usage,
             base_computer: false,
             local_binary: None,
             link_script_shell: false,
@@ -657,23 +718,33 @@ impl<'a, 'i> Query<'a, 'i> {
         property: &str,
         backtrace: &[crate::messages::Frame],
     ) -> String {
-        if raw.contains("$<") {
-            let language = (!self.language.is_empty()).then_some(self.language);
-            if self.compile_usage || !backtrace.is_empty() {
-                return self.ctx.genex_with_dag_usage(
-                    (raw, backtrace),
-                    owner,
-                    head,
-                    property,
-                    language,
-                    self.compile_usage,
-                );
-            }
-            self.generator
-                .eval(self.ctx, raw, owner, head, property, language)
-        } else {
-            raw.to_owned()
-        }
+        self.eval_entry_outcome(raw, owner, head, property, backtrace)
+            .value
+    }
+
+    /// `eval_entry` with `cmCompiledGeneratorExpression`'s sensitivity flags.
+    fn eval_entry_outcome(
+        &self,
+        raw: &str,
+        owner: &Target,
+        head: &Target,
+        property: &str,
+        backtrace: &[crate::messages::Frame],
+    ) -> GenexOutcome {
+        // ExpandLinkItems evaluates every entry with the interpreter, even a
+        // plain item name: DAG-checker construction itself can perform the
+        // target's custom-transitive link-closure lookups.
+        let language = (!self.language.is_empty()).then_some(self.language);
+        self.generator.eval_outcome(
+            self.ctx,
+            raw,
+            owner,
+            head,
+            property,
+            language,
+            self.compile_usage,
+            backtrace,
+        )
     }
 
     fn resolve(&self, directory: usize, name: &str) -> Option<&'i Target> {
@@ -773,15 +844,15 @@ impl<'a, 'i> Query<'a, 'i> {
 }
 
 #[derive(Clone, Debug)]
-struct Item<'a> {
-    text: String,
-    target: Option<&'a Target>,
-    feature: String,
+pub(crate) struct Item<'a> {
+    pub(crate) text: String,
+    pub(crate) target: Option<&'a Target>,
+    pub(crate) feature: String,
     /// `cmLinkItem::ObjectSource`: an explicitly linked object file.
-    object: bool,
+    pub(crate) object: bool,
     /// `cmLinkItem::Backtrace` (the LINK_LIBRARIES-style entry's backtrace);
     /// consumed by the file API codemodel.
-    backtrace: Vec<crate::messages::Frame>,
+    pub(crate) backtrace: Vec<crate::messages::Frame>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -819,10 +890,39 @@ impl<'a> Item<'a> {
 }
 
 #[derive(Default)]
-struct Interface<'a> {
-    libraries: Vec<Item<'a>>,
-    include: Vec<Item<'a>>,
-    exclude: Vec<Item<'a>>,
+pub(crate) struct Interface<'a> {
+    pub(crate) libraries: Vec<Item<'a>>,
+    pub(crate) include: Vec<Item<'a>>,
+    pub(crate) exclude: Vec<Item<'a>>,
+    sensitivity: Sensitivity,
+}
+
+/// `cmCompiledGeneratorExpression`'s sensitivity flags, accumulated over the
+/// entries of one link property computation.
+#[derive(Clone, Copy, Default)]
+struct Sensitivity {
+    head: bool,
+    context: bool,
+    link_language: bool,
+}
+
+impl Sensitivity {
+    fn add(&mut self, outcome: &GenexOutcome) {
+        self.head |= outcome.head_sensitive;
+        self.context |= outcome.context_sensitive;
+        self.link_language |= outcome.link_language_sensitive;
+    }
+}
+
+#[derive(Default)]
+struct EvaluatedItems<'a> {
+    items: Vec<Item<'a>>,
+    sensitivity: Sensitivity,
+}
+
+struct ComputedInterface<'a> {
+    interface: Interface<'a>,
+    sensitivity: Sensitivity,
 }
 
 fn plain_items<'i>(query: &Query<'_, 'i>, owner: &Target, value: &str) -> Vec<Item<'i>> {
@@ -971,7 +1071,7 @@ fn provenanced_items<'i>(
     owner: &Target,
     head: &Target,
     property: &str,
-) -> Vec<Item<'i>> {
+) -> EvaluatedItems<'i> {
     let entries: Vec<(String, Vec<crate::messages::Frame>)> = match owner.provenance.get(property) {
         Some(entries) if !entries.is_empty() => entries.clone(),
         _ => match owner.props.get(property) {
@@ -979,24 +1079,315 @@ fn provenanced_items<'i>(
             None => Vec::new(),
         },
     };
-    let mut items = Vec::new();
+    let mut result = EvaluatedItems::default();
     let mut directory = owner.makefile;
     let self_check = (property == "LINK_LIBRARIES" && std::ptr::eq(owner, head)).then_some(head);
     for (value, backtrace) in entries {
-        let evaluated = query.eval_entry(&value, owner, head, property, &backtrace);
-        items.extend(plain_items_bt(
+        let evaluated = query.eval_entry_outcome(&value, owner, head, property, &backtrace);
+        result.items.extend(plain_items_bt(
             query,
             owner,
-            &evaluated,
+            &evaluated.value,
             &backtrace,
             &mut directory,
             self_check,
         ));
+        result.sensitivity.add(&evaluated);
+    }
+    result
+}
+
+fn store_item(ctx: &GenCtx, item: &Item<'_>) -> StoredLinkItem {
+    StoredLinkItem {
+        text: item.text.clone(),
+        target: item.target.map(|target| ctx.target_key(target)),
+        feature: item.feature.clone(),
+        object: item.object,
+        backtrace: item.backtrace.clone(),
+    }
+}
+
+fn store_items(ctx: &GenCtx, items: &[Item<'_>]) -> Vec<StoredLinkItem> {
+    items.iter().map(|item| store_item(ctx, item)).collect()
+}
+
+fn materialize_items<'i>(ctx: &GenCtx<'i>, items: &[StoredLinkItem]) -> Vec<Item<'i>> {
+    items
+        .iter()
+        .map(|stored| Item {
+            text: stored.text.clone(),
+            target: stored
+                .target
+                .as_deref()
+                .and_then(|key| ctx.interp.ext.targets.get(key)),
+            feature: stored.feature.clone(),
+            object: stored.object,
+            backtrace: stored.backtrace.clone(),
+        })
+        .collect()
+}
+
+fn materialize_interface<'i>(ctx: &GenCtx<'i>, stored: &StoredLinkInterface) -> Interface<'i> {
+    Interface {
+        libraries: materialize_items(ctx, &stored.libraries),
+        include: materialize_items(ctx, &stored.include),
+        exclude: materialize_items(ctx, &stored.exclude),
+        sensitivity: Sensitivity {
+            head: stored.had_head_sensitive,
+            context: stored.had_context_sensitive,
+            link_language: stored.had_link_language_sensitive,
+        },
+    }
+}
+
+/// `cmGeneratorTarget::GetLinkImplementationLibraries(config, usage)`.
+/// Upstream memoizes the resolved items per target, upper-cased
+/// configuration, and `UseTo`; recursive reads observe the in-progress empty
+/// entry because `LibrariesDone` is set before computation.
+pub(crate) fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
+    if !target::can_compile_sources(head) {
+        return Vec::new();
+    }
+    let key = (
+        query.ctx.target_key(head),
+        query.config.to_ascii_uppercase(),
+        query.compile_usage,
+    );
+    let cached = {
+        let caches = query.ctx.link_caches.borrow();
+        caches.implementations.get(&key).cloned()
+    };
+    if let Some(slot) = cached {
+        let stored = slot.done_or_default();
+        return materialize_items(query.ctx, &stored.libraries);
+    }
+    query
+        .ctx
+        .link_caches
+        .borrow_mut()
+        .implementations
+        .insert(key.clone(), LinkCacheSlot::Computing);
+    let computed = compute_implementation(query, head);
+    let stored = StoredLinkImplementation {
+        libraries: store_items(query.ctx, &computed.items),
+        had_head_sensitive: computed.sensitivity.head,
+        had_context_sensitive: computed.sensitivity.context,
+        had_link_language_sensitive: computed.sensitivity.link_language,
+    };
+    query
+        .ctx
+        .link_caches
+        .borrow_mut()
+        .implementations
+        .insert(key, LinkCacheSlot::Done(stored));
+    computed.items
+}
+
+fn stored_implementation_sensitivity(query: &Query<'_, '_>, target: &Target) -> Sensitivity {
+    let key = (
+        query.ctx.target_key(target),
+        query.config.to_ascii_uppercase(),
+        query.compile_usage,
+    );
+    let caches = query.ctx.link_caches.borrow();
+    match caches.implementations.get(&key) {
+        Some(LinkCacheSlot::Done(stored)) => Sensitivity {
+            head: stored.had_head_sensitive,
+            context: stored.had_context_sensitive,
+            link_language: stored.had_link_language_sensitive,
+        },
+        _ => Sensitivity::default(),
+    }
+}
+
+/// Whether `ComputeLinkClosure`'s first pass encountered a
+/// `$<LINK_LANGUAGE:...>`-sensitive condition in the head implementation or
+/// in any transitively visited link interface.  Calling this after the
+/// implementation is memoized does not itself recompute completed entries.
+pub(crate) fn link_closure_language_sensitive(ctx: &GenCtx, target: &Target, config: &str) -> bool {
+    fn visit_interface(
+        query: &Query<'_, '_>,
+        owner: &Target,
+        head: &Target,
+        visited: &mut HashSet<String>,
+    ) -> bool {
+        if !visited.insert(query.ctx.target_key(owner)) {
+            return false;
+        }
+        let iface = interface(query, owner, head);
+        if iface.sensitivity.link_language {
+            return true;
+        }
+        iface
+            .libraries
+            .iter()
+            .filter_map(|item| item.target)
+            .any(|dep| visit_interface(query, dep, head, visited))
+    }
+
+    let query = Query::with_usage(ctx, config, "", false);
+    implementation(&query, target);
+    if stored_implementation_sensitivity(&query, target).link_language {
+        return true;
+    }
+    let mut visited = HashSet::from([ctx.target_key(target)]);
+    implementation(&query, target)
+        .iter()
+        .filter_map(|item| item.target)
+        .any(|dep| visit_interface(&query, dep, target, &mut visited))
+}
+
+/// `cmGeneratorTarget::GetLinkImplementation` rather than
+/// `GetLinkImplementationLibraries`: after the libraries are available the
+/// implementation's language phase computes the target sources.  Source
+/// computation itself performs compile- and link-use implementation lookups,
+/// so this distinction is observable and part of the cache lifetime.
+pub(crate) fn implementation_full<'i>(query: &Query<'_, 'i>, target: &'i Target) -> Vec<Item<'i>> {
+    let items = implementation(query, target);
+    if target::can_compile_sources(target) {
+        target::sources(query.ctx, target, query.config);
     }
     items
 }
 
-fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interface<'i> {
+fn implementation_closure_visit<'i>(
+    query: &Query<'_, 'i>,
+    owner: &'i Target,
+    head: &'i Target,
+    seen: &mut HashSet<usize>,
+    output: &mut Vec<&'i Target>,
+) {
+    if !seen.insert(std::ptr::from_ref(owner) as usize) {
+        return;
+    }
+    output.push(owner);
+    for item in interface(query, owner, head).libraries {
+        if let Some(target) = item.target {
+            implementation_closure_visit(query, target, head, seen, output);
+        }
+    }
+}
+
+/// `cmGeneratorTarget::GetLinkImplementationClosure(config, usage)`.  The
+/// closure is memoized separately from the implementation items and marks
+/// itself done before recursion, like upstream's `LinkImplClosure::Done`.
+pub(crate) fn implementation_closure<'i>(
+    ctx: &GenCtx<'i>,
+    target: &'i Target,
+    config: &str,
+    compile_usage: bool,
+) -> Vec<&'i Target> {
+    if !target::can_compile_sources(target) {
+        return Vec::new();
+    }
+    let key = (ctx.target_key(target), config.to_owned(), compile_usage);
+    if let Some(stored) = ctx
+        .link_caches
+        .borrow()
+        .implementation_closures
+        .get(&key)
+        .cloned()
+    {
+        return stored
+            .iter()
+            .filter_map(|key| ctx.interp.ext.targets.get(key))
+            .collect();
+    }
+    ctx.link_caches
+        .borrow_mut()
+        .implementation_closures
+        .insert(key.clone(), Vec::new());
+    let query = Query::with_usage(ctx, config, "", compile_usage);
+    let mut seen = HashSet::new();
+    let mut output = Vec::new();
+    for item in implementation(&query, target) {
+        if let Some(owner) = item.target {
+            implementation_closure_visit(&query, owner, target, &mut seen, &mut output);
+        }
+    }
+    let stored: Vec<String> = output.iter().map(|target| ctx.target_key(target)).collect();
+    ctx.link_caches
+        .borrow_mut()
+        .implementation_closures
+        .insert(key, stored);
+    output
+}
+
+/// `cmGeneratorTarget::GetLinkInterfaceLibraries(config, head, usage)`.
+/// Interfaces are memoized per head target; an entry whose expression did
+/// not depend on the head is reused for later heads, as upstream does.
+pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interface<'i> {
+    if owner.kind == TargetKind::Executable && !on(owner, "ENABLE_EXPORTS") {
+        return Interface::default();
+    }
+    let owner_key = query.ctx.target_key(owner);
+    let config_key = query.config.to_ascii_uppercase();
+    let map_key = (owner_key, config_key, query.compile_usage);
+    let requested_head_key = query.ctx.target_key(head);
+    let mut effective_head_key = requested_head_key.clone();
+    let cached = {
+        let caches = query.ctx.link_caches.borrow();
+        caches.interfaces.get(&map_key).and_then(|heads| {
+            if let Some((first_head, first_slot)) = heads.iter().next() {
+                let head_sensitive = matches!(
+                    first_slot,
+                    LinkCacheSlot::Done(stored) if stored.had_head_sensitive
+                );
+                if !head_sensitive {
+                    effective_head_key = first_head.clone();
+                }
+            }
+            heads.get(&effective_head_key).cloned()
+        })
+    };
+    if let Some(slot) = cached {
+        let stored = slot.done_or_default();
+        return materialize_interface(query.ctx, &stored);
+    }
+    query
+        .ctx
+        .link_caches
+        .borrow_mut()
+        .interfaces
+        .entry(map_key.clone())
+        .or_default()
+        .insert(effective_head_key.clone(), LinkCacheSlot::Computing);
+    let effective_head = if effective_head_key == requested_head_key {
+        head
+    } else {
+        query
+            .ctx
+            .interp
+            .ext
+            .targets
+            .get(&effective_head_key)
+            .unwrap_or(head)
+    };
+    let computed = compute_interface(query, owner, effective_head);
+    let stored = StoredLinkInterface {
+        libraries: store_items(query.ctx, &computed.interface.libraries),
+        include: store_items(query.ctx, &computed.interface.include),
+        exclude: store_items(query.ctx, &computed.interface.exclude),
+        had_head_sensitive: computed.sensitivity.head,
+        had_context_sensitive: computed.sensitivity.context,
+        had_link_language_sensitive: computed.sensitivity.link_language,
+    };
+    query
+        .ctx
+        .link_caches
+        .borrow_mut()
+        .interfaces
+        .entry(map_key)
+        .or_default()
+        .insert(effective_head_key, LinkCacheSlot::Done(stored));
+    computed.interface
+}
+
+fn compute_interface<'i>(
+    query: &Query<'_, 'i>,
+    owner: &Target,
+    head: &Target,
+) -> ComputedInterface<'i> {
     let (value, property) = match owner.props.get("INTERFACE_LINK_LIBRARIES") {
         Some(value) => (Some(value), "INTERFACE_LINK_LIBRARIES"),
         None => (
@@ -1006,34 +1397,55 @@ fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interf
             "IMPORTED_LINK_INTERFACE_LIBRARIES",
         ),
     };
-    let mut libraries = if property == "INTERFACE_LINK_LIBRARIES" {
-        provenanced_items(query, owner, head, property)
+    let mut sensitivity = Sensitivity::default();
+    let (mut libraries, library_sensitivity) = if property == "INTERFACE_LINK_LIBRARIES" {
+        let evaluated = provenanced_items(query, owner, head, property);
+        (evaluated.items, evaluated.sensitivity)
     } else {
-        plain_items(
-            query,
-            owner,
-            &query.eval(value.unwrap_or_default(), owner, head, property),
-        )
+        let evaluated =
+            query.eval_entry_outcome(value.unwrap_or_default(), owner, head, property, &[]);
+        let items = plain_items(query, owner, &evaluated.value);
+        (items, {
+            let mut sensitivity = Sensitivity::default();
+            sensitivity.add(&evaluated);
+            sensitivity
+        })
     };
+    sensitivity.head |= library_sensitivity.head;
+    sensitivity.context |= library_sensitivity.context;
+    sensitivity.link_language |= library_sensitivity.link_language;
     libraries.retain(|item| {
         item.target
             .is_none_or(|target| !std::ptr::eq(target, owner))
     });
     validate_items(query, owner, &libraries, true);
-    Interface {
-        libraries,
-        include: provenanced_items(query, owner, head, "INTERFACE_LINK_LIBRARIES_DIRECT"),
-        exclude: provenanced_items(
-            query,
-            owner,
-            head,
-            "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE",
-        ),
+    let include = provenanced_items(query, owner, head, "INTERFACE_LINK_LIBRARIES_DIRECT");
+    sensitivity.head |= include.sensitivity.head;
+    sensitivity.context |= include.sensitivity.context;
+    sensitivity.link_language |= include.sensitivity.link_language;
+    let exclude = provenanced_items(
+        query,
+        owner,
+        head,
+        "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE",
+    );
+    sensitivity.head |= exclude.sensitivity.head;
+    sensitivity.context |= exclude.sensitivity.context;
+    sensitivity.link_language |= exclude.sensitivity.link_language;
+    ComputedInterface {
+        interface: Interface {
+            libraries,
+            include: include.items,
+            exclude: exclude.items,
+            sensitivity,
+        },
+        sensitivity,
     }
 }
 
-fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
-    let original = provenanced_items(query, head, head, "LINK_LIBRARIES");
+fn compute_implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> EvaluatedItems<'i> {
+    let original_evaluated = provenanced_items(query, head, head, "LINK_LIBRARIES");
+    let original = original_evaluated.items;
     let mut direct = DirectLinks {
         query,
         head,
@@ -1041,6 +1453,7 @@ fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
         followed: HashSet::new(),
         excluded: HashSet::new(),
         items: Vec::new(),
+        sensitivity: original_evaluated.sensitivity,
     };
     let synthetic = &query.ctx.interp.ext.synthetic_deps;
     let synthetic = if synthetic.is_empty() {
@@ -1072,7 +1485,10 @@ fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
         .items
         .retain(|item| !direct.excluded.contains(&item.identity()));
     validate_items(query, head, &direct.items, false);
-    direct.items
+    EvaluatedItems {
+        items: direct.items,
+        sensitivity: direct.sensitivity,
+    }
 }
 
 struct DirectLinks<'a, 'q, 'i> {
@@ -1082,6 +1498,7 @@ struct DirectLinks<'a, 'q, 'i> {
     followed: HashSet<usize>,
     excluded: HashSet<Identity>,
     items: Vec<Item<'i>>,
+    sensitivity: Sensitivity,
 }
 
 impl<'i> DirectLinks<'_, '_, 'i> {
@@ -1102,6 +1519,9 @@ impl<'i> DirectLinks<'_, '_, 'i> {
         }
         self.excluded
             .extend(iface.exclude.iter().map(Item::identity));
+        // TransitiveLinkImpl::Follow propagates context sensitivity (but not
+        // head sensitivity) from the dependency interface.
+        self.sensitivity.context |= iface.sensitivity.context;
     }
 }
 

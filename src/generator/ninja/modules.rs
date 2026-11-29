@@ -13,7 +13,7 @@ use sha3::{Digest, Sha3_512};
 
 use super::*;
 use crate::commands::string::json::stream_value;
-use crate::generator::ctx::{Diagnostic, GenCtx};
+use crate::generator::ctx::{Caches, Diagnostic, GenCtx, with_shared_caches};
 use crate::install_model::InstallAction;
 use crate::interp::Interp;
 use crate::messages::MessageType;
@@ -22,7 +22,7 @@ use crate::state::{FileSet, PropertyEntry};
 /// `cmGlobalGenerator::Compute`: `ApplyCXXStdTargets` for every target, then
 /// `DiscoverSyntheticTargets`, while targets are still mutable. Returns the
 /// diagnostics of the former.
-pub fn finalize_cxx_module_targets(interp: &mut Interp) -> Vec<Diagnostic> {
+pub fn finalize_cxx_module_targets(interp: &mut Interp, caches: &mut Caches) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
     let keys: Vec<String> = interp
         .makefiles
@@ -39,13 +39,12 @@ pub fn finalize_cxx_module_targets(interp: &mut Interp) -> Vec<Diagnostic> {
         .collect();
     // Compile features are computed before any standard library target is
     // linked, so every target is inspected before the first is changed.
-    let std_items: Vec<(String, Vec<String>)> = {
-        let ctx = GenCtx::new(interp);
+    let std_items: Vec<(String, Vec<String>)> = with_shared_caches(interp, caches, |ctx| {
         keys.iter()
-            .map(|key| (key.clone(), cxx_std_items(&ctx, key, &mut diagnostics)))
+            .map(|key| (key.clone(), cxx_std_items(ctx, key, &mut diagnostics)))
             .filter(|(_, items)| !items.is_empty())
             .collect()
-    };
+    });
     for (key, items) in std_items {
         append_link_items(interp, &key, items);
     }
@@ -54,10 +53,10 @@ pub fn finalize_cxx_module_targets(interp: &mut Interp) -> Vec<Diagnostic> {
     // module target exists; that evaluation is observable through its
     // diagnostics.
     let mut cache = HashMap::new();
-    let configs = GenCtx::new(interp).configs;
+    let configs = with_shared_caches(interp, caches, |ctx| ctx.configs.clone());
     for key in &keys {
         for config in &configs {
-            discover_synthetic_targets(interp, &mut cache, key, config, &mut diagnostics);
+            discover_synthetic_targets(interp, caches, &mut cache, key, config, &mut diagnostics);
         }
     }
     diagnostics
@@ -66,17 +65,18 @@ pub fn finalize_cxx_module_targets(interp: &mut Interp) -> Vec<Diagnostic> {
 /// `cmGeneratorTarget::DiscoverSyntheticTargets`.
 fn discover_synthetic_targets(
     interp: &mut Interp,
+    caches: &mut Caches,
     cache: &mut HashMap<String, String>,
     key: &str,
     config: &str,
     diagnostics: &mut Vec<Diagnostic>,
 ) {
-    let imported: Vec<String> = {
-        // The link implementation is evaluated (and diagnosed) again when
-        // the target is generated.
-        let ctx = GenCtx::new(interp).for_config(config);
+    let imported: Vec<String> = with_shared_caches(interp, caches, |shared| {
+        // The top-level link implementation is evaluated (and diagnosed)
+        // again when the target is generated.
+        let ctx = shared.for_config(config);
         let Some(target) = ctx.interp.ext.targets.get(key) else {
-            return;
+            return Vec::new();
         };
         // DiscoverSyntheticTargets uses the initial linker language from
         // the target constructor. Source resolution and language inference
@@ -93,7 +93,7 @@ fn discover_synthetic_targets(
             .collect();
         diagnostics.extend(ctx.errors.take());
         imported
-    };
+    });
     for imported_key in imported {
         let name = synthetic_target_name(interp, &imported_key);
         let synthetic = match cache.get(&name) {
@@ -101,9 +101,11 @@ fn discover_synthetic_targets(
             None => {
                 let synthetic = synthesize_cxx_module_target(interp, &imported_key, &name);
                 cache.insert(name, synthetic.clone());
-                let items = cxx_std_items(&GenCtx::new(interp), &synthetic, diagnostics);
+                let items = with_shared_caches(interp, caches, |ctx| {
+                    cxx_std_items(ctx, &synthetic, diagnostics)
+                });
                 append_link_items(interp, &synthetic, items);
-                discover_synthetic_targets(interp, cache, &synthetic, config, diagnostics);
+                discover_synthetic_targets(interp, caches, cache, &synthetic, config, diagnostics);
                 synthetic
             }
         };

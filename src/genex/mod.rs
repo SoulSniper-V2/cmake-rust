@@ -484,21 +484,29 @@ pub fn evaluate(
     ctx: &mut EvalContext<'_>,
     host: &mut dyn GenexHost,
 ) -> Result<String, GenexError> {
-    if find(&compiled.input).is_none() {
-        return Ok(compiled.input.clone());
-    }
     let scope = Scope {
         head: ctx.head_target,
         current: ctx.current_target.or(ctx.head_target),
     };
     let dag = ctx.dag;
     let language = ctx.language.unwrap_or_default().to_owned();
-    Evaluator {
+    let mut evaluator = Evaluator {
         ctx,
         host,
         language,
+    };
+    // cmGeneratorExpressionDAGChecker's constructor determines whether the
+    // root property is transitive even when the input contains no `$<...>`
+    // nodes (including an empty compatible-interface property).  For a
+    // non-built-in property that lookup computes the custom transitive
+    // property closures, which are real memoized link computations.
+    if let Some(root) = dag.filter(|dag| dag.parent.is_none()) {
+        evaluator.transitive(root.target, root.property, root.computing_link_libraries)?;
     }
-    .parts(compiled, &compiled.parts, scope, dag)
+    if find(&compiled.input).is_none() {
+        return Ok(compiled.input.clone());
+    }
+    evaluator.parts(compiled, &compiled.parts, scope, dag)
 }
 
 #[derive(Clone, Copy)]

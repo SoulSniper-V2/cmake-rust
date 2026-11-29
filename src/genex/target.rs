@@ -97,17 +97,26 @@ impl Evaluator<'_, '_> {
         if computing_links {
             return Ok(None);
         }
-        // GetCustomTransitiveProperties: TRANSITIVE_LINK_PROPERTIES entries
-        // are added first and are never replaced by compile ones.
-        for (variable, usage) in [
-            ("TRANSITIVE_LINK_PROPERTIES", Usage::Link),
-            ("TRANSITIVE_COMPILE_PROPERTIES", Usage::Compile),
+        // GetCustomTransitiveProperties constructs the whole map before any
+        // property lookup: both closure computations are real cache uses even
+        // when the target itself already names the property in the first list.
+        // TRANSITIVE_LINK_PROPERTIES entries are added first and are never
+        // replaced by compile ones.
+        let link_closure = self.closure(target, Usage::Link, interface)?;
+        let compile_closure = self.closure(target, Usage::Compile, interface)?;
+        for (variable, usage, closure) in [
+            ("TRANSITIVE_LINK_PROPERTIES", Usage::Link, &link_closure),
+            (
+                "TRANSITIVE_COMPILE_PROPERTIES",
+                Usage::Compile,
+                &compile_closure,
+            ),
         ] {
             if self.custom_property(target, variable, name) {
                 return Ok(Some(usage));
             }
-            for dependency in self.closure(target, usage, interface)? {
-                if self.custom_property(&dependency, variable, name) {
+            for dependency in closure {
+                if self.custom_property(dependency, variable, name) {
                     return Ok(Some(usage));
                 }
             }

@@ -125,9 +125,20 @@ pub(super) fn clear_sources_cache(ctx: &GenCtx, target: &Target) {
     for config in &ctx.configs {
         let sources = memo_key("sources", target, config);
         ctx.sources.borrow_mut().remove(&sources);
+        // The diagnostic epoch is cleared with KindedSourcesMap too;
+        // otherwise nested link-item diagnostics would be suppressed in the
+        // recomputation that upstream performs after ClearSourcesCache.
+        ctx.interp
+            .ext
+            .computed_sources
+            .borrow_mut()
+            .remove(&sources);
         let language = memo_key("linker-language", target, config);
         ctx.memo.borrow_mut().remove(&language);
     }
+    ctx.link_caches
+        .borrow_mut()
+        .clear_sources(&ctx.target_key(target));
 }
 
 fn cached_string(
@@ -2167,6 +2178,16 @@ fn collect_sources(
             })
             .collect(),
     );
+    // GetSourceFilePaths performs two real link-implementation lookups even
+    // when no interface source or object library is present:
+    // AddInterfaceEntries uses the compile-time implementation closure and
+    // AddObjectEntries uses the link-time implementation.  Both are the
+    // memoized cmGeneratorTarget computations, not raw property re-reads.
+    let compile_impl_closure = super::link::implementation_closure(ctx, target, config, true);
+    drop(compile_impl_closure);
+    let link_query = super::link::Query::with_usage(ctx, config, "", false);
+    let link_implementation = super::link::implementation(&link_query, target);
+
     // AddInterfaceEntries(INTERFACE_SOURCES) over the compile closure.
     groups.push(
         compile_closure
@@ -2191,15 +2212,14 @@ fn collect_sources(
     // implementation, each carrying its link item's backtrace.
     if target.kind != TargetKind::ObjectLibrary {
         let mut entries = Vec::new();
-        for (items, backtrace) in evaluated_entries(ctx, target, target, "LINK_LIBRARIES") {
-            for item in items {
-                let Some(library) =
-                    target_in_directory(ctx, target.makefile, &item).filter(|dep| {
-                        dep.kind == TargetKind::ObjectLibrary && !std::ptr::eq(*dep, target)
-                    })
-                else {
+        for item in &link_implementation {
+            {
+                let Some(library) = item.target.filter(|dep| {
+                    dep.kind == TargetKind::ObjectLibrary && !std::ptr::eq(*dep, target)
+                }) else {
                     continue;
                 };
+                let backtrace = item.backtrace.clone();
                 let objects = if library.imported {
                     let list = mapped_import_config(library, config).and_then(|info| info.location);
                     expand_list(list.unwrap_or_default(), false)
@@ -2732,18 +2752,11 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
     let compute = || {
         let closure = link_closure(ctx, target, config);
         let sources = sources(ctx, target, config);
-        let sensitive = std::iter::once(target)
-            .chain(closure.iter().copied())
-            .any(|provider| {
-                ["LINK_LIBRARIES", "INTERFACE_LINK_LIBRARIES"]
-                    .into_iter()
-                    .any(|prop| {
-                        provider.props.get(prop).is_some_and(|value| {
-                            value.contains("$<LINK_LANGUAGE:")
-                                || value.contains("$<LINK_LANG_AND_ID:")
-                        })
-                    })
-            });
+        // cmTargetCollectLinkLanguages reports the sensitivity recorded by
+        // the memoized implementation/interface evaluations themselves.  A
+        // raw substring scan is not sufficient: the condition can be hidden
+        // inside nested generator expressions or imported interface entries.
+        let sensitive = super::link::link_closure_language_sensitive(ctx, target, config);
         (
             select_linker_language(ctx, target, config, &sources, &closure),
             sensitive,

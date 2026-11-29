@@ -210,14 +210,25 @@ fn compatible_value(
         if implied {
             value = Some(normalize(""));
         }
-        let Some(raw) = dep.props.get(&interface_prop) else {
-            continue;
-        };
+        let raw = dep.props.get(&interface_prop);
+        // getTypedProperty evaluates even an unset
+        // INTERFACE_POSITION_INDEPENDENT_CODE as the empty string with the
+        // interpreter for that property.  Constructing its DAG checker is
+        // observable through the custom-transitive link closures.
         let interface = if prop == PIC {
-            ctx.genex_with_dag(raw, target, target, &interface_prop, None)
+            ctx.genex_with_dag(
+                raw.unwrap_or_default(),
+                target,
+                target,
+                &interface_prop,
+                None,
+            )
         } else {
-            raw.to_owned()
+            raw.map(str::to_owned).unwrap_or_default()
         };
+        if raw.is_none() {
+            continue;
+        }
         let interface = normalize(&interface);
         let _ = write!(
             report,

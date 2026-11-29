@@ -205,25 +205,53 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let Some(autogen) = autogen::initialize(interp) else {
         return -1;
     };
-    // cmGlobalGenerator::Compute: ApplyCXXStdTargets and
-    // DiscoverSyntheticTargets follow ComputeTargetCompileFeatures (lazy in
-    // this implementation).
-    let mut module_diagnostics = ninja::modules::finalize_cxx_module_targets(interp);
+    // Upstream's cmGeneratorTarget objects retain their computation caches
+    // across the mutating pre-generation phases.  Rust hands the same cache
+    // owner from phase to phase because those phases need `&mut Interp`.
+    let mut generation_caches = ctx::Caches::default();
+    // cmGlobalGenerator::Compute: ComputeTargetCompileFeatures is an
+    // up-front computation for every target and configuration.  Its usage
+    // requirement evaluation populates the compile-use link implementation
+    // cache before automatic-source mutations invalidate that epoch.
+    let (compile_features_computed, compile_feature_diagnostics) =
+        ctx::with_shared_caches(interp, &mut generation_caches, |shared| {
+            let computed = shared
+                .configs
+                .iter()
+                .all(|config| flags::validate_compile_features(&shared.for_config(config)));
+            (computed, shared.errors.take())
+        });
+    let mut module_diagnostics = compile_feature_diagnostics;
+    if !compile_features_computed {
+        issue_diagnostics(interp, module_diagnostics);
+        return -1;
+    }
+    // ApplyCXXStdTargets and DiscoverSyntheticTargets follow
+    // ComputeTargetCompileFeatures.
+    module_diagnostics.extend(ninja::modules::finalize_cxx_module_targets(
+        interp,
+        &mut generation_caches,
+    ));
     // cmGlobalGenerator::AddAutomaticSources: unity builds and PCH.
     automatic::add_automatic_sources(interp);
     // AddAutomaticSources ends with ClearSourcesCache on every target, so
     // the sources computed by synthetic-target discovery are evaluated (and
     // diagnosed) afresh by generation.
     interp.ext.computed_sources.borrow_mut().clear();
+    let target_keys: Vec<String> = interp.ext.targets.keys().cloned().collect();
+    for key in target_keys {
+        generation_caches.clear_sources_cache(interp, &key);
+        generation_caches.clear_link_interface_cache(&key);
+    }
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its
     // database path, and before TraceDependencies resolves their produced
     // `.rule` sources into the merge utility targets.
     run_build_database_actions(interp, &mut expand_output_genex);
     // cmLocalGenerator::TraceDependencies for every directory.
-    trace::trace_dependencies(interp);
+    generation_caches = trace::trace_dependencies(interp, generation_caches);
     let (computed, mut diagnostics, cmake_depend_files) = {
-        let ctx = ctx::GenCtx::new(interp);
+        let ctx = ctx::GenCtx::with_caches(interp, generation_caches);
         let (computed, generated) = ctx.check_and_generate(&autogen);
         module_diagnostics.extend(generated);
         let depend_files = ctx.cmake_depend_files.borrow().clone();

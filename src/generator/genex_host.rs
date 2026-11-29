@@ -2,7 +2,10 @@
 //! (cmGeneratorTarget / cmLocalGenerator queries used by generator
 //! expressions).
 
-use crate::genex::{ArtifactComponent, ArtifactKind, Backtrace, GenexHost, PropertyEntry};
+use crate::genex::{
+    ArtifactComponent, ArtifactKind, Backtrace, GenexError, GenexHost, LinkDependency,
+    PropertyEntry, Usage,
+};
 use crate::policy::{self, PolicyStatus};
 use crate::state::{Target, TargetKind};
 
@@ -192,6 +195,51 @@ impl GenexHost for CtxHost<'_, '_> {
         self.ctx
             .target_at(dir, name)
             .map(|target| self.ctx.target_key(target))
+    }
+
+    /// `cmGeneratorTarget::GetLinkImplementationLibraries` /
+    /// `GetLinkInterfaceLibraries` for the usage-requirement evaluator.
+    /// The generator never re-derives these lists from raw properties: they
+    /// are the same memoized computations used by dependency analysis and
+    /// link-line generation, keyed by upstream's configuration and usage.
+    fn link_dependencies(
+        &self,
+        target: &str,
+        head: &str,
+        config: &str,
+        language: Option<&str>,
+        usage: Usage,
+        interface: bool,
+    ) -> Result<Option<Vec<LinkDependency>>, GenexError> {
+        let Some(owner) = self.find(target) else {
+            return Ok(Some(Vec::new()));
+        };
+        let Some(head_target) = self.find(head) else {
+            return Ok(Some(Vec::new()));
+        };
+        let query = super::link::Query::with_usage(
+            self.ctx,
+            config,
+            language.unwrap_or_default(),
+            usage == Usage::Compile,
+        );
+        let items = if interface {
+            super::link::interface(&query, owner, head_target).libraries
+        } else {
+            super::link::implementation_full(&query, owner)
+        };
+        Ok(Some(
+            items
+                .into_iter()
+                .filter_map(|item| {
+                    item.target.map(|target| LinkDependency {
+                        target: self.ctx.target_key(target),
+                        backtrace: (!item.backtrace.is_empty())
+                            .then(|| self.ctx.intern_backtrace(item.backtrace.clone())),
+                    })
+                })
+                .collect(),
+        ))
     }
 
     fn compatible_interface_property(
