@@ -2,7 +2,7 @@
 
 Generated from the pinned upstream CMake 4.1.0 source tree (rev 2a2c2e0b), then compared against the literal text of the oracle-compared cases under `tests/scripts`, `tests/cli`, `tests/projects`, `tests/ctest`, and `tests/cpack`, plus the pinned upstream `Tests/RunCMake` oracle-suite inputs. A token is marked covered when it literally appears in at least one such case, per the inventory rule; this is a surface-presence measure, not proof that every interaction of the feature is exercised. **UNCOVERED** means no case contained the token at all.
 
-Case inputs scanned: 19946 files.
+Case inputs scanned: 20018 files.
 
 ## Summary
 
@@ -13,7 +13,7 @@ Case inputs scanned: 19946 files.
 | file/string/list/cmake_path/cmake_language subcommands | 141 | 141 |
 | `cmake -E` commands | 32 | 32 |
 | Generator expressions | 120 | 121 |
-| Documented properties | 433 | 588 |
+| Documented properties | 435 | 588 |
 | Documented variables | 426 | 771 |
 | Executable long options | 143 | 165 |
 
@@ -529,7 +529,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `ARCHIVE` | tests/scripts/coverage_gap/file-archive-extract-basic.cmake |
 | `LIBRARY` | tests/scripts/find/file-architecture-prefix.cmake |
 | `RUNTIME` | tests/scripts/coverage_gap/file-runtime-deps-basic-cat.cmake |
-| `OBJECTS` | tests/projects/export/cps/CMakeLists.txt |
+| `OBJECTS` | tests/projects/coverage_gap/usage_target_objects_iface/CMakeLists.txt |
 | `FRAMEWORK` | tests/scripts/find/path-framework.cmake |
 | `BUNDLE` | tests/scripts/find_package/app-bundle-config.cmake |
 | `INCLUDES` | tests/projects/coverage_gap/project_top_level_includes/CMakeLists.txt |
@@ -996,9 +996,9 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `COMMA` | tests/scripts/core/include_rewritten.cmake |
 | `SEMICOLON` | <upstream>/Tests/RunCMake/CMakeLists.txt |
 | `QUOTE` | tests/scripts/configure_file/escape-quotes.cmake |
-| `TARGET_PROPERTY` | tests/projects/install/subdir_dest/sub/CMakeLists.txt |
+| `TARGET_PROPERTY` | tests/projects/coverage_gap/usage_transitive_compile_props/CMakeLists.txt |
 | `TARGET_NAME` | tests/projects/autogen/ninja/sub/CMakeLists.txt |
-| `TARGET_OBJECTS` | tests/projects/extra/codeblocks/sub/CMakeLists.txt |
+| `TARGET_OBJECTS` | tests/projects/coverage_gap/usage_target_objects_iface/CMakeLists.txt |
 | `TARGET_POLICY` | <upstream>/Tests/RunCMake/CMP0004/CMP0004-policy-genex.cmake |
 | `TARGET_EXISTS` | tests/projects/targets/kitchen_sink/CMakeLists.txt |
 | `TARGET_NAME_IF_EXISTS` | <upstream>/Tests/RunCMake/GeneratorExpression/RunCMakeTest.cmake |
@@ -1013,10 +1013,10 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `JOIN` | tests/scripts/genex/strip.cmake |
 | `COMPILE_ONLY` | <upstream>/Tests/RunCMake/GeneratorExpression/COMPILE_ONLY-not-compiling-stderr.txt |
 | `LINK_ONLY` | tests/cli/directories.json |
-| `COMPILE_LANG_AND_ID` | <upstream>/Tests/RunCMake/CMakeLists.txt |
+| `COMPILE_LANG_AND_ID` | tests/projects/coverage_gap/usage_compile_lang_and_id/CMakeLists.txt |
 | `COMPILE_LANGUAGE` | tests/cli/directories.json |
 | `LINK_LANG_AND_ID` | <upstream>/Tests/RunCMake/CMakeLists.txt |
-| `LINK_LANGUAGE` | <upstream>/Tests/RunCMake/CMakeLists.txt |
+| `LINK_LANGUAGE` | tests/projects/coverage_gap/usage_link_language/CMakeLists.txt |
 | `LINK_LIBRARY` | tests/projects/link/items/CMakeLists.txt |
 | `LINK_GROUP` | tests/projects/export/error_order_link_cycle/CMakeLists.txt |
 | `HOST_LINK` | tests/projects/cuda/device_link_options/CMakeLists.txt |
@@ -1696,7 +1696,7 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `PDB_NAME_CONFIG` | **UNCOVERED** |
 | `PDB_OUTPUT_DIRECTORY` | <upstream>/Tests/RunCMake/property_init/CompileSources.cmake |
 | `PDB_OUTPUT_DIRECTORY_CONFIG` | **UNCOVERED** |
-| `POSITION_INDEPENDENT_CODE` | tests/projects/languages/ispc_header_deps/CMakeLists.txt |
+| `POSITION_INDEPENDENT_CODE` | tests/projects/coverage_gap/usage_objectlib_targets/CMakeLists.txt |
 | `POST_INSTALL_SCRIPT` | <upstream>/Tests/RunCMake/CPack/tests/INSTALL_SCRIPTS/test.cmake |
 | `PRECOMPILE_HEADERS` | tests/projects/autogen/imported/CMakeLists.txt |
 | `PRECOMPILE_HEADERS_REUSE_FROM` | tests/projects/platform/msvc_pch_reuse/CMakeLists.txt |
@@ -1729,8 +1729,8 @@ Tokens extracted from each upstream `cm*Command.cxx` implementation. Duplicate k
 | `Swift_MODULE_DIRECTORY` | <upstream>/Tests/RunCMake/Swift/CMP0195-common.cmake |
 | `Swift_MODULE_NAME` | <upstream>/Tests/RunCMake/Swift/CMP0195-common.cmake |
 | `TEST_LAUNCHER` | <upstream>/Tests/RunCMake/CrosscompilingEmulator/AddTest.cmake |
-| `TRANSITIVE_COMPILE_PROPERTIES` | **UNCOVERED** |
-| `TRANSITIVE_LINK_PROPERTIES` | **UNCOVERED** |
+| `TRANSITIVE_COMPILE_PROPERTIES` | tests/projects/coverage_gap/usage_transitive_compile_props/CMakeLists.txt |
+| `TRANSITIVE_LINK_PROPERTIES` | tests/projects/coverage_gap/usage_transitive_link_props/CMakeLists.txt |
 | `TYPE` | tests/scripts/file/install-basic.cmake |
 | `UNITY_BUILD` | tests/projects/autogen/imported/CMakeLists.txt |
 | `UNITY_BUILD_BATCH_SIZE` | tests/projects/coverage_gap/unity_build_variables/CMakeLists.txt |

@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(UsageTargetObjectsIface C)
+
+add_library(obj OBJECT a.c)
+set_target_properties(obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(iface INTERFACE)
+target_sources(iface INTERFACE $<TARGET_OBJECTS:obj>)
+add_library(sh SHARED b.c)
+add_executable(app main.c)
+target_link_libraries(sh PRIVATE iface)
+target_link_libraries(app PRIVATE iface)

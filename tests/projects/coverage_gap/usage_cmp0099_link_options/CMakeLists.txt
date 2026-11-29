@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(UsageCmp0099LinkOptions C)
+
+cmake_policy(SET CMP0099 NEW)
+add_library(a STATIC a.c)
+add_library(b STATIC b.c)
+target_link_options(a INTERFACE -Wl,--as-needed)
+target_link_libraries(b PUBLIC a)
+target_link_options(b INTERFACE -Wl,--no-undefined)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE b)

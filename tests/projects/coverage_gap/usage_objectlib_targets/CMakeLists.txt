@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(UsageObjectlibTargets C)
+
+add_library(obj OBJECT a.c)
+set_target_properties(obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_compile_definitions(obj PUBLIC OBJ_DEF)
+add_library(st STATIC b.c)
+add_library(sh SHARED c.c)
+add_executable(app main.c)
+target_link_libraries(st PUBLIC obj)
+target_link_libraries(sh PRIVATE obj)
+target_link_libraries(app PRIVATE st)

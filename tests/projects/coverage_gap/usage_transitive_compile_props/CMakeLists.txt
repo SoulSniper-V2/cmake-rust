@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(UsageTransitiveCompileProps C)
+
+define_property(TARGET PROPERTY MY_TRANSITIVE)
+set_property(TARGET a PROPERTY MY_TRANSITIVE)
+add_library(a STATIC a.c)
+set_property(TARGET a PROPERTY CUSTOM_P A_VALUE)
+set_property(TARGET a PROPERTY TRANSITIVE_COMPILE_PROPERTIES CUSTOM_P)
+target_compile_definitions(a INTERFACE $<TARGET_PROPERTY:a,CUSTOM_P>)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE a)

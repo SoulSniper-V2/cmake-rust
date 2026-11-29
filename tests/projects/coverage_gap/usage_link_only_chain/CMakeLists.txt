@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.20)
+project(UsageLinkOnly C)
+
+add_library(a STATIC a.c)
+add_library(b STATIC b.c)
+add_library(c STATIC c.c)
+target_link_libraries(a INTERFACE $<LINK_ONLY:b>)
+target_link_libraries(b PUBLIC c)
+target_compile_definitions(b INTERFACE B_DEF)
+target_compile_definitions(c INTERFACE C_DEF)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE a)
