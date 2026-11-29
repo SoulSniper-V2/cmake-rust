@@ -491,22 +491,35 @@ fn get_dependencies_command(interp: &Interp, search: &str) -> Vec<String> {
     if !tool_command.is_empty() {
         return crate::util::expand_list(&tool_command, false);
     }
+    // kwsys tries `.com` and then `.exe` before the exact name on Windows
+    // when the requested program has no four-character extension suffix.
+    // Batch files are not executable programs for this lookup.
+    let mut names = Vec::new();
+    let bytes = search.as_bytes();
+    if cfg!(windows) && (bytes.len() <= 3 || bytes[bytes.len() - 4] != b'.') {
+        names.push(format!("{search}.com"));
+        names.push(format!("{search}.exe"));
+    }
+    names.push(search.to_owned());
+    // FindProgram probes the bare name relative to the working directory
+    // before walking PATH.
+    for name in &names {
+        if crate::platform::file_is_executable(name) {
+            return vec![crate::util::collapse_full_path(name, "")];
+        }
+    }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            // kwsys tries `.com` and then `.exe` before the exact name on
-            // Windows when the requested program has no four-character
-            // extension suffix. Batch files are not executable programs for
-            // this lookup.
-            let mut names = Vec::new();
-            if cfg!(windows) && std::path::Path::new(search).extension().is_none() {
-                names.push(format!("{search}.com"));
-                names.push(format!("{search}.exe"));
-            }
-            names.push(search.to_owned());
-            for name in names {
+            // FindProgram strips quotes from Windows PATH elements.
+            #[cfg(windows)]
+            let dir = std::path::PathBuf::from(dir.to_string_lossy().replace('"', ""));
+            for name in &names {
                 let candidate = dir.join(name);
-                if candidate.is_file() {
-                    return vec![candidate.to_string_lossy().into_owned()];
+                if crate::platform::file_is_executable(&candidate.to_string_lossy()) {
+                    return vec![crate::util::collapse_full_path(
+                        &candidate.to_string_lossy(),
+                        "",
+                    )];
                 }
             }
         }
