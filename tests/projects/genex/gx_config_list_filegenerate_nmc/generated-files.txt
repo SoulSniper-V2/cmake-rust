@@ -1,0 +1,4 @@
+cfg-Debug.txt
+cfg-Release.txt
+cfg-MinSizeRel.txt
+cfg-RelWithDebInfo.txt
