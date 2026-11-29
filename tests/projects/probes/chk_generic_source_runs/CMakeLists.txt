@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+include(CheckSourceRuns)
+check_source_runs(C "int main(void){return 0;}\n" GENERIC_RUN_C)
+check_source_runs(CXX "int main(){return 2;}\n" GENERIC_RUN_CXX)
+message(STATUS "c=${GENERIC_RUN_C} cxx=${GENERIC_RUN_CXX}")

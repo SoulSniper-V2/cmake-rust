@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_run(RUNRES COMPILERES ${CMAKE_BINARY_DIR}/legacy-run ${CMAKE_CURRENT_SOURCE_DIR}/split.c OUTPUT_VARIABLE legacyout)
+message(STATUS "compile=${COMPILERES} run=[${RUNRES}]")
+message(STATUS "legacy-output=[${legacyout}]")

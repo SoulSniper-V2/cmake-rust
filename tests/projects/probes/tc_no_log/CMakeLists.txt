@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_compile(HIDDEN SOURCE_FROM_CONTENT hidden.c "int main(void){return 0;}\n" NO_LOG)
+try_compile(SHOWN SOURCE_FROM_CONTENT shown.c "int main(void){return 0;}\n" LOG_DESCRIPTION "shown probe")
+message(STATUS "hidden=${HIDDEN} shown=${SHOWN}")

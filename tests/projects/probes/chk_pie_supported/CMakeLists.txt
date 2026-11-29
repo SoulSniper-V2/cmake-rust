@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+include(CheckPIESupported)
+check_pie_supported(OUTPUT_VARIABLE pieout LANGUAGES C CXX)
+message(STATUS "pie=${CMAKE_C_LINK_PIE_SUPPORTED}/${CMAKE_C_LINK_NO_PIE_SUPPORTED} cxx=${CMAKE_CXX_LINK_PIE_SUPPORTED}/${CMAKE_CXX_LINK_NO_PIE_SUPPORTED} out=[${pieout}]")

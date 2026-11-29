@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+try_compile(OKNC SOURCE_FROM_CONTENT ok.c "int main(void){return 0;}\n" NO_CACHE LOG_DESCRIPTION "uncached probe")
+get_property(incache CACHE OKNC PROPERTY TYPE SET)
+message(STATUS "ok=${OKNC} cache-type-set=${incache}")
+try_compile(OKCACHED SOURCE_FROM_CONTENT ok2.c "int main(void){return 0;}\n")
+get_property(cachedtype CACHE OKCACHED PROPERTY TYPE)
+message(STATUS "cached=${OKCACHED} cache-type=${cachedtype}")

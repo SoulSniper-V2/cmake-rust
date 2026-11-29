@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+include(CheckSymbolExists)
+check_symbol_exists(printf stdio.h HAVE_PRINTF_SYM)
+check_symbol_exists(EOF stdio.h HAVE_EOF_SYM)
+check_symbol_exists(no_such_symbol stdio.h HAVE_NO_SYM)
+message(STATUS "printf=${HAVE_PRINTF_SYM} eof=${HAVE_EOF_SYM} no=${HAVE_NO_SYM}")
