@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+add_executable(app main.c other.cxx)
+target_compile_definitions(app PRIVATE "$<$<COMPILE_LANGUAGE:C>:C_DEF>" "$<$<COMPILE_LANGUAGE:CXX>:CXX_DEF>")
+target_compile_options(app PRIVATE "$<$<COMPILE_LANGUAGE:C>:-DCOPT_C>" "$<$<COMPILE_LANGUAGE:CXX>:-DCOPT_CXX>")
+target_include_directories(app PRIVATE "$<$<COMPILE_LANGUAGE:C>:${CMAKE_CURRENT_SOURCE_DIR}/cinc>" "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/cxxinc>")

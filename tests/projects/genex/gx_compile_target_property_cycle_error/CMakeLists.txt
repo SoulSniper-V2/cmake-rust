@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+add_library(a STATIC lib.c)
+add_library(b STATIC lib.c)
+target_compile_definitions(a INTERFACE "$<TARGET_PROPERTY:b,COMPILE_DEFINITIONS>")
+target_compile_definitions(b INTERFACE "$<TARGET_PROPERTY:a,COMPILE_DEFINITIONS>")
+add_executable(app main.c)
+target_link_libraries(app PRIVATE a)

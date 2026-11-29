@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+enable_testing()
+add_executable(testexe main.c)
+add_test(NAME bad COMMAND testexe "$<CONFIG")

@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+add_library(dep STATIC lib.c)
+set_property(TARGET dep PROPERTY CUSTOM_P DEPVAL)
+target_compile_definitions(dep INTERFACE "$<TARGET_PROPERTY:dep,CUSTOM_P>")
+add_executable(app main.c)
+target_link_libraries(app PRIVATE dep)

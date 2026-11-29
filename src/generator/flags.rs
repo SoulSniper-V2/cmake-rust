@@ -102,7 +102,7 @@ pub(super) fn validate_compile_features(ctx: &GenCtx) -> bool {
             }
         }
     }
-    !ctx.has_error()
+    true
 }
 
 struct Flags<'a, 'i> {

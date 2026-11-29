@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+add_library(recursion SHARED empty.c)
+set_property(TARGET recursion PROPERTY CUSTOM_KEYS "$<$<CONFIG:Debug>:FOO_EXTRA_THINGS>")
+add_custom_target(printkeys COMMAND ${CMAKE_COMMAND} -E echo "$<TARGET_GENEX_EVAL:recursion,$<TARGET_PROPERTY:recursion,CUSTOM_KEYS>>" DEPENDS recursion)
