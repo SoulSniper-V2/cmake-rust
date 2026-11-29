@@ -588,35 +588,34 @@ fn add_utility_command(
     // cmLocalNinjaGenerator::CreateUtilityOutput: under a multi-config
     // generator with per-config-unique byproducts the output is
     // config-suffixed and the target joins PerConfigUtilityTargets.
-    let output =
-        if interp.ext.multi_config
-            && interp.get_def("CMAKE_GENERATOR") == Some("Ninja Multi-Config")
-            && has_unique_byproducts(interp, dir, &byproducts, &backtrace)
-        {
-            let base = format!("{}/CMakeFiles/{name}-", interp.makefiles[dir].binary_dir);
-            for config in interp.ext.gen_configs.clone() {
-                let force = format!("{base}{config}");
-                super::target::mark_generated(interp, dir, &force);
-                let index = source_index(interp, dir, &force, false);
-                interp.ext.sources.get_mut(&dir).unwrap()[index]
-                    .props
-                    .set("SYMBOLIC", "1".to_owned());
-            }
-            interp.ext.per_config_utility_targets.insert(name.clone());
-            format!("{base}$<CONFIG>")
-        } else {
-            // cmLocalGenerator::CreateUtilityOutput: the symbolic output is a
-            // generated source (the multi-config variant above only creates
-            // the per-config ones; the `$<CONFIG>` name never becomes a
-            // cmSourceFile).
-            let force = format!("{}/CMakeFiles/{name}", interp.makefiles[dir].binary_dir);
+    let output = if interp.ext.multi_config
+        && interp.get_def("CMAKE_GENERATOR") == Some("Ninja Multi-Config")
+        && has_unique_byproducts(interp, dir, &byproducts, &backtrace)
+    {
+        let base = format!("{}/CMakeFiles/{name}-", interp.makefiles[dir].binary_dir);
+        for config in interp.ext.gen_configs.clone() {
+            let force = format!("{base}{config}");
             super::target::mark_generated(interp, dir, &force);
             let index = source_index(interp, dir, &force, false);
             interp.ext.sources.get_mut(&dir).unwrap()[index]
                 .props
                 .set("SYMBOLIC", "1".to_owned());
-            force
-        };
+        }
+        interp.ext.per_config_utility_targets.insert(name.clone());
+        format!("{base}$<CONFIG>")
+    } else {
+        // cmLocalGenerator::CreateUtilityOutput: the symbolic output is a
+        // generated source (the multi-config variant above only creates
+        // the per-config ones; the `$<CONFIG>` name never becomes a
+        // cmSourceFile).
+        let force = format!("{}/CMakeFiles/{name}", interp.makefiles[dir].binary_dir);
+        super::target::mark_generated(interp, dir, &force);
+        let index = source_index(interp, dir, &force, false);
+        interp.ext.sources.get_mut(&dir).unwrap()[index]
+            .props
+            .set("SYMBOLIC", "1".to_owned());
+        force
+    };
     command.outputs = vec![output.clone()];
     if add_custom_command(interp, expand, command, false).is_some() {
         add_outputs(

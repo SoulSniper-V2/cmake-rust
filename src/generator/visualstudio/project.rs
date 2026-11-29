@@ -846,7 +846,8 @@ impl<'a> ProjectWriter<'a> {
                 let evaluated = custom::evaluate_spec_cfg(&config_ctx, &spec, config, config);
                 if evaluated
                     .command_lines
-                    .iter().all(|line| line.first().is_none_or(|argv0| argv0.is_empty()))
+                    .iter()
+                    .all(|line| line.first().is_none_or(|argv0| argv0.is_empty()))
                 {
                     continue;
                 }
@@ -869,11 +870,7 @@ impl<'a> ProjectWriter<'a> {
 
     /// `cmLocalVisualStudioGenerator::ConstructScript`, without the local
     /// context and final error check that [`batch_script`] appends.
-    fn custom_command_text(
-        &self,
-        evaluated: &custom::EvaluatedCommand,
-        makefile: usize,
-    ) -> String {
+    fn custom_command_text(&self, evaluated: &custom::EvaluatedCommand, makefile: usize) -> String {
         let binary_dir = self.ctx.interp.makefiles[makefile].binary_dir.clone();
         let mut lines = Vec::new();
         if !evaluated.working_directory.is_empty() {
@@ -902,12 +899,7 @@ impl<'a> ProjectWriter<'a> {
                 }
             }
             if evaluated.working_directory.is_empty() {
-                program = custom::maybe_relative_to(
-                    self.ctx,
-                    makefile,
-                    &binary_dir,
-                    &program,
-                );
+                program = custom::maybe_relative_to(self.ctx, makefile, &binary_dir, &program);
             }
             program = windows_slashes(&program);
             let mut line = format!(
@@ -941,9 +933,11 @@ impl<'a> ProjectWriter<'a> {
             if source.path == list_file || !visited.insert(source.path.clone()) {
                 continue;
             }
-            let Some(index) =
-                crate::commands::target::find_known_source(self.ctx.interp, target.makefile, &source.path)
-            else {
+            let Some(index) = crate::commands::target::find_known_source(
+                self.ctx.interp,
+                target.makefile,
+                &source.path,
+            ) else {
                 continue;
             };
             let Some(command) = self.ctx.interp.ext.sources[&target.makefile][index]
@@ -1000,11 +994,15 @@ impl<'a> ProjectWriter<'a> {
                 if evaluated.outputs.is_empty() {
                     String::new()
                 } else {
-                    let dir = self.ctx.interp.makefiles[command.makefile].binary_dir.clone();
+                    let dir = self.ctx.interp.makefiles[command.makefile]
+                        .binary_dir
+                        .clone();
                     let paths = evaluated
                         .outputs
                         .iter()
-                        .map(|output| custom::maybe_relative_to(self.ctx, command.makefile, &dir, output))
+                        .map(|output| {
+                            custom::maybe_relative_to(self.ctx, command.makefile, &dir, output)
+                        })
                         .collect::<Vec<_>>();
                     format!("Generating {}", paths.join(", "))
                 }
@@ -1041,8 +1039,16 @@ impl<'a> ProjectWriter<'a> {
                     .join(";"),
             ));
             xml.push_str(&cond_tag(6, "LinkObjects", &cond, "false"));
-            let symbolic = evaluated.outputs.iter().chain(evaluated.depends.iter()).any(|path| {
-                crate::commands::target::find_known_source(self.ctx.interp, command.makefile, path)
+            let symbolic = evaluated
+                .outputs
+                .iter()
+                .chain(evaluated.depends.iter())
+                .any(|path| {
+                    crate::commands::target::find_known_source(
+                        self.ctx.interp,
+                        command.makefile,
+                        path,
+                    )
                     .is_some_and(|index| {
                         crate::util::is_on_opt(
                             self.ctx.interp.ext.sources[&command.makefile][index]
@@ -1050,7 +1056,7 @@ impl<'a> ProjectWriter<'a> {
                                 .get("SYMBOLIC"),
                         )
                     })
-            });
+                });
             if symbolic && self.state.version >= 16 {
                 xml.push_str(&cond_tag(6, "VerifyInputsAndOutputsExist", &cond, "false"));
             }

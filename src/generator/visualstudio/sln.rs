@@ -66,8 +66,8 @@ pub fn write_solution(
 ) -> std::io::Result<()> {
     let name = ctx.var_safe(0, "CMAKE_PROJECT_NAME");
     let mut out =
-        String::from("\u{feff}\r\nMicrosoft Visual Studio Solution File, Format Version 12.00\r\n");
-    out.push_str(&format!("# Visual Studio Version {}\r\n", state.version));
+        String::from("\u{feff}\nMicrosoft Visual Studio Solution File, Format Version 12.00\n");
+    out.push_str(&format!("# Visual Studio Version {}\n", state.version));
     let folders = solution_folders(projects);
     for key in folders.keys() {
         let guid = project_guid(&ctx.interp.home_binary, key);
@@ -77,7 +77,7 @@ pub fn write_solution(
             .unwrap_or(&full_name);
         let name_only = display.rsplit('\\').next().unwrap_or(display);
         out.push_str(&format!(
-            "Project(\"{{{SOLUTION_FOLDER_TYPE}}}\") = \"{name_only}\", \"{display}\", \"{{{guid}}}\"\r\nEndProject\r\n"
+            "Project(\"{{{SOLUTION_FOLDER_TYPE}}}\") = \"{name_only}\", \"{display}\", \"{{{guid}}}\"\nEndProject\n"
         ));
     }
     for project in projects {
@@ -89,34 +89,34 @@ pub fn write_solution(
             format!("{}\\", windows_slashes(&relative))
         };
         out.push_str(&format!(
-            "Project(\"{{{CXX_PROJECT_TYPE}}}\") = \"{}\", \"{}{}.vcxproj\", \"{{{}}}\"\r\n",
+            "Project(\"{{{CXX_PROJECT_TYPE}}}\") = \"{}\", \"{}{}.vcxproj\", \"{{{}}}\"\n",
             target.name, relative, target.name, target.guid
         ));
-        out.push_str("\tProjectSection(ProjectDependencies) = postProject\r\n");
+        out.push_str("\tProjectSection(ProjectDependencies) = postProject\n");
         let mut deps = project.dependencies.clone();
         deps.sort();
         deps.dedup();
         for dep in deps {
             let guid = project_guid(&ctx.interp.home_binary, &dep);
-            out.push_str(&format!("\t\t{{{guid}}} = {{{guid}}}\r\n"));
+            out.push_str(&format!("\t\t{{{guid}}} = {{{guid}}}\n"));
         }
-        out.push_str("\tEndProjectSection\r\nEndProject\r\n");
+        out.push_str("\tEndProjectSection\nEndProject\n");
     }
-    out.push_str("Global\r\n");
-    out.push_str("\tGlobalSection(SolutionConfigurationPlatforms) = preSolution\r\n");
+    out.push_str("Global\n");
+    out.push_str("\tGlobalSection(SolutionConfigurationPlatforms) = preSolution\n");
     for config in configs {
         out.push_str(&format!(
-            "\t\t{0}|{1} = {0}|{1}\r\n",
+            "\t\t{0}|{1} = {0}|{1}\n",
             config,
             state.platform_name()
         ));
     }
-    out.push_str("\tEndGlobalSection\r\n");
-    out.push_str("\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\r\n");
+    out.push_str("\tEndGlobalSection\n");
+    out.push_str("\tGlobalSection(ProjectConfigurationPlatforms) = postSolution\n");
     for project in projects {
         for config in configs {
             out.push_str(&format!(
-                "\t\t{{{}}}.{}|{}.ActiveCfg = {}|{}\r\n",
+                "\t\t{{{}}}.{}|{}.ActiveCfg = {}|{}\n",
                 project.target.guid,
                 config,
                 state.platform_name(),
@@ -125,7 +125,7 @@ pub fn write_solution(
             ));
             if project.active_configs.contains(config) {
                 out.push_str(&format!(
-                    "\t\t{{{}}}.{}|{}.Build.0 = {}|{}\r\n",
+                    "\t\t{{{}}}.{}|{}.Build.0 = {}|{}\n",
                     project.target.guid,
                     config,
                     state.platform_name(),
@@ -135,24 +135,24 @@ pub fn write_solution(
             }
         }
     }
-    out.push_str("\tEndGlobalSection\r\n");
+    out.push_str("\tEndGlobalSection\n");
     if !folders.is_empty() {
-        out.push_str("\tGlobalSection(NestedProjects) = preSolution\r\n");
+        out.push_str("\tGlobalSection(NestedProjects) = preSolution\n");
         for (parent, children) in &folders {
             let parent_guid = project_guid(&ctx.interp.home_binary, parent);
             for child in children {
                 let child_guid = project_guid(&ctx.interp.home_binary, child);
-                out.push_str(&format!("\t\t{{{child_guid}}} = {{{parent_guid}}}\r\n"));
+                out.push_str(&format!("\t\t{{{child_guid}}} = {{{parent_guid}}}\n"));
             }
         }
-        out.push_str("\tEndGlobalSection\r\n");
+        out.push_str("\tEndGlobalSection\n");
     }
     let solution_guid = project_guid(&ctx.interp.home_binary, &format!("{name}.sln"));
-    out.push_str("\tGlobalSection(ExtensibilityGlobals) = postSolution\r\n");
-    out.push_str(&format!("\t\tSolutionGuid = {{{solution_guid}}}\r\n"));
-    out.push_str("\tEndGlobalSection\r\n");
-    out.push_str("\tGlobalSection(ExtensibilityAddIns) = postSolution\r\n");
-    out.push_str("\tEndGlobalSection\r\nEndGlobal\r\n");
+    out.push_str("\tGlobalSection(ExtensibilityGlobals) = postSolution\n");
+    out.push_str(&format!("\t\tSolutionGuid = {{{solution_guid}}}\n"));
+    out.push_str("\tEndGlobalSection\n");
+    out.push_str("\tGlobalSection(ExtensibilityAddIns) = postSolution\n");
+    out.push_str("\tEndGlobalSection\nEndGlobal\n");
     write_if_different(
         &format!("{}/{name}.sln", ctx.interp.home_binary),
         out.as_bytes(),
