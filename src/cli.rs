@@ -2341,6 +2341,49 @@ fn build(argv: &[String], cwd: &str) -> i32 {
     result
 }
 
+fn visual_studio_msbuild(cache: &Cache, version: &str) -> String {
+    if version == "17.0" || version == "16.0" {
+        let instance = cache
+            .value("CMAKE_GENERATOR_INSTANCE")
+            .map(crate::cache::convert_to_unix_slashes)
+            .unwrap_or_default();
+        if !instance.is_empty() {
+            let mut candidates = Vec::new();
+            if version == "17.0" {
+                if cfg!(target_arch = "aarch64") {
+                    candidates.push(format!("{instance}/MSBuild/Current/Bin/arm64/MSBuild.exe"));
+                }
+                candidates.push(format!("{instance}/MSBuild/Current/Bin/amd64/MSBuild.exe"));
+            }
+            candidates.push(format!("{instance}/MSBuild/Current/Bin/MSBuild.exe"));
+            candidates.push(format!("{instance}/MSBuild/15.0/Bin/MSBuild.exe"));
+            for candidate in candidates {
+                if Path::new(&candidate).is_file() {
+                    return candidate;
+                }
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        let key = format!(
+            "HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\MSBuild\\ToolsVersions\\{version};MSBuildToolsPath"
+        );
+        if let Some(root) =
+            crate::platform::read_registry_value(&key, crate::platform::KeyWow64::Wow32)
+        {
+            let candidate = format!(
+                "{}/MSBuild.exe",
+                crate::cache::convert_to_unix_slashes(&root)
+            );
+            if Path::new(&candidate).is_file() {
+                return candidate;
+            }
+        }
+    }
+    "MSBuild.exe".to_owned()
+}
+
 fn run_visual_studio_build(
     options: BuildOptions,
     cache: &Cache,
@@ -2348,11 +2391,6 @@ fn run_visual_studio_build(
     dir: &Path,
 ) -> i32 {
     let verbose = options.verbose || util::is_on_opt(cache.value("CMAKE_VERBOSE_MAKEFILE"));
-    let make_program = cache
-        .value("CMAKE_MAKE_PROGRAM")
-        .filter(|program| !util::is_off(program))
-        .unwrap_or("MSBuild.exe")
-        .to_owned();
     let project = cache.value("CMAKE_PROJECT_NAME").unwrap_or("").to_owned();
     let version = if generator.contains(" 17 ") {
         "17.0"
@@ -2361,6 +2399,11 @@ fn run_visual_studio_build(
     } else {
         "15.0"
     };
+    let make_program = cache
+        .value("CMAKE_MAKE_PROGRAM")
+        .filter(|program| !util::is_off(program))
+        .map(str::to_owned)
+        .unwrap_or_else(|| visual_studio_msbuild(cache, version));
     let cached_platform = cache.value("CMAKE_GENERATOR_PLATFORM").unwrap_or("");
     let platform = if !cached_platform.is_empty() {
         cached_platform
