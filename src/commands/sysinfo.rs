@@ -457,20 +457,50 @@ fn exec_program(interp: &mut Interp, args: &[String]) -> CmdResult {
         let _ = std::fs::create_dir_all(dir);
         command = format!("cd \"{dir}\" && {command}");
     }
-    command.push_str(" 2>&1");
-    if output.is_empty() {
-        interp.stdout_line(&format!("running {command}"));
-    }
-    let run = Command::new("/bin/sh").args(["-c", &command]).output();
-    let (code, text) = run.map_or_else(
-        |error| (-1, format!("\nProcess failed because: {error}")),
-        |result| {
-            (
-                result.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&result.stdout).into_owned(),
-            )
-        },
-    );
+    let (code, text) = if cfg!(windows) {
+        // Upstream does not use a shell on Windows. It passes the legacy
+        // command line verbatim to cmsysProcess after ConvertToRunCommandPath.
+        let display_program = program.replace('/', "\\");
+        let display = if arguments.is_empty() {
+            display_program.clone()
+        } else {
+            format!("{display_program} {}", arguments.join(" "))
+        };
+        let run = Command::new(program).args(&arguments).output();
+        run.map_or_else(
+            |error| {
+                let reason = if error.kind() == std::io::ErrorKind::NotFound {
+                    "The system cannot find the file specified".to_owned()
+                } else {
+                    error.to_string()
+                };
+                (
+                    -1,
+                    format!("\nProcess failed because: {reason}\n\nfor command: {display}"),
+                )
+            },
+            |result| {
+                let mut text = String::from_utf8_lossy(&result.stdout).into_owned();
+                text.push_str(&String::from_utf8_lossy(&result.stderr));
+                (result.status.code().unwrap_or(-1), text)
+            },
+        )
+    } else {
+        command.push_str(" 2>&1");
+        if output.is_empty() {
+            interp.stdout_line(&format!("running {command}"));
+        }
+        let run = Command::new("/bin/sh").args(["-c", &command]).output();
+        run.map_or_else(
+            |error| (-1, format!("\nProcess failed because: {error}")),
+            |result| {
+                (
+                    result.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&result.stdout).into_owned(),
+                )
+            },
+        )
+    };
     if output.is_empty() {
         print!("{text}");
     } else {
@@ -714,10 +744,7 @@ impl HostInformation {
             }
         }
         info.cpu.insert("flags".into(), flags.join(" "));
-        info.cpu.insert(
-            "model name".into(),
-            std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default(),
-        );
+        windows_cpu_identity(&mut info);
         info
     }
 
@@ -754,18 +781,28 @@ impl HostInformation {
             "PROCESSOR_SERIAL_NUMBER" => String::new(),
             #[cfg(windows)]
             "MSYSTEM_PREFIX" => msystem_prefix(),
-            "PROCESSOR_NAME" => self.processor_name(),
+            "PROCESSOR_NAME" => self
+                .cpu
+                .get("extended processor name")
+                .cloned()
+                .unwrap_or_else(|| self.processor_name()),
             "PROCESSOR_DESCRIPTION" => {
-                let model = self
-                    .cpu
-                    .get("model name")
-                    .cloned()
-                    .unwrap_or_else(|| self.processor_name());
-                format!(
-                    "{} core {}",
-                    self.physical,
-                    model.split_whitespace().collect::<Vec<_>>().join(" ")
-                )
+                let mut model = self.cpu.get("model name").cloned().unwrap_or_default();
+                if model.is_empty() {
+                    let frequency = self.cpu.get("cpu MHz").cloned().unwrap_or_default();
+                    let vendor = self.cpu.get("vendor_id").cloned().unwrap_or_default();
+                    let name = self
+                        .cpu
+                        .get("extended processor name")
+                        .cloned()
+                        .unwrap_or_else(|| self.processor_name());
+                    model = format!("{frequency} MHz {vendor} {name}");
+                }
+                let mut description = format!("{} core {model}", self.physical);
+                while description.contains("  ") {
+                    description = description.replace("  ", " ");
+                }
+                description
             }
             _ => self.os.get(key)?.clone(),
         })
@@ -783,6 +820,184 @@ impl HostInformation {
         }
         .into()
     }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn cpuid(leaf: u32) -> [u32; 4] {
+    let result = std::arch::x86_64::__cpuid(leaf);
+    [result.eax, result.ebx, result.ecx, result.edx]
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn cpuid_bytes(leaf: u32) -> [u8; 16] {
+    let mut bytes = [0u8; 16];
+    for (index, value) in cpuid(leaf).into_iter().enumerate() {
+        bytes[index * 4..index * 4 + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    bytes
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn classical_cpu_name(vendor: &str, family: u32, model: u32, extended_family: u32) -> String {
+    if vendor != "GenuineIntel" {
+        return format!("Unknown {vendor} family");
+    }
+    match family {
+        3 => "Newer i80386 family",
+        4 => match model {
+            0 => "i80486DX-25/33",
+            1 => "i80486DX-50",
+            2 => "i80486SX",
+            3 => "i80486DX2",
+            4 => "i80486SL",
+            5 => "i80486SX2",
+            7 => "i80486DX2 WriteBack",
+            8 => "i80486DX4",
+            9 => "i80486DX4 WriteBack",
+            _ => "Unknown 80486 family",
+        },
+        5 => match model {
+            0 => "P5 A-Step",
+            1 => "P5",
+            2 | 7 => "P54C",
+            3 => "P24T OverDrive",
+            4 => "P55C",
+            8 => "P55C (0.25micron)",
+            _ => "Unknown Pentium family",
+        },
+        6 => match model {
+            0 => "P6 A-Step",
+            1 => "P6",
+            3 => "Pentium II (0.28 micron)",
+            5 => "Pentium II (0.25 micron)",
+            6 => "Pentium II With On-Die L2 Cache",
+            7 => "Pentium III (0.25 micron)",
+            8 => "Pentium III (0.18 micron) With 256 KB On-Die L2 Cache ",
+            0xa => "Pentium III (0.18 micron) With 1 Or 2 MB On-Die L2 Cache ",
+            0xb => "Pentium III (0.13 micron) With 256 Or 512 KB On-Die L2 Cache ",
+            23 => "Intel(R) Core(TM)2 Duo CPU     T9500  @ 2.60GHz",
+            _ => "Unknown P6 family",
+        },
+        7 => "Intel Merced (IA-64)",
+        0xf => match extended_family {
+            0 => match model {
+                0 | 1 => "Pentium IV (0.18 micron)",
+                2 => "Pentium IV (0.13 micron)",
+                _ => "Unknown Pentium 4 family",
+            },
+            1 => "Intel McKinley (IA-64)",
+            _ => "Pentium",
+        },
+        _ => "Unknown Intel family",
+    }
+    .to_owned()
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn extended_cpuid_supported(vendor: &str, family: u32, model: u32, leaf: u32) -> bool {
+    let vendor_supported = match vendor {
+        "AuthenticAMD" | "AMD ISBETTER" | "HygonGenuine" => {
+            family >= 5 && !(family == 5 && model < 6)
+        }
+        "CyrixInstead" => family >= 5 && !(family == 5 && model < 4) && !(family == 6 && model < 5),
+        "CentaurHauls" => family >= 5 && !(family == 5 && model < 8),
+        "GenuineIntel" => family >= 0xf,
+        _ => true,
+    };
+    if !vendor_supported {
+        return false;
+    }
+    let extended_max = cpuid(0x80000000)[0];
+    (leaf & 0x7fffffff) <= (extended_max & 0x7fffffff)
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+fn windows_cpu_identity(info: &mut HostInformation) {
+    let vendor_leaf = cpuid(0);
+    let mut vendor = Vec::with_capacity(12);
+    vendor.extend_from_slice(&vendor_leaf[1].to_le_bytes());
+    vendor.extend_from_slice(&vendor_leaf[3].to_le_bytes());
+    vendor.extend_from_slice(&vendor_leaf[2].to_le_bytes());
+    let vendor = String::from_utf8_lossy(&vendor).into_owned();
+    let signature = cpuid(1);
+    let eax = signature[0];
+    let edx = signature[3];
+    let family = (eax & 0x00000f00) >> 8;
+    let model = (eax & 0x000000f0) >> 4;
+    let extended_family = (eax & 0x0ff00000) >> 20;
+    info.cpu.insert("vendor_id".into(), vendor.clone());
+    info.cpu.insert("cpu family".into(), family.to_string());
+    info.cpu.insert("model".into(), model.to_string());
+
+    let mut flags = Vec::new();
+    if edx & 0x00000001 != 0 {
+        flags.push("fpu");
+    }
+    if edx & 0x00040000 != 0 {
+        flags.push("pn");
+    }
+    if edx & 0x00800000 != 0 {
+        flags.push("mmx");
+    }
+    if edx & 0x02000000 != 0 {
+        flags.push("sse");
+    }
+    if edx & 0x04000000 != 0 {
+        flags.push("sse2");
+    }
+    if edx & 0x40000000 != 0 {
+        flags.push("ia64");
+    }
+    if vendor != "GenuineIntel" && extended_cpuid_supported(&vendor, family, model, 0x80000001) {
+        let extended = cpuid(0x80000001)[3];
+        if extended & 0x80000000 != 0 {
+            flags.push("3dnow");
+        }
+        if extended & 0x40000000 != 0 {
+            flags.push("3dnowext");
+        }
+        if extended & 0x00400000 != 0 {
+            flags.push(if vendor == "AuthenticAMD" || vendor == "HygonGenuine" {
+                "mmxext"
+            } else {
+                "ssemmx"
+            });
+        }
+    }
+    info.cpu.insert("flags".into(), flags.join(" "));
+
+    let mut brand = Vec::new();
+    if (0x80000002..=0x80000004).all(|leaf| extended_cpuid_supported(&vendor, family, model, leaf))
+    {
+        for leaf in 0x80000002..=0x80000004 {
+            brand.extend_from_slice(&cpuid_bytes(leaf));
+        }
+    }
+    let brand = String::from_utf8_lossy(&brand)
+        .trim_end_matches('\0')
+        .trim()
+        .to_owned();
+    let classical = classical_cpu_name(&vendor, family, model, extended_family);
+    if brand.is_empty() {
+        info.cpu.insert("extended processor name".into(), classical);
+    } else {
+        info.cpu.insert("model name".into(), brand.clone());
+        info.cpu.insert("extended processor name".into(), brand);
+    }
+    if let Ok(mhz) = windows_registry_read_value(
+        "HKEY_LOCAL_MACHINE\\HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+        "~MHz",
+    ) {
+        info.cpu.insert("cpu MHz".into(), mhz);
+    }
+}
+
+#[cfg(all(windows, not(target_arch = "x86_64")))]
+fn windows_cpu_identity(info: &mut HostInformation) {
+    info.cpu.insert(
+        "model name".into(),
+        std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_default(),
+    );
 }
 
 #[cfg(windows)]

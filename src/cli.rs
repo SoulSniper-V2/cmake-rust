@@ -817,7 +817,9 @@ fn system_information(args: &[String], cwd: &str) -> i32 {
     }
     if result != 0 {
         eprintln!("Error: --system-information failed on internal CMake!");
-        return result;
+        // cmakemain returns cmake::GetSystemInformation's raw result in the
+        // sysinfo path, without the normal positive exit-code clamp.
+        return -1;
     }
     if write_to_stdout && let Ok(contents) = std::fs::read(&result_file) {
         use std::io::Write as _;
