@@ -51,18 +51,33 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     let testing = ctx.var_safe(0, "CMAKE_TESTING_ENABLED") == "1"
         || ctx.interp.ext.tests.iter().any(|t| !t.name.is_empty());
     let run_tests = testing.then(|| VsTarget::new(ctx, "RUN_TESTS", None, root_bin.clone()));
-    let install = (!ctx.var_safe(0, "CMAKE_SKIP_INSTALL_RULES").eq("1")
-        && ctx.interp.makefiles.iter().any(|mf| {
-            std::path::Path::new(&format!("{}/cmake_install.cmake", mf.binary_dir)).exists()
-        }))
-    .then(|| VsTarget::new(ctx, "INSTALL", None, root_bin.clone()));
+    // cmGlobalGenerator copies each enabled global target into every
+    // directory.  InstallTargetEnabled is global: any install rule enables
+    // INSTALL everywhere, while an empty cmake_install.cmake does not.
+    let skip_install = crate::util::is_on(&ctx.var_safe(0, "CMAKE_SKIP_INSTALL_RULES"));
+    let install_dirs: Vec<usize> = if skip_install || ctx.interp.ext.install.rules.is_empty() {
+        Vec::new()
+    } else {
+        (0..ctx.interp.makefiles.len()).collect()
+    };
+    let installs: Vec<VsTarget> = install_dirs
+        .iter()
+        .map(|dir| {
+            VsTarget::new(
+                ctx,
+                "INSTALL",
+                None,
+                ctx.interp.makefiles[*dir].binary_dir.clone(),
+            )
+        })
+        .collect();
 
     let mut projects: Vec<&VsTarget> = Vec::new();
     if let Some(z) = &zero {
         projects.push(z);
     }
     projects.push(&all_build);
-    if let Some(i) = &install {
+    for i in &installs {
         projects.push(i);
     }
     if let Some(r) = &run_tests {
@@ -136,9 +151,9 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         },
     )?;
 
-    if let Some(install) = &install {
-        let force = format!("{}/CMakeFiles/INSTALL_force", root_bin);
-        let rule_file = rule_path(&root_bin, &force);
+    for install in &installs {
+        let force = format!("{}/CMakeFiles/INSTALL_force", install.dir);
+        let rule_file = rule_path(&install.dir, &force);
         write_rule_file(&rule_file)?;
         let cmake = super::windows_slashes(&ctx.interp.cmake_command);
         let command = format!("{cmake} -DBUILD_TYPE=$(Configuration) -P cmake_install.cmake");
@@ -220,7 +235,12 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         } else {
             Vec::new()
         };
-        let build = !matches!(project.name.as_str(), "INSTALL" | "RUN_TESTS");
+        let build = !matches!(project.name.as_str(), "INSTALL" | "RUN_TESTS")
+            && (project.name != "ALL_BUILD"
+                || normal.iter().any(|t| {
+                    t.target
+                        .is_some_and(|target| !matches!(target.kind, TargetKind::Utility))
+                }));
         sln.push(SlnProject {
             target: project,
             dependencies: deps,
@@ -232,7 +252,7 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         ctx,
         &normal,
         run_tests.is_some(),
-        install.is_some(),
+        &install_dirs,
         zero.is_some(),
     )?;
     write_solution(ctx, &state, &configs, &sln)
@@ -293,35 +313,39 @@ fn write_summary(
     ctx: &GenCtx,
     normal: &[VsTarget],
     run_tests: bool,
-    install: bool,
+    install_dirs: &[usize],
     zero: bool,
 ) -> std::io::Result<()> {
-    // cmGlobalGenerator::WriteSummary records every build-system target's
-    // support directory.  Visual Studio creates its IDE utility targets after
+    // cmGlobalGenerator::WriteSummary iterates local generators in directory
+    // order.  Within the root, Visual Studio's global utility projects follow
     // user targets in RUN_TESTS, INSTALL, ALL_BUILD, ZERO_CHECK order.
     let mut out = String::new();
-    for project in normal {
-        if project
-            .target
-            .is_some_and(|target| !matches!(target.kind, TargetKind::Utility))
-        {
-            out.push_str(&format!(
-                "{}/CMakeFiles/{}.dir\n",
-                project.dir, project.name
-            ));
+    for (dir, mf) in ctx.interp.makefiles.iter().enumerate() {
+        for project in normal {
+            if project.dir == mf.binary_dir
+                && project
+                    .target
+                    .is_some_and(|target| !matches!(target.kind, TargetKind::Utility))
+            {
+                out.push_str(&format!(
+                    "{}/CMakeFiles/{}.dir\n",
+                    project.dir, project.name
+                ));
+            }
         }
-    }
-    for (enabled, name) in [
-        (run_tests, "RUN_TESTS"),
-        (install, "INSTALL"),
-        (true, "ALL_BUILD"),
-        (zero, "ZERO_CHECK"),
-    ] {
-        if enabled {
-            out.push_str(&format!(
-                "{}/CMakeFiles/{name}.dir\n",
-                ctx.interp.home_binary
-            ));
+        if dir == 0 {
+            if run_tests {
+                out.push_str(&format!("{}/CMakeFiles/RUN_TESTS.dir\n", mf.binary_dir));
+            }
+            if install_dirs.contains(&dir) {
+                out.push_str(&format!("{}/CMakeFiles/INSTALL.dir\n", mf.binary_dir));
+            }
+            out.push_str(&format!("{}/CMakeFiles/ALL_BUILD.dir\n", mf.binary_dir));
+            if zero {
+                out.push_str(&format!("{}/CMakeFiles/ZERO_CHECK.dir\n", mf.binary_dir));
+            }
+        } else if install_dirs.contains(&dir) {
+            out.push_str(&format!("{}/CMakeFiles/INSTALL.dir\n", mf.binary_dir));
         }
     }
     write_if_different(

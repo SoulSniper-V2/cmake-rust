@@ -79,6 +79,7 @@ impl<'a> ProjectWriter<'a> {
             &project.guid,
             self.configuration_type(target),
             false,
+            Some(target),
         );
         self.write_path_options(&mut xml, target);
         if matches!(target.kind, TargetKind::SharedLibrary) {
@@ -106,7 +107,14 @@ impl<'a> ProjectWriter<'a> {
         rule: UtilityRule<'_>,
     ) -> std::io::Result<()> {
         let mut xml = String::from("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
-        self.write_header(&mut xml, &project.name, &project.guid, "Utility", true);
+        self.write_header(
+            &mut xml,
+            &project.name,
+            &project.guid,
+            "Utility",
+            true,
+            None,
+        );
         xml.push_str(
             "  <PropertyGroup>\n    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>\n",
         );
@@ -143,7 +151,13 @@ impl<'a> ProjectWriter<'a> {
         let force_rule = matches!(rule, UtilityRule::Force { .. });
         match rule.clone() {
             UtilityRule::RegenerateZero { rule_file, inputs } => {
-                let stamp = format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
+                let stamps: Vec<String> = self
+                    .ctx
+                    .interp
+                    .makefiles
+                    .iter()
+                    .map(|mf| format!("{}/CMakeFiles/generate.stamp", mf.binary_dir))
+                    .collect();
                 let command = format!(
                     "{} -S{} -B{} --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file {}/{}.sln",
                     windows_slashes(&self.ctx.interp.cmake_command),
@@ -158,7 +172,7 @@ impl<'a> ProjectWriter<'a> {
                     "Checking Build System",
                     &command,
                     &inputs,
-                    &[stamp],
+                    &stamps,
                     true,
                     true,
                 );
@@ -247,6 +261,7 @@ impl<'a> ProjectWriter<'a> {
         guid: &str,
         config_type: &str,
         utility: bool,
+        target: Option<&Target>,
     ) {
         xml.push_str(&format!("<Project DefaultTargets=\"Build\" ToolsVersion=\"{}\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n", self.state.ide_version()));
         if !self.state.toolset_host_architecture.is_empty() {
@@ -296,6 +311,47 @@ impl<'a> ProjectWriter<'a> {
             xml.push_str(&tag(4, "ConfigurationType", config_type));
             xml.push_str(&tag(4, "CharacterSet", "MultiByte"));
             xml.push_str(&tag(4, "PlatformToolset", self.state.platform_toolset()));
+            // cmVisualStudio10TargetGenerator::WriteMSToolConfigurationValuesCommon.
+            // CMP0162 NEW supplies UseDebugLibraries unless VS_USE_DEBUG_LIBRARIES
+            // explicitly controls or suppresses it.
+            let dir = target.map_or(0, |target| target.makefile);
+            let mut use_debug = None;
+            if let Some(target) = target
+                && let Some(value) = target.props.get("VS_USE_DEBUG_LIBRARIES")
+            {
+                if !value.is_empty() {
+                    use_debug = Some(crate::util::is_on(value));
+                }
+            } else if self.ctx.interp.policy_status_at(dir, "CMP0162")
+                == crate::policy::PolicyStatus::New
+            {
+                if target.is_some_and(|target| {
+                    matches!(
+                        target.kind,
+                        TargetKind::Executable
+                            | TargetKind::StaticLibrary
+                            | TargetKind::SharedLibrary
+                            | TargetKind::ModuleLibrary
+                            | TargetKind::ObjectLibrary
+                    )
+                }) {
+                    let options = self.cl_options(target.expect("checked"), config);
+                    use_debug = options
+                        .flags
+                        .get("RuntimeLibrary")
+                        .map(|value| value.joined().contains("Debug"));
+                }
+                if use_debug.is_none() {
+                    use_debug = Some(config.eq_ignore_ascii_case("Debug"));
+                }
+            }
+            if let Some(value) = use_debug {
+                xml.push_str(&tag(
+                    4,
+                    "UseDebugLibraries",
+                    if value { "true" } else { "false" },
+                ));
+            }
             xml.push_str("  </PropertyGroup>\n");
         }
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.props\" />\n");
