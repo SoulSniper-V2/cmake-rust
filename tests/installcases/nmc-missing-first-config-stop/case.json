@@ -1,0 +1,12 @@
+{
+  "generator": "Ninja Multi-Config",
+  "config_args": [
+    "-DCMAKE_CONFIGURATION_TYPES=Debug;Release"
+  ],
+  "build_configs": [
+    "Release"
+  ],
+  "install_runs": [
+    {}
+  ]
+}

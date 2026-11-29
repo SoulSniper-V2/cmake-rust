@@ -1012,6 +1012,26 @@ def normalize_install_output(data: bytes, norm, extra_replacements: list[tuple[b
     return out
 
 
+def elf_dynamic_tags(path: Path) -> str:
+    """Dynamic linking facts relevant to installation semantics.
+
+    Installed ELF bytes legitimately depend on the build-tree path length, so
+    the snapshot cannot compare them byte-for-byte.  RPATH/RUNPATH/SONAME and
+    needed-library entries are the observable install semantics instead.
+    """
+    try:
+        proc = subprocess.run(["readelf", "-d", str(path)], capture_output=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    tags = []
+    for line in proc.stdout.decode(errors="replace").splitlines():
+        if any(tag in line for tag in ("(NEEDED)", "(RPATH)", "(RUNPATH)", "(SONAME)")):
+            tags.append(line.strip())
+    return "\n".join(tags)
+
+
 def snapshot_install_tree(tree_root: Path, norm, extra_replacements: list[tuple[bytes, bytes]]) -> str:
     if not tree_root.exists():
         return ""
@@ -1054,14 +1074,16 @@ def snapshot_install_tree(tree_root: Path, norm, extra_replacements: list[tuple[
                 path.chmod(mode)
             except OSError:
                 pass
-        entries[rel] = ("file", mode, data)
+        dynamic_tags = elf_dynamic_tags(path) if data is not None and data.startswith(b"\x7fELF") else ""
+        entries[rel] = ("file", mode, data, dynamic_tags)
 
     for child in sorted(tree_root.iterdir(), key=lambda p: p.name):
         scan(child, child.name)
 
     lines = []
     for rel in sorted(entries):
-        kind, mode, data = entries[rel]
+        entry = entries[rel]
+        kind, mode, data = entry[:3]
         if kind == "link":
             target = norm(data)
             for pat, rep in extra_replacements:
@@ -1078,7 +1100,9 @@ def snapshot_install_tree(tree_root: Path, norm, extra_replacements: list[tuple[
                 or b"\0" in data[:4096]
             )
             if is_binary:
-                lines.append(f"{rel} {oct(mode)} <binary>")
+                dynamic_tags = entry[3] if len(entry) > 3 else ""
+                suffix = f"\n{dynamic_tags}" if dynamic_tags else ""
+                lines.append(f"{rel} {oct(mode)} <binary>{suffix}")
             else:
                 text = norm(data)
                 for pat, rep in extra_replacements:
@@ -1195,15 +1219,33 @@ def run_side(cmake: Path, src: Path, root: Path, case: dict) -> dict:
         wipe(csrc)
         csrc.mkdir(parents=True)
         materialize_tree(csrc, consumer["files"])
+        consumer_generator = consumer.get("generator", generator)
+        consumer_extra_args = list(consumer.get("args", []))
+        # Random cases historically install the configuration the consumer
+        # will use.  Directed cases can separate the two: for example, install
+        # a Release package and consume it as Debug through MAP_IMPORTED_CONFIG.
+        producer_install_config = consumer.get("producer_install_config", consumer["config"])
 
         if consumer["test_install_tree"]:
             inst_pkg = root / "inst_pkg"
             wipe(inst_pkg)
-            cfg_flag = ["--config", consumer["config"]] if consumer["config"] else []
+            cfg_flag = ["--config", producer_install_config] if producer_install_config else []
             proc = subprocess.run(
                 [str(cmake), "--install", str(build), "--prefix", str(inst_pkg), *cfg_flag],
                 capture_output=True, env=env, timeout=120,
             )
+            pkg_reps = [*extra_reps, (str(inst_pkg).encode(), b"<INST_PKG>")]
+            pkg_out = normalize_install_output(
+                proc.stdout + proc.stderr,
+                norm,
+                pkg_reps,
+                case["install_parallel"],
+                1 if case["install_parallel"] else 0,
+            )
+            pkg_snap = snapshot_install_tree(inst_pkg, norm, pkg_reps)
+            pkg_manifests = snapshot_manifests(build, norm, pkg_reps)
+            pkg_result = (proc.returncode, pkg_out, pkg_snap, pkg_manifests)
+
             cb = root / "consumer_inst_b"
             clog = root / "consumer_inst.log"
             cargs = [f"-DCMAKE_PREFIX_PATH={inst_pkg}"]
@@ -1211,7 +1253,8 @@ def run_side(cmake: Path, src: Path, root: Path, case: dict) -> dict:
                 cargs.append("-Wno-dev")
             if consumer["config"]:
                 cargs.append(f"-DCMAKE_BUILD_TYPE={consumer['config']}")
-            crc = run_configure(cmake, csrc, cb, cargs, clog, generator, env, queries=())
+            cargs.extend(consumer_extra_args)
+            crc = run_configure(cmake, csrc, cb, cargs, clog, consumer_generator, env, queries=())
             cnorm = treediff.normalizer(cb, cmake)
             cout = cnorm(clog.read_bytes()).replace(str(csrc).encode(), b"<CSRC>").replace(str(inst_pkg).encode(), b"<INST_PKG>")
             cout = re.sub(rb"done \(\d+\.\d+s\)", b"done (<T>s)", cout)
@@ -1219,11 +1262,11 @@ def run_side(cmake: Path, src: Path, root: Path, case: dict) -> dict:
             cb_rc = None
             if crc == 0:
                 bcmd = ["ninja", "-C", str(cb), "-k", "0"]
-                if generator == "Ninja Multi-Config" and consumer["config"]:
+                if consumer_generator == "Ninja Multi-Config" and consumer["config"]:
                     bcmd += ["-f", f"build-{consumer['config']}.ninja"]
                 bproc = subprocess.run(bcmd, capture_output=True, env=env, timeout=120)
                 cb_rc = bproc.returncode
-            consumer_results["install"] = (crc, cout, cb_rc, ctree)
+            consumer_results["install"] = (crc, cout, cb_rc, ctree, pkg_result)
 
         if consumer["test_build_tree"]:
             cb = root / "consumer_build_b"
@@ -1237,7 +1280,8 @@ def run_side(cmake: Path, src: Path, root: Path, case: dict) -> dict:
                 cargs.append("-Wno-dev")
             if consumer["config"]:
                 cargs.append(f"-DCMAKE_BUILD_TYPE={consumer['config']}")
-            crc = run_configure(cmake, csrc, cb, cargs, clog, generator, env, queries=())
+            cargs.extend(consumer_extra_args)
+            crc = run_configure(cmake, csrc, cb, cargs, clog, consumer_generator, env, queries=())
             cnorm = treediff.normalizer(cb, cmake)
             cout = cnorm(clog.read_bytes()).replace(str(csrc).encode(), b"<CSRC>").replace(str(build).encode(), b"<PBUILD>")
             cout = re.sub(rb"done \(\d+\.\d+s\)", b"done (<T>s)", cout)
@@ -1245,11 +1289,11 @@ def run_side(cmake: Path, src: Path, root: Path, case: dict) -> dict:
             cb_rc = None
             if crc == 0:
                 bcmd = ["ninja", "-C", str(cb), "-k", "0"]
-                if generator == "Ninja Multi-Config" and consumer["config"]:
+                if consumer_generator == "Ninja Multi-Config" and consumer["config"]:
                     bcmd += ["-f", f"build-{consumer['config']}.ninja"]
                 bproc = subprocess.run(bcmd, capture_output=True, env=env, timeout=120)
                 cb_rc = bproc.returncode
-            consumer_results["build_tree"] = (crc, cout, cb_rc, ctree)
+            consumer_results["build_tree"] = (crc, cout, cb_rc, ctree, None)
 
     return {
         "rc": rc,
@@ -1295,6 +1339,18 @@ def compare_sides(oracle: dict, candidate: dict) -> list[str]:
             diffs.append(f"consumer:{kind} configure output")
         if oc[2] != cc[2]:
             diffs.append(f"consumer:{kind} build rc {oc[2]} != {cc[2]}")
+        if (oc[4] is None) != (cc[4] is None):
+            diffs.append(f"consumer:{kind} package install missing")
+        elif oc[4] is not None and cc[4] is not None:
+            opkg, cpkg = oc[4], cc[4]
+            if opkg[0] != cpkg[0]:
+                diffs.append(f"consumer:{kind} package install rc {opkg[0]} != {cpkg[0]}")
+            if opkg[1] != cpkg[1]:
+                diffs.append(f"consumer:{kind} package install output")
+            if opkg[2] != cpkg[2]:
+                diffs.append(f"consumer:{kind} package install tree")
+            if opkg[3] != cpkg[3]:
+                diffs.append(f"consumer:{kind} package install manifests")
         for rel in sorted(set(oc[3]) | set(cc[3])):
             if oc[3].get(rel) != cc[3].get(rel):
                 diffs.append(f"consumer:{kind} tree:{rel}")
@@ -1383,6 +1439,21 @@ def check(args, index: int):
             if oc and cc:
                 if oc[1] != cc[1]:
                     detail_parts.append(format_diff(f"consumer:{kind} configure", oc[1], cc[1]))
+                if oc[4] is not None and cc[4] is not None:
+                    opkg, cpkg = oc[4], cc[4]
+                    if opkg[1] != cpkg[1]:
+                        detail_parts.append(format_diff(f"consumer:{kind} package install output", opkg[1], cpkg[1]))
+                    if opkg[2] != cpkg[2]:
+                        detail_parts.append(format_diff(f"consumer:{kind} package install tree", opkg[2], cpkg[2]))
+                    for mname in sorted(set(opkg[3]) | set(cpkg[3])):
+                        if opkg[3].get(mname) != cpkg[3].get(mname):
+                            detail_parts.append(
+                                format_diff(
+                                    f"consumer:{kind} package manifest:{mname}",
+                                    opkg[3].get(mname, b"<missing>"),
+                                    cpkg[3].get(mname, b"<missing>"),
+                                )
+                            )
                 for rel in sorted(set(oc[3]) | set(cc[3])):
                     ov, cv = oc[3].get(rel), cc[3].get(rel)
                     if ov != cv:
