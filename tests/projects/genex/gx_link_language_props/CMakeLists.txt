@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+add_executable(app main.c other.cxx)
+target_link_options(app PRIVATE "$<$<LINK_LANGUAGE:CXX>:-Wl,--as-needed>" "$<$<LINK_LANG_AND_ID:CXX,GNU>:-Wl,--hash-style=gnu>")
+target_link_directories(app PRIVATE "$<$<LINK_LANGUAGE:CXX>:/usr/lib>")

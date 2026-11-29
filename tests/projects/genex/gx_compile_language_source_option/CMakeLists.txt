@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C CXX)
+add_executable(app main.c other.cxx)
+set_source_files_properties(main.c PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:C>:-DSRC_C>")
+set_source_files_properties(other.cxx PROPERTIES COMPILE_OPTIONS "$<$<COMPILE_LANGUAGE:CXX>:-DSRC_CXX>")

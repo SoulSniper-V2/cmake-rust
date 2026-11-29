@@ -21,6 +21,9 @@ CMakeLists.txt (and sources). Optional files in the case directory:
                compared.
   ctest.txt    if present, run the oracle's ctest in both trees and compare
                the pass/fail summary; its lines are extra ctest arguments
+  generated-files.txt
+               optional build-tree-relative files produced during generation
+               (typically file(GENERATE) outputs) whose bytes are compared
 Generated files compared (when present on either side): every *.ninja file
 (build.ninja and CMakeFiles/rules.ninja, plus the Ninja Multi-Config
 build-<Config>.ninja, CMakeFiles/impl-<Config>.ninja and common.ninja),
@@ -279,6 +282,12 @@ def run_side(binary, case, work):
         "configure.stdout": re.sub(r"\(\d+\.\ds\)", "(Xs)", proc.stdout.decode(errors="replace")),
         "configure.stderr": proc.stderr.decode(errors="replace"),
     }
+    generated_file = case / "generated-files.txt"
+    if generated_file.exists():
+        for rel in generated_file.read_text().splitlines():
+            if rel.strip():
+                path = safe_child(build, rel.strip())
+                result[f"generated:{rel.strip()}"] = path.read_text(errors="replace") if path.exists() else "<missing>"
     for rel, text in gather(build).items():
         if rel == "CMakeCache.txt":
             text = "\n".join(line for line in text.splitlines() if not VOLATILE_CACHE.match(line))
