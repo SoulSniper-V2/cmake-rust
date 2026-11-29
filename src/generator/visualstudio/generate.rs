@@ -162,7 +162,12 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         let rule_file = rule_path(&root_bin, &force);
         write_rule_file(&rule_file)?;
         let cmake = super::windows_slashes(&ctx.interp.cmake_command);
-        let command = format!("{cmake} -DBUILD_TYPE=$(Configuration) -P cmake_install.cmake");
+        let command = super::project::shell_command_line(&[
+            cmake,
+            "-DBUILD_TYPE=$(Configuration)".to_owned(),
+            "-P".to_owned(),
+            "cmake_install.cmake".to_owned(),
+        ]);
         let mut refs = Vec::new();
         if let Some(z) = &zero {
             refs.push(z.clone());
@@ -183,8 +188,20 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             "{}/ctest.exe",
             crate::util::filename_path(&ctx.interp.cmake_command)
         ));
-        let command = format!("{ctest} -C $(Configuration)");
-        let refs = zero.iter().cloned().collect::<Vec<_>>();
+        let mut argv = vec![ctest];
+        argv.extend(crate::util::expand_list(
+            &ctx.var_safe(0, "CMAKE_CTEST_ARGUMENTS"),
+            false,
+        ));
+        argv.extend(["-C".to_owned(), "$(Configuration)".to_owned()]);
+        let command = super::project::shell_command_line(&argv);
+        let mut refs = zero.iter().cloned().collect::<Vec<_>>();
+        if ctx
+            .var(0, "CMAKE_SKIP_TEST_ALL_DEPENDENCY")
+            .is_some_and(|value| crate::util::is_off(&value))
+        {
+            refs.push(all_build.clone());
+        }
         writer.write_utility(
             run_tests,
             &refs,
@@ -218,9 +235,17 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             }
             d
         } else if project.name == "RUN_TESTS" {
-            zero.as_ref()
+            let mut d = zero
+                .as_ref()
                 .map(|_| vec!["ZERO_CHECK".to_owned()])
-                .unwrap_or_default()
+                .unwrap_or_default();
+            if ctx
+                .var(0, "CMAKE_SKIP_TEST_ALL_DEPENDENCY")
+                .is_some_and(|value| crate::util::is_off(&value))
+            {
+                d.push("ALL_BUILD".to_owned());
+            }
+            d
         } else if project.name == "ZERO_CHECK" {
             Vec::new()
         } else if let Some(target) = project.target {

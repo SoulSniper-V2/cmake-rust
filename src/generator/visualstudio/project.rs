@@ -637,9 +637,7 @@ impl<'a> ProjectWriter<'a> {
         self.write_symbol_export_event(xml, target, config);
         match target.kind {
             TargetKind::StaticLibrary | TargetKind::ObjectLibrary => {
-                xml.push_str("    <Lib>\n");
-                xml.push_str(&format!("      <AdditionalOptions>%(AdditionalOptions) /machine:{}</AdditionalOptions>\n", machine(self.state.platform_name())));
-                xml.push_str("    </Lib>\n");
+                self.write_lib(xml, target, config);
             }
             TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary => {
                 self.write_link(xml, target, config);
@@ -774,6 +772,49 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("    </PreLinkEvent>\n");
     }
 
+    fn write_lib(&self, xml: &mut String, target: &Target, config: &str) {
+        let upper = config.to_ascii_uppercase();
+        let mut flags = format!(
+            "{} {}",
+            self.ctx
+                .var_safe(target.makefile, "CMAKE_STATIC_LINKER_FLAGS"),
+            self.ctx.var_safe(
+                target.makefile,
+                &format!("CMAKE_STATIC_LINKER_FLAGS_{upper}")
+            )
+        );
+        if let Some(value) = target.props.get("STATIC_LIBRARY_FLAGS") {
+            flags.push(' ');
+            flags.push_str(value);
+        }
+        if let Some(value) = target.props.get(&format!("STATIC_LIBRARY_FLAGS_{upper}")) {
+            flags.push(' ');
+            flags.push_str(value);
+        }
+        for value in target
+            .props
+            .get("STATIC_LIBRARY_OPTIONS")
+            .map(|v| crate::util::expand_list(v, false))
+            .unwrap_or_default()
+        {
+            flags.push(' ');
+            flags.push_str(&value);
+        }
+        if flags.trim().is_empty() {
+            return;
+        }
+        let root = self.ctx.var_safe(0, "CMAKE_ROOT");
+        let mut options = Options::new(
+            Tool::Linker,
+            load_flag_table(&root, self.state.platform_toolset(), "LIB"),
+        );
+        options.parse(&flags);
+        options.prepend_inherited_string("AdditionalOptions");
+        xml.push_str("    <Lib>\n");
+        write_flag_map(xml, &options);
+        xml.push_str("    </Lib>\n");
+    }
+
     fn write_link(&self, xml: &mut String, target: &Target, config: &str) {
         let ctx = self.ctx.for_config(config);
         xml.push_str("    <Link>\n");
@@ -822,10 +863,17 @@ impl<'a> ProjectWriter<'a> {
         }
         xml.push_str(&tag(6, "AdditionalDependencies", &deps.join(";")));
         xml.push_str("      <AdditionalLibraryDirectories>%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>\n");
-        xml.push_str(&format!(
-            "      <AdditionalOptions>%(AdditionalOptions) /machine:{}</AdditionalOptions>\n",
-            machine(self.state.platform_name())
-        ));
+        let mut link_options = self.link_options(target, config);
+        link_options.prepend_inherited_string("AdditionalOptions");
+        if let Some(value) = link_options.flags.get("AdditionalOptions") {
+            let value = value
+                .values()
+                .iter()
+                .map(|item| escape_msbuild(item))
+                .collect::<Vec<_>>()
+                .join(";");
+            xml.push_str(&tag(6, "AdditionalOptions", &value));
+        }
         xml.push_str("      <DataExecutionPrevention></DataExecutionPrevention>\n");
         let debug = matches!(config, "Debug" | "RelWithDebInfo");
         xml.push_str(&tag(
@@ -1792,25 +1840,23 @@ fn visual_studio_object_name(ctx: &GenCtx, source: &target::SourceInfo) -> Strin
     name
 }
 
-fn machine(platform: &str) -> &'static str {
-    match platform {
-        "x64" => "x64",
-        "ARM64" | "ARM64EC" => "ARM64",
-        "ARM" => "ARM",
-        _ => "x86",
-    }
-}
-
 /// `cmLocalVisualStudioGenerator::ConstructScript` rendering for one
 /// argument vector, including Visual Studio make-variable-aware quoting.
 pub(super) fn shell_command_line(argv: &[String]) -> String {
     let flags = crate::outconv::FLAG_VSIDE | crate::outconv::FLAG_ALLOW_MAKE_VARIABLES;
-    let mut line = String::new();
-    for (index, argument) in argv.iter().enumerate() {
-        if index != 0 {
-            line.push(' ');
+    let mut line = crate::outconv::escape_for_shell(&argv[0], flags);
+    // Global utility targets use cmCustomCommand's default old-style
+    // argument escaping: quote arguments containing spaces unless they
+    // already contain a quote, and otherwise leave them unchanged.
+    for argument in &argv[1..] {
+        line.push(' ');
+        if argument.contains(' ') && !argument.contains('"') {
+            line.push('"');
+            line.push_str(argument);
+            line.push('"');
+        } else {
+            line.push_str(argument);
         }
-        line.push_str(&crate::outconv::escape_for_shell(argument, flags));
     }
     line
 }
