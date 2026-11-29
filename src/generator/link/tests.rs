@@ -472,6 +472,15 @@ fn cmake_4_1_ninja_edges() {
                 vec![line.link_path.replace(ROOT, "@ROOT@")],
                 vec![expected.link_path],
             );
+            let ninja_want = |want: Vec<String>| {
+                if cfg!(windows) {
+                    want.into_iter()
+                        .map(|path| path.replace('/', "\\"))
+                        .collect()
+                } else {
+                    want
+                }
+            };
             check(
                 "implicit deps",
                 line.depends
@@ -479,7 +488,7 @@ fn cmake_4_1_ninja_edges() {
                     .chain(&line.link_depends)
                     .map(|dep| ninja_dep(&query, dep))
                     .collect(),
-                expected.implicit,
+                ninja_want(expected.implicit),
             );
             check(
                 "order-only deps",
@@ -487,12 +496,12 @@ fn cmake_4_1_ninja_edges() {
                     .iter()
                     .map(|dep| ninja_dep(&query, dep))
                     .collect(),
-                expected.order_only,
+                ninja_want(expected.order_only),
             );
             check(
                 "explicit deps",
                 explicit.iter().map(|dep| ninja_dep(&query, dep)).collect(),
-                expected.explicit,
+                ninja_want(expected.explicit),
             );
         }
         if !ctx.errors.borrow().is_empty() {

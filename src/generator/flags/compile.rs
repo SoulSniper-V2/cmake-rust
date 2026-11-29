@@ -301,7 +301,7 @@ pub fn source_include_flags(
     let mut seen = HashSet::new();
     if let Some(value) = properties.get("INCLUDE_DIRECTORIES") {
         for dir in expand_list(&inputs.eval(value), false) {
-            if !Path::new(&dir).is_absolute() {
+            if !crate::util::is_full_path(&dir) {
                 let name = Path::new(&source.path)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -717,7 +717,7 @@ fn includes(inputs: &Flags<'_, '_>, source: &SourceInfo, properties: &Props) -> 
     let mut seen = HashSet::new();
     if let Some(value) = properties.get("INCLUDE_DIRECTORIES") {
         for dir in expand_list(&inputs.eval(value), false) {
-            if !Path::new(&dir).is_absolute() {
+            if !crate::util::is_full_path(&dir) {
                 let name = Path::new(&source.path)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -831,7 +831,7 @@ fn target_includes(inputs: &Flags<'_, '_>) -> Vec<String> {
             continue;
         }
         let dir = item.value;
-        if !Path::new(&dir).is_absolute() && !crate::util::is_off(&dir) {
+        if !crate::util::is_full_path(&dir) && !crate::util::is_off(&dir) {
             inputs.local_error(format!(
                 "Found relative path while evaluating include directories of \"{}\":\n  \"{dir}\"\n",
                 inputs.target.name
@@ -1020,7 +1020,7 @@ pub fn object_dependencies(properties: &Props) -> Vec<String> {
     expand_list(properties.get("OBJECT_DEPENDS").unwrap_or_default(), false)
         .into_iter()
         .map(|path| {
-            if Path::new(&path).is_absolute() {
+            if crate::util::is_full_path(&path) {
                 crate::util::collapse_full_path(&path, "")
             } else {
                 path
@@ -1241,7 +1241,8 @@ fn include_directories_impl(
 
     let mut users: Vec<(String, bool, Vec<crate::messages::Frame>)> = Vec::new();
     for item in inputs.usage_items("INCLUDE_DIRECTORIES") {
-        if !item.raw && !Path::new(&item.value).is_absolute() && !crate::util::is_off(&item.value) {
+        if !item.raw && !crate::util::is_full_path(&item.value) && !crate::util::is_off(&item.value)
+        {
             break;
         }
         let dir = if item.raw {

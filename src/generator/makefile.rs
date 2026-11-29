@@ -1428,7 +1428,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         .filter(|dir| !dir.is_empty())
                     {
                         let binary = &self.ctx.interp.makefiles[target.makefile].binary_dir;
-                        let dir = if Path::new(dir_value).is_absolute() {
+                        let dir = if util::is_full_path(dir_value) {
                             util::collapse_full_path(dir_value, "")
                         } else {
                             util::collapse_full_path(&format!("{binary}/{dir_value}"), "")

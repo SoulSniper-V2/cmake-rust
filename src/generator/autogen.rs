@@ -890,7 +890,7 @@ impl Initializer {
                 );
                 if let Some(path) = dirs
                     .iter()
-                    .find(|path| !path.starts_with("$<") && !Path::new(path).is_absolute())
+                    .find(|path| !path.starts_with("$<") && !crate::util::is_full_path(path))
                 {
                     ctx.error(
                         ctx.dir_backtrace(dir),
