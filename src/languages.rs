@@ -127,7 +127,15 @@ fn find_make_program(interp: &mut Interp) -> bool {
     }
     let program = interp.get_def("CMAKE_MAKE_PROGRAM").map(str::to_owned);
     if program.as_deref().is_none_or(util::is_off) {
-        let generator = flavor.map_or("Ninja", |f| f.name);
+        let generator = flavor.map_or_else(
+            || {
+                interp
+                    .get_def("CMAKE_GENERATOR")
+                    .unwrap_or("Ninja")
+                    .to_owned()
+            },
+            |f| f.name.to_owned(),
+        );
         crate::configure::system_error(
             Some(interp),
             &format!(

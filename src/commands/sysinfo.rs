@@ -642,9 +642,13 @@ impl HostInformation {
         };
         let host = computer_name(ComputerNamePhysicalDnsHostname);
         info.os.insert("OS_NAME", "Windows".into());
-        info.os.insert("OS_RELEASE", String::new());
-        info.os.insert("OS_VERSION", String::new());
-        info.os.insert("OS_PLATFORM", std::env::consts::ARCH.into());
+        let (release, version) = windows_os_version();
+        info.os.insert("OS_RELEASE", release);
+        info.os.insert("OS_VERSION", version);
+        info.os.insert(
+            "OS_PLATFORM",
+            std::env::var("PROCESSOR_ARCHITECTURE").unwrap_or_default(),
+        );
         info.os.insert("HOSTNAME", host);
         info.os
             .insert("FQDN_WINDOWS", computer_name(ComputerNameDnsFullyQualified));
@@ -748,6 +752,8 @@ impl HostInformation {
             "HAS_AMD_3DNOW_PLUS" => boolean(flag("3dnowext")),
             "HAS_SERIAL_NUMBER" => boolean(flag("pn")),
             "PROCESSOR_SERIAL_NUMBER" => String::new(),
+            #[cfg(windows)]
+            "MSYSTEM_PREFIX" => msystem_prefix(),
             "PROCESSOR_NAME" => self.processor_name(),
             "PROCESSOR_DESCRIPTION" => {
                 let model = self
@@ -777,6 +783,130 @@ impl HostInformation {
         }
         .into()
     }
+}
+
+#[cfg(windows)]
+fn windows_os_version() -> (String, String) {
+    use windows_sys::Win32::System::SystemInformation::{GetVersionExW, OSVERSIONINFOEXW};
+
+    let mut info: OSVERSIONINFOEXW = unsafe { std::mem::zeroed() };
+    info.dwOSVersionInfoSize = std::mem::size_of::<OSVERSIONINFOEXW>() as u32;
+    // SAFETY: info is a valid version-info structure whose size field is set.
+    if unsafe { GetVersionExW((&raw mut info).cast()) } == 0 {
+        return (String::new(), String::new());
+    }
+    let mut release = String::new();
+    if info.dwMajorVersion <= 4 {
+        release.push_str("NT");
+    }
+    if info.dwMajorVersion == 5 && info.dwMinorVersion == 0 {
+        release.push_str("2000");
+    }
+    if info.dwMajorVersion == 5 && matches!(info.dwMinorVersion, 1 | 2) {
+        release.push_str("XP");
+    }
+    const VER_NT_WORKSTATION: u8 = 1;
+    const VER_NT_SERVER: u8 = 3;
+    const VER_SUITE_DATACENTER: u16 = 0x80;
+    const VER_SUITE_ENTERPRISE: u16 = 0x2;
+    const VER_SUITE_PERSONAL: u16 = 0x200;
+    if info.wProductType == VER_NT_WORKSTATION {
+        if info.dwMajorVersion == 6 && info.dwMinorVersion == 0 {
+            release.push_str("Vista");
+        }
+        if info.dwMajorVersion == 6 && info.dwMinorVersion == 1 {
+            release.push('7');
+        }
+        if info.wSuiteMask & VER_SUITE_PERSONAL != 0 {
+            release.push_str(" Personal");
+        } else {
+            release.push_str(" Professional");
+        }
+    } else if info.wProductType == VER_NT_SERVER {
+        if info.dwMajorVersion == 5 && info.dwMinorVersion == 1 {
+            release.push_str(".NET");
+        }
+        if info.wSuiteMask & VER_SUITE_DATACENTER != 0 {
+            release.push_str(" DataCenter Server");
+        } else if info.wSuiteMask & VER_SUITE_ENTERPRISE != 0 {
+            release.push_str(" Advanced Server");
+        } else {
+            release.push_str(" Server");
+        }
+    }
+    let csd_len = info
+        .szCSDVersion
+        .iter()
+        .position(|unit| *unit == 0)
+        .unwrap_or(info.szCSDVersion.len());
+    let csd = String::from_utf16_lossy(&info.szCSDVersion[..csd_len]);
+    let version = if info.dwMajorVersion <= 4 {
+        format!(
+            "version {}.{} {} (Build {})",
+            info.dwMajorVersion,
+            info.dwMinorVersion,
+            csd,
+            info.dwBuildNumber & 0xffff
+        )
+    } else {
+        format!("{} (Build {})", csd, info.dwBuildNumber & 0xffff)
+    };
+    (release, version)
+}
+
+#[cfg(windows)]
+fn msystem_prefix() -> String {
+    let Ok(msystem) = std::env::var("MSYSTEM") else {
+        return String::new();
+    };
+    if msystem.is_empty() {
+        return String::new();
+    }
+    if let Ok(mut prefix) = std::env::var("MSYSTEM_PREFIX") {
+        prefix = prefix.replace('\\', "/");
+        if std::path::Path::new(&prefix).is_dir() {
+            return prefix;
+        }
+    }
+    let prefixes: &[&str] = match msystem.as_str() {
+        "MSYS" => &["/usr"],
+        "MINGW32" => &["/mingw32", "/mingw"],
+        "MINGW64" => &["/mingw64"],
+        "UCRT64" => &["/ucrt64"],
+        "CLANG32" => &["/clang32"],
+        "CLANG64" => &["/clang64"],
+        "CLANGARM64" => &["/clangarm64"],
+        _ => &[],
+    };
+    find_msystem_prefix(prefixes)
+}
+
+#[cfg(windows)]
+fn find_msystem_prefix(prefixes: &[&str]) -> String {
+    for prefix in prefixes {
+        for mut command in [Command::new("cygpath"), {
+            let mut command = Command::new("sh");
+            command
+                .arg("-c")
+                .arg(format!("cd \"{prefix}\" && cmd //c cd"));
+            command
+        }] {
+            if command.get_program() == "cygpath" {
+                command.arg("-w").arg(prefix);
+            }
+            if let Ok(output) = command.output()
+                && output.status.success()
+            {
+                let mut out = String::from_utf8_lossy(&output.stdout)
+                    .trim()
+                    .replace('\\', "/");
+                if std::path::Path::new(&out).is_dir() {
+                    return std::mem::take(&mut out);
+                }
+            }
+        }
+    }
+    String::new()
 }
 
 #[cfg(unix)]

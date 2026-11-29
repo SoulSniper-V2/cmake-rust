@@ -248,7 +248,7 @@ impl Cache {
         let Some((key, value, kind)) = parse_entry(line) else {
             return Err(format!(
                 "Parse error in cache file {} on line {lineno}. Offending entry: {line}",
-                path.display()
+                crate::cache::convert_to_unix_slashes(&path.to_string_lossy())
             ));
         };
         // Property entries: KEY-ADVANCED etc. (INTERNAL only).

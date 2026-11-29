@@ -1908,7 +1908,11 @@ impl Interp {
         match &trace.file {
             Some(file) => {
                 use std::io::Write;
-                let _ = writeln!(file.borrow_mut(), "{msg}");
+                let _ = file
+                    .borrow_mut()
+                    .write_all(&crate::platform::text_stream_bytes(
+                        format!("{msg}\n").as_bytes(),
+                    ));
             }
             None => self.stderr_line(&msg),
         }

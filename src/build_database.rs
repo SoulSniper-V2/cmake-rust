@@ -196,7 +196,7 @@ impl BuildDatabase {
 
     pub(crate) fn write(&self, path: &str) {
         let text = stream_value(&self.to_value());
-        let _ = std::fs::write(path, text.as_bytes());
+        let _ = std::fs::write(path, crate::platform::text_stream_bytes(text.as_bytes()));
     }
 
     pub(crate) fn merge(dbs: &[BuildDatabase]) -> BuildDatabase {
