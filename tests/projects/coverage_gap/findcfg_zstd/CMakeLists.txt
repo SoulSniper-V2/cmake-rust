@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findcfg_zstd C)
+find_package(zstd CONFIG REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE zstd::libzstd_shared)

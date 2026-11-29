@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findinterplay_disable_zlib C)
+set(CMAKE_DISABLE_FIND_PACKAGE_ZLIB TRUE)
+find_package(ZLIB QUIET)
+message(STATUS "found=${ZLIB_FOUND}")

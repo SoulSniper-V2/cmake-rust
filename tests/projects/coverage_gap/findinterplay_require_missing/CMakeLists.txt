@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findinterplay_require_missing NONE)
+set(CMAKE_REQUIRE_FIND_PACKAGE_NoSuchCmakeRustPkg TRUE)
+find_package(NoSuchCmakeRustPkg QUIET)
+message(STATUS "unreachable")

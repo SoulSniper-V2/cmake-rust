@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_pkgconfig_optional_missing C)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(NO_SUCH_PC QUIET no-such-package-cmake-rust)
+message(STATUS "found=${NO_SUCH_PC_FOUND}")

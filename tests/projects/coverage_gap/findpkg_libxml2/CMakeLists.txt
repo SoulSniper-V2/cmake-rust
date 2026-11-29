@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_libxml2 C)
+find_package(LibXml2 REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE LibXml2::LibXml2)

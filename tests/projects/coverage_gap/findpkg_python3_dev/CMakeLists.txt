@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_python3_dev C)
+find_package(Python3 COMPONENTS Interpreter Development REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE Python3::Python)

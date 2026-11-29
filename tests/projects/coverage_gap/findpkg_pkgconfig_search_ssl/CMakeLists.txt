@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_pkgconfig_search_ssl C)
+find_package(PkgConfig REQUIRED)
+pkg_search_module(SSLPC REQUIRED IMPORTED_TARGET openssl libssl)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE PkgConfig::SSLPC)

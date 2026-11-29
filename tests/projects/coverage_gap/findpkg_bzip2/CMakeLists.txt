@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(findpkg_bzip2 C)
+find_package(BZip2 REQUIRED)
+add_executable(app main.c)
+target_link_libraries(app PRIVATE BZip2::BZip2)
