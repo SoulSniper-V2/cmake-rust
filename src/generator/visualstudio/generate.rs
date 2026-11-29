@@ -78,7 +78,9 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     }
     projects.push(&all_build);
     for i in &installs {
-        projects.push(i);
+        if i.dir == root_bin {
+            projects.push(i);
+        }
     }
     if let Some(r) = &run_tests {
         projects.push(r);
@@ -147,13 +149,13 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         None,
         UtilityRule::RegenerateNormal {
             list_file,
-            inputs: inputs.clone(),
+            inputs: directory_list_inputs(ctx, 0),
         },
     )?;
 
     for install in &installs {
         let force = format!("{}/CMakeFiles/INSTALL_force", install.dir);
-        let rule_file = rule_path(&install.dir, &force);
+        let rule_file = rule_path(&root_bin, &force);
         write_rule_file(&rule_file)?;
         let cmake = super::windows_slashes(&ctx.interp.cmake_command);
         let command = format!("{cmake} -DBUILD_TYPE=$(Configuration) -P cmake_install.cmake");
@@ -235,17 +237,20 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         } else {
             Vec::new()
         };
-        let build = !matches!(project.name.as_str(), "INSTALL" | "RUN_TESTS")
-            && (project.name != "ALL_BUILD"
-                || normal.iter().any(|t| {
-                    t.target
-                        .is_some_and(|target| !matches!(target.kind, TargetKind::Utility))
-                }));
+        let folder = solution_folder(ctx, project);
         sln.push(SlnProject {
             target: project,
             dependencies: deps,
-            build,
+            active_configs: Default::default(),
+            folder,
         });
+    }
+    let depended: std::collections::BTreeSet<String> = sln
+        .iter()
+        .flat_map(|project| project.dependencies.iter().cloned())
+        .collect();
+    for project in &mut sln {
+        project.active_configs = active_configs(ctx, project.target, &configs, &depended);
     }
     sln.sort_by(|a, b| a.target.name.cmp(&b.target.name));
     write_summary(
@@ -256,6 +261,113 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         zero.is_some(),
     )?;
     write_solution(ctx, &state, &configs, &sln)
+}
+
+fn use_folder_property(ctx: &GenCtx) -> bool {
+    if let Some(value) = ctx.interp.global_props.get("USE_FOLDERS") {
+        return crate::util::is_on(value);
+    }
+    ctx.interp.policy_status_at(0, "CMP0143") == crate::policy::PolicyStatus::New
+}
+
+fn predefined_targets_folder(ctx: &GenCtx) -> String {
+    ctx.interp
+        .global_props
+        .get("PREDEFINED_TARGETS_FOLDER")
+        .unwrap_or("CMakePredefinedTargets")
+        .to_owned()
+}
+
+fn solution_folder(ctx: &GenCtx, project: &VsTarget) -> String {
+    if !use_folder_property(ctx) {
+        return String::new();
+    }
+    if let Some(target) = project.target {
+        return target.props.get("FOLDER").unwrap_or_default().to_owned();
+    }
+    if matches!(
+        project.name.as_str(),
+        "ALL_BUILD" | "ZERO_CHECK" | "INSTALL" | "RUN_TESTS" | "PACKAGE"
+    ) {
+        predefined_targets_folder(ctx)
+    } else {
+        String::new()
+    }
+}
+
+fn active_configs(
+    ctx: &GenCtx,
+    project: &VsTarget,
+    configs: &[String],
+    depended: &std::collections::BTreeSet<String>,
+) -> std::collections::BTreeSet<String> {
+    let mut active = std::collections::BTreeSet::new();
+    if let Some(target) = project.target {
+        if target.kind == TargetKind::GlobalTarget {
+            if target.name == "INSTALL" {
+                let value =
+                    ctx.var_safe(target.makefile, "CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD");
+                if crate::util::is_on(&value) {
+                    active.extend(configs.iter().cloned());
+                }
+            } else if target.name == "PACKAGE" {
+                let value =
+                    ctx.var_safe(target.makefile, "CMAKE_VS_INCLUDE_PACKAGE_TO_DEFAULT_BUILD");
+                if crate::util::is_on(&value) {
+                    active.extend(configs.iter().cloned());
+                }
+            }
+            return active;
+        }
+        if target.kind == TargetKind::Utility && !depended.contains(&target.name) {
+            return active;
+        }
+        for config in configs {
+            let upper = config.to_ascii_uppercase();
+            let per_config = target
+                .props
+                .get(&format!("EXCLUDE_FROM_DEFAULT_BUILD_{upper}"));
+            let exclude = per_config
+                .or_else(|| target.props.get("EXCLUDE_FROM_DEFAULT_BUILD"))
+                .is_some_and(crate::util::is_on);
+            if !exclude {
+                active.insert(config.clone());
+            }
+        }
+        return active;
+    }
+    match project.name.as_str() {
+        "ALL_BUILD" | "ZERO_CHECK" if depended.contains(&project.name) => {
+            active.extend(configs.iter().cloned());
+        }
+        "INSTALL" => {
+            let value = ctx.var_safe(0, "CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD");
+            if crate::util::is_on(&value) {
+                active.extend(configs.iter().cloned());
+            }
+        }
+        "PACKAGE" => {
+            let value = ctx.var_safe(0, "CMAKE_VS_INCLUDE_PACKAGE_TO_DEFAULT_BUILD");
+            if crate::util::is_on(&value) {
+                active.extend(configs.iter().cloned());
+            }
+        }
+        _ => {}
+    }
+    active
+}
+
+fn directory_list_inputs(ctx: &GenCtx, dir: usize) -> Vec<String> {
+    let mut files: std::collections::BTreeSet<String> = ctx.interp.makefiles[dir]
+        .list_files
+        .iter()
+        .cloned()
+        .collect();
+    files.remove(&format!(
+        "{}/CMakeLists.txt",
+        ctx.interp.makefiles[dir].source_dir
+    ));
+    files.into_iter().collect()
 }
 
 fn list_inputs(ctx: &GenCtx) -> Vec<String> {

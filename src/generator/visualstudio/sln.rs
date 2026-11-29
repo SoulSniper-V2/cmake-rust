@@ -5,11 +5,57 @@ use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different}
 use crate::generator::ctx::GenCtx;
 
 const CXX_PROJECT_TYPE: &str = "8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942";
+const SOLUTION_FOLDER_TYPE: &str = "2150E333-8FDC-42A3-9474-1A3956D46DE8";
+const FOLDER_GUID_PREFIX: &str = "CMAKE_FOLDER_GUID_";
 
 pub struct SlnProject<'a> {
     pub target: &'a VsTarget<'a>,
     pub dependencies: Vec<String>,
-    pub build: bool,
+    pub active_configs: std::collections::BTreeSet<String>,
+    pub folder: String,
+}
+
+fn solution_folders(
+    projects: &[SlnProject],
+) -> std::collections::BTreeMap<String, std::collections::BTreeSet<String>> {
+    let mut folders: std::collections::BTreeMap<String, std::collections::BTreeSet<String>> =
+        std::collections::BTreeMap::new();
+    for project in projects {
+        if let Some(terminal) = create_solution_folder(&mut folders, &project.folder) {
+            folders
+                .entry(terminal)
+                .or_default()
+                .insert(project.target.name.clone());
+        }
+    }
+    folders
+}
+
+fn create_solution_folder(
+    folders: &mut std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    path: &str,
+) -> Option<String> {
+    if path.is_empty() {
+        return None;
+    }
+    let mut cumulative = String::new();
+    for token in path.split('/').filter(|token| !token.is_empty()) {
+        if cumulative.is_empty() {
+            cumulative = format!("{FOLDER_GUID_PREFIX}{token}");
+        } else {
+            folders
+                .entry(cumulative.clone())
+                .or_default()
+                .insert(format!("{cumulative}/{token}"));
+            cumulative = format!("{cumulative}/{token}");
+        }
+    }
+    if cumulative.is_empty() {
+        None
+    } else {
+        folders.entry(cumulative.clone()).or_default();
+        Some(cumulative)
+    }
 }
 
 pub fn write_solution(
@@ -22,6 +68,18 @@ pub fn write_solution(
     let mut out =
         String::from("\u{feff}\r\nMicrosoft Visual Studio Solution File, Format Version 12.00\r\n");
     out.push_str(&format!("# Visual Studio Version {}\r\n", state.version));
+    let folders = solution_folders(projects);
+    for key in folders.keys() {
+        let guid = project_guid(&ctx.interp.home_binary, key);
+        let full_name = key.replace('/', "\\");
+        let display = full_name
+            .strip_prefix(FOLDER_GUID_PREFIX)
+            .unwrap_or(&full_name);
+        let name_only = display.rsplit('\\').next().unwrap_or(display);
+        out.push_str(&format!(
+            "Project(\"{{{SOLUTION_FOLDER_TYPE}}}\") = \"{name_only}\", \"{display}\", \"{{{guid}}}\"\r\nEndProject\r\n"
+        ));
+    }
     for project in projects {
         let target = project.target;
         let relative = crate::util::relative_path(&ctx.interp.home_binary, &target.dir);
@@ -65,7 +123,7 @@ pub fn write_solution(
                 config,
                 state.platform_name()
             ));
-            if project.build {
+            if project.active_configs.contains(config) {
                 out.push_str(&format!(
                     "\t\t{{{}}}.{}|{}.Build.0 = {}|{}\r\n",
                     project.target.guid,
@@ -78,6 +136,17 @@ pub fn write_solution(
         }
     }
     out.push_str("\tEndGlobalSection\r\n");
+    if !folders.is_empty() {
+        out.push_str("\tGlobalSection(NestedProjects) = preSolution\r\n");
+        for (parent, children) in &folders {
+            let parent_guid = project_guid(&ctx.interp.home_binary, parent);
+            for child in children {
+                let child_guid = project_guid(&ctx.interp.home_binary, child);
+                out.push_str(&format!("\t\t{{{child_guid}}} = {{{parent_guid}}}\r\n"));
+            }
+        }
+        out.push_str("\tEndGlobalSection\r\n");
+    }
     let solution_guid = project_guid(&ctx.interp.home_binary, &format!("{name}.sln"));
     out.push_str("\tGlobalSection(ExtensibilityGlobals) = postSolution\r\n");
     out.push_str(&format!("\t\tSolutionGuid = {{{solution_guid}}}\r\n"));

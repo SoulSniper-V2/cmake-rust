@@ -86,6 +86,12 @@ impl<'a> ProjectWriter<'a> {
             xml.push_str("  <PropertyGroup />\n");
         }
         for config in self.configs {
+            let config_ctx = self.ctx.for_config(config);
+            if let Some(info) = target::module_definition_info(&config_ctx, target, config)
+                && info.def_file_generated
+            {
+                self.write_symbol_export_objects(target, config, &info)?;
+            }
             self.write_item_definition_group(&mut xml, target, config);
         }
         self.write_regeneration_rule(&mut xml, target);
@@ -536,6 +542,7 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("    </ClCompile>\n");
         self.write_rc(xml, target, config, &options);
         self.write_midl(xml, &options.includes);
+        self.write_symbol_export_event(xml, target, config);
         match target.kind {
             TargetKind::StaticLibrary | TargetKind::ObjectLibrary => {
                 xml.push_str("    <Lib>\n");
@@ -587,6 +594,71 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str(&tag(6, "AdditionalIncludeDirectories", &text));
         xml.push_str("      <OutputDirectory>$(ProjectDir)/$(IntDir)</OutputDirectory>\n      <HeaderFileName>%(Filename).h</HeaderFileName>\n      <TypeLibraryName>%(Filename).tlb</TypeLibraryName>\n      <InterfaceIdentifierFileName>%(Filename)_i.c</InterfaceIdentifierFileName>\n      <ProxyFileName>%(Filename)_p.c</ProxyFileName>\n");
         xml.push_str("    </Midl>\n");
+    }
+
+    fn write_symbol_export_objects(
+        &self,
+        target: &Target,
+        config: &str,
+        info: &target::ModuleDefinitionInfo,
+    ) -> std::io::Result<()> {
+        let ctx = self.ctx.for_config(config);
+        let object_dir = target::object_directory(&ctx, target, config);
+        let objects_file = format!("{object_dir}/objects.txt");
+        let mut list = String::new();
+        if info.windows_export_all_symbols {
+            for source in target::sources(&ctx, target, config).iter() {
+                let object = match source.kind {
+                    target::SourceKind::ObjectSource => {
+                        format!("{object_dir}{}", source.object_name)
+                    }
+                    target::SourceKind::ExternalObject => source.path.clone(),
+                    _ => continue,
+                };
+                if object.ends_with(".obj") {
+                    list.push_str(&object);
+                    list.push('\n');
+                }
+            }
+        }
+        for source in &info.sources {
+            list.push_str(source);
+            list.push('\n');
+        }
+        write_if_different(&objects_file, list.as_bytes())
+    }
+
+    fn write_symbol_export_event(&self, xml: &mut String, target: &Target, config: &str) {
+        let ctx = self.ctx.for_config(config);
+        let Some(info) = target::module_definition_info(&ctx, target, config) else {
+            return;
+        };
+        if !info.def_file_generated {
+            return;
+        }
+        let object_dir = target::object_directory(&ctx, target, config);
+        let objects_file = format!("{object_dir}/objects.txt");
+        let working = windows_slashes(&self.ctx.interp.makefiles[target.makefile].binary_dir);
+        let cmake = windows_slashes(&self.ctx.interp.cmake_command);
+        let mut commands = format!("cd {working}\nif %errorlevel% neq 0 goto :cmEnd\n");
+        if working.len() > 1 && working.as_bytes()[1] == b':' {
+            commands.push_str(&format!(
+                "{}:\nif %errorlevel% neq 0 goto :cmEnd\n",
+                &working[..1]
+            ));
+        }
+        commands.push_str(&format!(
+            "{cmake} -E __create_def {} {objects_file}",
+            info.def_file
+        ));
+        xml.push_str("    <PreLinkEvent>\n");
+        xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+        xml.push_str("      <Message>Auto build dll exports</Message>\n");
+        xml.push_str(&format!(
+            "      <Command>{}</Command>\n",
+            esc(&batch_script(config, &commands))
+        ));
+        xml.push_str("    </PreLinkEvent>\n");
     }
 
     fn write_link(&self, xml: &mut String, target: &Target, config: &str) {
@@ -685,12 +757,11 @@ impl<'a> ProjectWriter<'a> {
     }
 
     fn list_inputs(&self, target_dir: usize) -> Vec<String> {
-        let mut files = BTreeSet::new();
-        for mf in &self.ctx.interp.makefiles {
-            for file in &mf.list_files {
-                files.insert(file.clone());
-            }
-        }
+        let mut files: BTreeSet<String> = self.ctx.interp.makefiles[target_dir]
+            .list_files
+            .iter()
+            .cloned()
+            .collect();
         files.remove(&format!(
             "{}/CMakeLists.txt",
             self.ctx.interp.makefiles[target_dir].source_dir
