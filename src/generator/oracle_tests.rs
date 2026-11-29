@@ -376,8 +376,8 @@ fn case(case: &str, build: impl FnOnce(&mut Interp)) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&source).unwrap();
     std::fs::create_dir_all(&binary).unwrap();
-    let src = source.to_str().unwrap().to_owned();
-    let bin = binary.to_str().unwrap().to_owned();
+    let src = source.to_str().unwrap().replace('\\', "/");
+    let bin = binary.to_str().unwrap().replace('\\', "/");
     let mut interp = project(&src, &bin);
     build(&mut interp);
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| check(case, &interp)));

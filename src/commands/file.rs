@@ -545,9 +545,16 @@ fn create_link(interp: &mut Interp, args: &[String]) -> CmdResult {
         }
         if fs::symlink_metadata(to).is_ok() {
             fs::remove_file(to).map_err(|error| {
-                format!(
-                    "Failed to create link '{to}' because existing path cannot be removed: {}\n",
+                // kwsys reports the errno left behind by its Windows
+                // permission probing here; for a directory that observably is
+                // EEXIST rather than the DeleteFileW access-denied error.
+                let reason = if cfg!(windows) && Path::new(to).is_dir() {
+                    "File exists".to_owned()
+                } else {
                     system_error(&error)
+                };
+                format!(
+                    "Failed to create link '{to}' because existing path cannot be removed: {reason}\n"
                 )
             })?;
         }

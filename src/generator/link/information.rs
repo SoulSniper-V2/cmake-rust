@@ -1106,7 +1106,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             self.add_framework(entry);
         } else if default && is_path_to_xcframework(name) && apple {
             self.parse_xcframework(name, &item.backtrace);
-        } else if Path::new(name).is_absolute() {
+        } else if crate::util::is_full_path(name) {
             if Path::new(name).is_dir() {
                 self.query.ctx.message(
                     MessageType::Warning,
@@ -1160,7 +1160,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             if target.kind != TargetKind::SharedLibrary {
                 return;
             }
-        } else if !Path::new(text).is_absolute() || !self.names.is_shared(&filename_name(text)) {
+        } else if !crate::util::is_full_path(text) || !self.names.is_shared(&filename_name(text)) {
             return;
         }
         // If in linking mode, just link to the shared library. An imported

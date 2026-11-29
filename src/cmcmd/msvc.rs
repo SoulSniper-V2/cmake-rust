@@ -96,9 +96,7 @@ impl BindExpLib {
                 }
                 coff::Dump::Bitcode => {}
                 coff::Dump::Unrecognized(machine) => {
-                    write_stdout_text(&format!(
-                        "unrecognized file format in '{filename}, {machine}'\n"
-                    ));
+                    println!("unrecognized file format in '{filename}, {machine}'");
                     return false;
                 }
             }

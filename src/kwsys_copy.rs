@@ -181,9 +181,15 @@ mod tests {
         let file = dir.join("f");
         fs::write(&file, "x").unwrap();
         let file = file.to_string_lossy().into_owned();
+        let exists = if cfg!(windows) {
+            // Windows CreateDirectory reports ERROR_ALREADY_EXISTS.
+            183
+        } else {
+            libc::EEXIST
+        };
         assert_eq!(
             make_directory(&file).unwrap_err().raw_os_error(),
-            Some(libc::EEXIST)
+            Some(exists)
         );
         assert!(make_directory(&format!("{}/a/b", dir.display())).is_ok());
         let _ = fs::remove_dir_all(&dir);

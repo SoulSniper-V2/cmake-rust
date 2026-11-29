@@ -264,7 +264,7 @@ fn append(lhs: &str, rhs: &str) -> String {
     }
     let mut output = lhs.to_owned();
     if !left.filename().is_empty() || (left.absolute() && left.root_dir.is_empty()) {
-        output.push(if cfg!(windows) { '\\' } else { '/' });
+        output.push('/');
     }
     output.push_str(right.relative);
     output

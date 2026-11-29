@@ -33,6 +33,13 @@ pub const REAL_PATH: Policy = Policy {
     existence_required: true,
     actual_case: cfg!(windows),
 };
+/// `Policies::CasePath`.
+#[allow(dead_code)]
+pub const CASE_PATH: Policy = Policy {
+    symlinks: Symlinks::None,
+    existence_required: false,
+    actual_case: cfg!(windows),
+};
 /// `Policies::NaivePath` (and `CasePath` off Windows and macOS).
 #[allow(dead_code)]
 pub const NAIVE_PATH: Policy = Policy {
@@ -417,7 +424,14 @@ pub fn resolve_tilde_path(p: &str) -> String {
 /// LogicalPath resolver relative to the working directory.
 pub fn to_normalized_path_on_disk(p: &str) -> String {
     let p = resolve_tilde_path(p);
-    match resolve(&p, LOGICAL_PATH) {
+    // cmSystemTools uses CasePath on Windows: normalize case without
+    // following symlinks. Elsewhere it uses LogicalPath's lazy symlink rule.
+    let policy = if cfg!(windows) {
+        CASE_PATH
+    } else {
+        LOGICAL_PATH
+    };
+    match resolve(&p, policy) {
         Ok(path) | Err((path, _)) => path,
     }
 }
@@ -431,10 +445,13 @@ mod tests {
         // InitLogicalWorkingDirectory: ToNormalizedPathOnDisk(PWD).
         let dir = std::env::temp_dir().canonicalize().unwrap();
         let spelled = format!("{}//.", dir.display());
-        assert_eq!(logical_from_pwd(Some(spelled), &dir), dir.to_string_lossy());
+        assert_eq!(
+            logical_from_pwd(Some(spelled), &dir),
+            dir.to_string_lossy().replace('\\', "/")
+        );
         assert_eq!(
             logical_from_pwd(Some("rel".into()), &dir),
-            dir.to_string_lossy()
+            dir.to_string_lossy().replace('\\', "/")
         );
     }
 

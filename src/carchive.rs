@@ -760,6 +760,10 @@ fn create_tar_inner(
         return false;
     }
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    #[cfg(windows)]
+    let cwd = cwd.to_string_lossy().replace('\\', "/");
+    #[cfg(not(windows))]
+    let cwd = cwd.to_string_lossy().into_owned();
     let out = match File::create(out_file_name) {
         Ok(out) => out,
         Err(error) => {
@@ -788,8 +792,8 @@ fn create_tar_inner(
     writer.set_verbose(verbose);
     let mut success = true;
     for path in files {
-        let path = if Path::new(path).is_absolute() {
-            to_relative(&cwd.to_string_lossy(), path)
+        let path = if crate::util::is_full_path(path) {
+            to_relative(&cwd, path)
         } else {
             path.clone()
         };
@@ -803,9 +807,21 @@ fn create_tar_inner(
 
 /// `cmSystemTools::ConvertToRelativePath`: `remote` expressed relative to
 /// the `local` directory (both already absolute).
+#[cfg(windows)]
+fn relative_components(path: &str) -> Vec<&str> {
+    path.split(['/', '\\'])
+        .filter(|part| !part.is_empty())
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn relative_components(path: &str) -> Vec<&str> {
+    path.split('/').filter(|part| !part.is_empty()).collect()
+}
+
 fn to_relative(local: &str, remote: &str) -> String {
-    let local: Vec<&str> = local.split('/').filter(|part| !part.is_empty()).collect();
-    let remote: Vec<&str> = remote.split('/').filter(|part| !part.is_empty()).collect();
+    let local = relative_components(local);
+    let remote = relative_components(remote);
     let common = local
         .iter()
         .zip(&remote)
@@ -1074,9 +1090,23 @@ fn format_date(timestamp: libc::time_t) -> String {
         return String::new();
     };
     let format = if timestamp.abs_diff(now) > 365 * 86400 / 2 {
-        c"%e %b  %Y"
+        #[cfg(windows)]
+        {
+            c"%d %b  %Y"
+        }
+        #[cfg(not(windows))]
+        {
+            c"%e %b  %Y"
+        }
     } else {
-        c"%e %b %H:%M"
+        #[cfg(windows)]
+        {
+            c"%d %b %H:%M"
+        }
+        #[cfg(not(windows))]
+        {
+            c"%e %b %H:%M"
+        }
     };
     crate::bytes::decode(&crate::timeutil::strftime(format, &tm))
 }

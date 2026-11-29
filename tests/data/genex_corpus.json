@@ -821,11 +821,11 @@
       "output": "a;b;c"
     },
     {
-      "expression": "$<UPPER_CASE: hello,world:ä >",
+      "expression": "$<UPPER_CASE: hello,world:\u00e4 >",
       "setup": {
         "language": "NONE"
       },
-      "output": " HELLO,WORLD:ä "
+      "output": " HELLO,WORLD:\u00e4 "
     },
     {
       "expression": "$<UPPER_CASE>",
@@ -842,11 +842,11 @@
       "output": ","
     },
     {
-      "expression": "$<LOWER_CASE:Hello,World:Ä >",
+      "expression": "$<LOWER_CASE:Hello,World:\u00c4 >",
       "setup": {
         "language": "NONE"
       },
-      "output": "hello,world:Ä "
+      "output": "hello,world:\u00c4 "
     },
     {
       "expression": "$<LOWER_CASE:$<UPPER_CASE:Word>>",
@@ -870,14 +870,14 @@
       "output": ""
     },
     {
-      "expression": "$<MAKE_C_IDENTIFIER:9 chars-ä.>",
+      "expression": "$<MAKE_C_IDENTIFIER:9 chars-\u00e4.>",
       "setup": {
         "language": "NONE"
       },
       "output": "_9_chars____"
     },
     {
-      "expression": "$<MAKE_C_IDENTIFIER:á>",
+      "expression": "$<MAKE_C_IDENTIFIER:\u00e1>",
       "setup": {
         "language": "NONE"
       },
@@ -1140,28 +1140,32 @@
       "setup": {
         "language": "NONE"
       },
-      "output": "/a:/b"
+      "output": "/a:/b",
+      "windows_output": "\\a;\\b"
     },
     {
       "expression": "$<SHELL_PATH:/some path;/more path>",
       "setup": {
         "language": "NONE"
       },
-      "output": "/some path:/more path"
+      "output": "/some path:/more path",
+      "windows_output": "\\some path;\\more path"
     },
     {
       "expression": "$<SHELL_PATH:~/folder>",
       "setup": {
         "language": "NONE"
       },
-      "output": "~/folder"
+      "output": "~/folder",
+      "windows_error": "  Error evaluating generator expression:\n\n    $<SHELL_PATH:~/folder>\n\n  \"~/folder\" is not an absolute path.\n"
     },
     {
       "expression": "$<SHELL_PATH:/with//double/>",
       "setup": {
         "language": "NONE"
       },
-      "output": "/with//double/"
+      "output": "/with//double/",
+      "windows_output": "\\with\\\\double\\"
     },
     {
       "expression": "$<SHELL_PATH:/abs;relative>",
@@ -1182,7 +1186,8 @@
       "setup": {
         "language": "NONE"
       },
-      "error": "  Error evaluating generator expression:\n\n    $<SHELL_PATH:C:\\folder>\n\n  \"C:\\folder\" is not an absolute path.\n"
+      "error": "  Error evaluating generator expression:\n\n    $<SHELL_PATH:C:\\folder>\n\n  \"C:\\folder\" is not an absolute path.\n",
+      "windows_output": "C:\\folder"
     },
     {
       "expression": "$<TARGET_NAME:missing>",
@@ -1805,7 +1810,8 @@
       "setup": {
         "language": "NONE"
       },
-      "output": "1"
+      "output": "1",
+      "windows_output": "0"
     },
     {
       "expression": "$<PATH_EQUAL:,>",
@@ -4084,14 +4090,16 @@
       "setup": {
         "language": "NONE"
       },
-      "output": ""
+      "output": "",
+      "windows_output": "C:"
     },
     {
       "expression": "$<PATH:GET_ROOT_NAME,//root/a>",
       "setup": {
         "language": "NONE"
       },
-      "output": ""
+      "output": "",
+      "windows_output": "//root"
     },
     {
       "expression": "$<PATH:GET_ROOT_NAME,/a;/b>",
@@ -4119,14 +4127,16 @@
       "setup": {
         "language": "NONE"
       },
-      "output": ""
+      "output": "",
+      "windows_output": "/"
     },
     {
       "expression": "$<PATH:GET_ROOT_PATH,//tmp>",
       "setup": {
         "language": "NONE"
       },
-      "output": "/"
+      "output": "/",
+      "windows_output": "//tmp"
     },
     {
       "expression": "$<PATH:GET_ROOT_PATH,/;a>",
@@ -4273,7 +4283,8 @@
       "setup": {
         "language": "NONE"
       },
-      "output": "0"
+      "output": "0",
+      "windows_output": "1"
     },
     {
       "expression": "$<PATH:HAS_ROOT_DIRECTORY,/>",
@@ -4427,7 +4438,8 @@
       "setup": {
         "language": "NONE"
       },
-      "output": "1"
+      "output": "1",
+      "windows_output": "0"
     },
     {
       "expression": "$<PATH:IS_ABSOLUTE,relative>",
@@ -4441,7 +4453,8 @@
       "setup": {
         "language": "NONE"
       },
-      "output": "0"
+      "output": "0",
+      "windows_output": "1"
     },
     {
       "expression": "$<PATH:IS_ABSOLUTE,~/x>",
@@ -4455,7 +4468,8 @@
       "setup": {
         "language": "NONE"
       },
-      "output": "0"
+      "output": "0",
+      "windows_output": "1"
     },
     {
       "expression": "$<PATH:IS_RELATIVE,relative>",
@@ -4560,21 +4574,24 @@
       "setup": {
         "language": "NONE"
       },
-      "output": "a//b//"
+      "output": "a//b//",
+      "windows_output": "a\\\\b\\\\"
     },
     {
       "expression": "$<PATH:NATIVE_PATH,///foo>",
       "setup": {
         "language": "NONE"
       },
-      "output": "///foo"
+      "output": "///foo",
+      "windows_output": "\\\\\\foo"
     },
     {
       "expression": "$<PATH:NATIVE_PATH,NORMALIZE,a/b/../.>",
       "setup": {
         "language": "NONE"
       },
-      "output": "a/"
+      "output": "a/",
+      "windows_output": "a\\"
     },
     {
       "expression": "$<PATH:APPEND,a;b,child,leaf>",

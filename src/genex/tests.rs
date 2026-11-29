@@ -263,6 +263,11 @@ struct Case {
     setup: Setup,
     output: Option<String>,
     error: Option<String>,
+    /// Host-dependent path semantics recorded from the Windows oracle.  The
+    /// base fields are the Linux oracle capture; CMake's `cmCMakePath` and
+    /// Windows-shell conversion genuinely differ by host platform.
+    windows_output: Option<String>,
+    windows_error: Option<String>,
     #[serde(default)]
     loop_steps: Vec<String>,
 }
@@ -305,7 +310,13 @@ fn replay(case: &Case) {
         ..EvalContext::default()
     };
     let actual = evaluate(&parse(&case.expression), &mut ctx, &mut host);
-    if let Some(expected) = &case.output {
+    let (output, expected_error) =
+        if cfg!(windows) && (case.windows_output.is_some() || case.windows_error.is_some()) {
+            (case.windows_output.as_ref(), case.windows_error.as_ref())
+        } else {
+            (case.output.as_ref(), case.error.as_ref())
+        };
+    if let Some(expected) = output {
         assert_eq!(actual, Ok(expected.clone()), "{}", case.expression);
     } else {
         let error = actual.expect_err(&case.expression);
@@ -314,7 +325,7 @@ fn replay(case: &Case) {
         // blocks. Ignore only diagnostic block terminators.
         assert_eq!(
             body.trim_end(),
-            case.error.as_deref().unwrap().trim_end(),
+            expected_error.unwrap().trim_end(),
             "{}",
             case.expression
         );
