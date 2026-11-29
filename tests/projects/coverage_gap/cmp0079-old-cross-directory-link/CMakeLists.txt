@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(Cmp0079OLD C)
+cmake_policy(SET CMP0079 OLD)
+add_subdirectory(sub)
+target_link_libraries(app PRIVATE lib)
