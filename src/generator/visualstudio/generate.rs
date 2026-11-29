@@ -111,7 +111,11 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         }
         refs.sort_by(|a, b| a.name.cmp(&b.name));
         refs.dedup_by(|a, b| a.name == b.name);
-        writer.write_target(project, &refs)?;
+        if target.kind == TargetKind::Utility {
+            writer.write_user_utility(project, &refs)?;
+        } else {
+            writer.write_target(project, &refs)?;
+        }
     }
 
     let inputs = list_inputs(ctx);
@@ -434,11 +438,7 @@ fn write_summary(
     let mut out = String::new();
     for (dir, mf) in ctx.interp.makefiles.iter().enumerate() {
         for project in normal {
-            if project.dir == mf.binary_dir
-                && project
-                    .target
-                    .is_some_and(|target| !matches!(target.kind, TargetKind::Utility))
-            {
+            if project.dir == mf.binary_dir {
                 out.push_str(&format!(
                     "{}/CMakeFiles/{}.dir\n",
                     project.dir, project.name

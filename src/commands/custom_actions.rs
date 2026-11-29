@@ -22,7 +22,7 @@
 use crate::interp::Interp;
 use crate::messages::{Frame, MessageType};
 use crate::state::{CustomCommand, GeneratorAction, OutputSource};
-use crate::util::{is_on, is_subdirectory};
+use crate::util::{filename_name, filename_path, is_on, is_subdirectory};
 
 use super::target::{find_known_source, find_source_index, has_genex, source_index};
 
@@ -338,6 +338,25 @@ fn rule_file_name(
     }
 }
 
+/// `cmGlobalGenerator::GenerateRuleFile`, with the VS 10+ override that
+/// hides rule files below a hash of their output directory.
+fn generate_rule_file(interp: &Interp, output: &str) -> String {
+    if crate::generator::visualstudio::is_visual_studio(
+        interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+    ) {
+        use md5::{Digest, Md5};
+        let dir = filename_path(output);
+        let hash = format!("{:x}", Md5::digest(dir.as_bytes()));
+        format!(
+            "{}/CMakeFiles/{hash}/{}.rule",
+            interp.home_binary,
+            filename_name(output)
+        )
+    } else {
+        format!("{output}.rule")
+    }
+}
+
 /// `AddCustomCommand` (anonymous namespace of cmLocalGenerator.cxx).
 /// Returns the index of the source carrying the command.
 fn add_custom_command(
@@ -370,10 +389,8 @@ fn add_custom_command(
         Some(index) => index,
         None => {
             let first = command.outputs.first()?.clone();
-            let rule = format!(
-                "{}.rule",
-                rule_file_name(interp, expand, dir, &first, &backtrace)?
-            );
+            let output = rule_file_name(interp, expand, dir, &first, &backtrace)?;
+            let rule = generate_rule_file(interp, &output);
             if let Some(index) = find_known_source(interp, dir, &rule)
                 && let Some(existing) = &interp.ext.sources[&dir][index].custom_command
                 && !replace

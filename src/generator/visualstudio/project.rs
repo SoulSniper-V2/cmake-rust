@@ -6,6 +6,7 @@ use super::options::{Options, Tool, escape_msbuild, load_flag_table};
 use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different};
 use crate::cache::convert_to_unix_slashes;
 use crate::generator::ctx::GenCtx;
+use crate::generator::custom;
 use crate::generator::flags::compile_target_vars;
 use crate::generator::target::{self, ArtifactType};
 use crate::state::{Target, TargetKind};
@@ -775,6 +776,367 @@ impl<'a> ProjectWriter<'a> {
         }
         xml.push_str("    </Link>\n");
         xml.push_str("    <ProjectReference>\n      <LinkLibraryDependencies>false</LinkLibraryDependencies>\n    </ProjectReference>\n");
+    }
+
+    /// Write a user add_custom_target project.  Unlike compiled targets it
+    /// has no output artifact or compile/link item definitions; its utility
+    /// command is represented by the generated `.rule` source's CustomBuild.
+    pub fn write_user_utility(
+        &self,
+        project: &VsTarget<'a>,
+        references: &[VsTarget<'a>],
+    ) -> std::io::Result<()> {
+        let target = project.target.expect("utility target");
+        let mut xml = String::from("\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
+        self.write_header(
+            &mut xml,
+            &project.name,
+            &project.guid,
+            "Utility",
+            true,
+            Some(target),
+        );
+        xml.push_str(
+            "  <PropertyGroup>\n    <_ProjectFileVersion>10.0.20506.1</_ProjectFileVersion>\n",
+        );
+        for config in self.configs {
+            xml.push_str(&cond_tag(
+                4,
+                "IntDir",
+                &condition(config, self.state.platform_name()),
+                "$(Platform)\\$(Configuration)\\$(ProjectName)\\",
+            ));
+        }
+        xml.push_str("  </PropertyGroup>\n");
+        for config in self.configs {
+            xml.push_str(&format!(
+                "  <ItemDefinitionGroup Condition=\"{}\">\n",
+                attr_esc(&condition(config, self.state.platform_name()))
+            ));
+            self.write_midl(&mut xml, &[]);
+            self.write_events(&mut xml, target, config);
+            xml.push_str("  </ItemDefinitionGroup>\n");
+        }
+        let rules = self.write_custom_commands(&mut xml, target)?;
+        self.write_utility_sources(&mut xml, target);
+        xml.push_str("  <ItemGroup />\n");
+        self.write_project_references(&mut xml, project, references);
+        xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\" />\n");
+        xml.push_str("  <ImportGroup Label=\"ExtensionTargets\">\n  </ImportGroup>\n");
+        xml.push_str("</Project>");
+        write_if_different(&project.project_path(), xml.as_bytes())?;
+        self.write_user_utility_filters(project, target, &rules)
+    }
+
+    fn write_events(&self, xml: &mut String, target: &Target, config: &str) {
+        for (name, kind) in [
+            ("PreLinkEvent", crate::state::CustomCommandKind::PreLink),
+            ("PreBuildEvent", crate::state::CustomCommandKind::PreBuild),
+            ("PostBuildEvent", crate::state::CustomCommandKind::PostBuild),
+        ] {
+            let mut comments = Vec::new();
+            let mut scripts = Vec::new();
+            for command in target
+                .custom_commands
+                .iter()
+                .filter(|command| command.kind == kind)
+            {
+                let config_ctx = self.ctx.for_config(config);
+                let spec = custom::spec_from_command(&config_ctx, command);
+                let evaluated = custom::evaluate_spec_cfg(&config_ctx, &spec, config, config);
+                if evaluated
+                    .command_lines
+                    .iter().all(|line| line.first().is_none_or(|argv0| argv0.is_empty()))
+                {
+                    continue;
+                }
+                comments.push(evaluated.comment.clone().unwrap_or_default());
+                scripts.push(self.custom_command_text(&evaluated, command.makefile));
+            }
+            let script = scripts.join("\n");
+            if script.is_empty() {
+                continue;
+            }
+            xml.push_str(&format!("    <{name}>\n"));
+            xml.push_str(&tag(6, "Message", &comments.join("\n")));
+            xml.push_str(&format!(
+                "      <Command>{}</Command>\n",
+                esc(&batch_script(config, &script))
+            ));
+            xml.push_str(&format!("    </{name}>\n"));
+        }
+    }
+
+    /// `cmLocalVisualStudioGenerator::ConstructScript`, without the local
+    /// context and final error check that [`batch_script`] appends.
+    fn custom_command_text(
+        &self,
+        evaluated: &custom::EvaluatedCommand,
+        makefile: usize,
+    ) -> String {
+        let binary_dir = self.ctx.interp.makefiles[makefile].binary_dir.clone();
+        let mut lines = Vec::new();
+        if !evaluated.working_directory.is_empty() {
+            let working = windows_slashes(&evaluated.working_directory);
+            lines.push(format!(
+                "cd {}",
+                crate::outconv::escape_for_shell(
+                    &working,
+                    crate::outconv::FLAG_VSIDE | crate::outconv::FLAG_ALLOW_MAKE_VARIABLES,
+                )
+            ));
+            if working.len() > 1 && working.as_bytes()[1] == b':' {
+                lines.push(format!("{}:", &working[..1]));
+            }
+        }
+        for (index, argv) in evaluated.command_lines.iter().enumerate() {
+            if argv.first().is_none_or(|argv0| argv0.is_empty()) {
+                continue;
+            }
+            let mut program = argv[0].clone();
+            let mut call = "";
+            if program.len() > 4 {
+                let suffix = program[program.len() - 4..].to_ascii_lowercase();
+                if suffix == ".bat" || suffix == ".cmd" {
+                    call = "call ";
+                }
+            }
+            if evaluated.working_directory.is_empty() {
+                program = custom::maybe_relative_to(
+                    self.ctx,
+                    makefile,
+                    &binary_dir,
+                    &program,
+                );
+            }
+            program = windows_slashes(&program);
+            let mut line = format!(
+                "{}{}",
+                call,
+                crate::outconv::escape_for_shell(
+                    &program,
+                    crate::outconv::FLAG_VSIDE | crate::outconv::FLAG_ALLOW_MAKE_VARIABLES,
+                )
+            );
+            evaluated.append_arguments(self.ctx, index, crate::outconv::FLAG_VSIDE, &mut line);
+            lines.push(line);
+        }
+        lines.join("\nif %errorlevel% neq 0 goto :cmEnd\n")
+    }
+
+    fn write_custom_commands(
+        &self,
+        xml: &mut String,
+        target: &Target,
+    ) -> std::io::Result<Vec<String>> {
+        let ctx = self.ctx.for_config(&self.configs[0]);
+        let sources = target::sources(&ctx, target, &self.configs[0]);
+        let list_file = format!(
+            "{}/CMakeLists.txt",
+            self.ctx.interp.makefiles[target.makefile].source_dir
+        );
+        let mut visited = BTreeSet::new();
+        let mut rules = Vec::new();
+        for source in sources.iter() {
+            if source.path == list_file || !visited.insert(source.path.clone()) {
+                continue;
+            }
+            let Some(index) =
+                crate::commands::target::find_known_source(self.ctx.interp, target.makefile, &source.path)
+            else {
+                continue;
+            };
+            let Some(command) = self.ctx.interp.ext.sources[&target.makefile][index]
+                .custom_command
+                .as_ref()
+            else {
+                continue;
+            };
+            self.write_custom_rule(xml, &source.path, source.generated, command)?;
+            rules.push(source.path.clone());
+        }
+        self.write_regeneration_rule(xml, target);
+        Ok(rules)
+    }
+
+    fn write_custom_rule(
+        &self,
+        xml: &mut String,
+        include: &str,
+        source_generated: bool,
+        command: &crate::state::CustomCommand,
+    ) -> std::io::Result<()> {
+        if include.ends_with(".rule") && !std::path::Path::new(include).exists() {
+            write_if_different(include, b"# generated from CMake\n")?;
+        }
+        xml.push_str("  <ItemGroup>\n");
+        xml.push_str(&format!(
+            "    <CustomBuild Include=\"{}\">\n",
+            attr_esc(&windows_slashes(include))
+        ));
+        let cmp0147 = crate::policy::index_of("CMP0147")
+            .and_then(|index| command.policies.get(index))
+            == Some(crate::policy::PolicyStatus::New);
+        let disable_parallel = target::source_prop(
+            self.ctx,
+            command.makefile,
+            include,
+            "VS_CUSTOM_COMMAND_DISABLE_PARALLEL_BUILD",
+        )
+        .is_some_and(|value| crate::util::is_on(&value));
+        let parallel = cmp0147
+            && !command.uses_terminal
+            && (command.main_dependency.is_empty() || !source_generated)
+            && !disable_parallel;
+        for config in self.configs {
+            let config_ctx = self.ctx.for_config(config);
+            let spec = custom::spec_from_command(&config_ctx, command);
+            let evaluated = custom::evaluate_spec_cfg(&config_ctx, &spec, config, config);
+            let cond = condition(config, self.state.platform_name());
+            if parallel {
+                xml.push_str(&cond_tag(6, "BuildInParallel", &cond, "true"));
+            }
+            let message = evaluated.comment.clone().unwrap_or_else(|| {
+                if evaluated.outputs.is_empty() {
+                    String::new()
+                } else {
+                    let dir = self.ctx.interp.makefiles[command.makefile].binary_dir.clone();
+                    let paths = evaluated
+                        .outputs
+                        .iter()
+                        .map(|output| custom::maybe_relative_to(self.ctx, command.makefile, &dir, output))
+                        .collect::<Vec<_>>();
+                    format!("Generating {}", paths.join(", "))
+                }
+            });
+            xml.push_str(&cond_tag(6, "Message", &cond, &message));
+            let script = self.custom_command_text(&evaluated, command.makefile);
+            xml.push_str(&format!(
+                "      <Command Condition=\"{}\">{}</Command>\n",
+                attr_esc(&cond),
+                esc(&batch_script(config, &script))
+            ));
+            let mut unique = BTreeSet::from([include.to_owned()]);
+            let inputs = evaluated
+                .depends
+                .iter()
+                .filter(|input| unique.insert((*input).clone()))
+                .map(|v| windows_slashes(&escape_msbuild(v)))
+                .collect::<Vec<_>>();
+            let mut input_text = inputs.join(";");
+            if !input_text.is_empty() {
+                input_text.push(';');
+            }
+            input_text.push_str("%(AdditionalInputs)");
+            xml.push_str(&cond_tag(6, "AdditionalInputs", &cond, &input_text));
+            xml.push_str(&cond_tag(
+                6,
+                "Outputs",
+                &cond,
+                &evaluated
+                    .outputs
+                    .iter()
+                    .map(|v| windows_slashes(v))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ));
+            xml.push_str(&cond_tag(6, "LinkObjects", &cond, "false"));
+            let symbolic = evaluated.outputs.iter().chain(evaluated.depends.iter()).any(|path| {
+                crate::commands::target::find_known_source(self.ctx.interp, command.makefile, path)
+                    .is_some_and(|index| {
+                        crate::util::is_on_opt(
+                            self.ctx.interp.ext.sources[&command.makefile][index]
+                                .props
+                                .get("SYMBOLIC"),
+                        )
+                    })
+            });
+            if symbolic && self.state.version >= 16 {
+                xml.push_str(&cond_tag(6, "VerifyInputsAndOutputsExist", &cond, "false"));
+            }
+        }
+        xml.push_str("    </CustomBuild>\n  </ItemGroup>\n");
+        Ok(())
+    }
+
+    fn write_utility_sources(&self, xml: &mut String, target: &Target) {
+        let ctx = self.ctx.for_config(&self.configs[0]);
+        let sources = target::sources(&ctx, target, &self.configs[0]);
+        let list_file = format!(
+            "{}/CMakeLists.txt",
+            self.ctx.interp.makefiles[target.makefile].source_dir
+        );
+        xml.push_str("  <ItemGroup>\n");
+        for source in sources.iter() {
+            if source.path == list_file || source.kind == target::SourceKind::CustomCommandOutput {
+                continue;
+            }
+            xml.push_str(&format!(
+                "    <None Include=\"{}\">\n    </None>\n",
+                attr_esc(&windows_slashes(&source.path))
+            ));
+        }
+        xml.push_str("  </ItemGroup>\n");
+    }
+
+    fn write_user_utility_filters(
+        &self,
+        project: &VsTarget<'a>,
+        target: &Target,
+        rules: &[String],
+    ) -> std::io::Result<()> {
+        let mut xml = format!(
+            "\u{feff}<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Project ToolsVersion=\"{}\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n",
+            self.state.ide_version()
+        );
+        let list_file = format!(
+            "{}/CMakeLists.txt",
+            self.ctx.interp.makefiles[target.makefile].source_dir
+        );
+        xml.push_str("  <ItemGroup>\n");
+        let mut cmake_rules = false;
+        for rule in rules {
+            if rule.ends_with(".rule") {
+                cmake_rules = true;
+                xml.push_str(&format!(
+                    "    <CustomBuild Include=\"{}\">\n      <Filter>CMake Rules</Filter>\n    </CustomBuild>\n",
+                    attr_esc(&windows_slashes(rule))
+                ));
+            } else {
+                xml.push_str(&format!(
+                    "    <CustomBuild Include=\"{}\" />\n",
+                    attr_esc(&windows_slashes(rule))
+                ));
+            }
+        }
+        xml.push_str(&format!(
+            "    <CustomBuild Include=\"{}\" />\n  </ItemGroup>\n",
+            attr_esc(&windows_slashes(&list_file))
+        ));
+        let ctx = self.ctx.for_config(&self.configs[0]);
+        let sources = target::sources(&ctx, target, &self.configs[0]);
+        xml.push_str("  <ItemGroup>\n");
+        for source in sources.iter() {
+            if source.path == list_file || source.kind == target::SourceKind::CustomCommandOutput {
+                continue;
+            }
+            xml.push_str(&format!(
+                "    <None Include=\"{}\" />\n",
+                attr_esc(&windows_slashes(&source.path))
+            ));
+        }
+        xml.push_str("  </ItemGroup>\n  <ItemGroup>\n");
+        if cmake_rules {
+            let guid = project_guid(&self.ctx.interp.home_binary, "SG_Filter_CMake Rules");
+            xml.push_str(&format!(
+                "    <Filter Include=\"CMake Rules\">\n      <UniqueIdentifier>{{{guid}}}</UniqueIdentifier>\n    </Filter>\n"
+            ));
+        }
+        xml.push_str("  </ItemGroup>\n</Project>\n");
+        write_if_different(
+            &format!("{}.filters", project.project_path()),
+            xml.as_bytes(),
+        )
     }
 
     fn list_inputs(&self, target_dir: usize) -> Vec<String> {
