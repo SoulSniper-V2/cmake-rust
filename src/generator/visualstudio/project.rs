@@ -496,7 +496,34 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("  </ItemGroup>\n");
         xml.push_str("  <PropertyGroup Label=\"Globals\">\n");
         xml.push_str(&tag(4, "ProjectGuid", &format!("{{{guid}}}")));
-        xml.push_str(&tag(4, "Keyword", "Win32Proj"));
+        if let Some(value) = target.and_then(|target| target.props.get("VS_GLOBAL_PROJECT_TYPES")) {
+            xml.push_str(&tag(4, "ProjectTypes", value));
+        }
+        let keyword = target
+            .and_then(|target| target.props.get("VS_GLOBAL_KEYWORD"))
+            .unwrap_or("Win32Proj");
+        xml.push_str(&tag(4, "Keyword", keyword));
+        if let Some(value) = target.and_then(|target| target.props.get("VS_GLOBAL_ROOTNAMESPACE")) {
+            xml.push_str(&tag(4, "RootNamespace", value));
+        }
+        if let Some(target) = target {
+            for (key, value) in target.props.iter() {
+                let Some(global_key) = key.strip_prefix("VS_GLOBAL_") else {
+                    continue;
+                };
+                if global_key.is_empty()
+                    || matches!(global_key, "PROJECT_TYPES" | "ROOTNAMESPACE" | "KEYWORD")
+                {
+                    continue;
+                }
+                xml.push_str(&tag(4, global_key, value));
+            }
+        }
+        if self.state.platform_name() == "ARM64" {
+            xml.push_str(&tag(4, "WindowsSDKDesktopARM64Support", "true"));
+        } else if self.state.platform_name() == "ARM" {
+            xml.push_str(&tag(4, "WindowsSDKDesktopARMSupport", "true"));
+        }
         if !self.state.windows_target_platform_version.is_empty() {
             xml.push_str(&tag(
                 4,
@@ -504,8 +531,35 @@ impl<'a> ProjectWriter<'a> {
                 &self.state.windows_target_platform_version,
             ));
         }
+        if let Some(value) =
+            target.and_then(|target| target.props.get("VS_WINDOWS_TARGET_PLATFORM_MIN_VERSION"))
+        {
+            xml.push_str(&tag(4, "WindowsTargetPlatformMinVersion", value));
+        }
+        if let Some(target) = target
+            && let (Some(project_name), Some(local_path), Some(provider)) = (
+                target.props.get("VS_SCC_PROJECTNAME"),
+                target.props.get("VS_SCC_LOCALPATH"),
+                target.props.get("VS_SCC_PROVIDER"),
+            )
+        {
+            xml.push_str(&tag(4, "SccProjectName", project_name));
+            xml.push_str(&tag(4, "SccLocalPath", local_path));
+            xml.push_str(&tag(4, "SccProvider", provider));
+            if let Some(aux_path) = target.props.get("VS_SCC_AUXPATH") {
+                xml.push_str(&tag(4, "SccAuxPath", aux_path));
+            }
+        }
+        if target
+            .is_some_and(|target| crate::util::is_on_opt(target.props.get("VS_WINRT_COMPONENT")))
+        {
+            xml.push_str(&tag(4, "WinMDAssembly", "true"));
+        }
         xml.push_str(&tag(4, "Platform", self.state.platform_name()));
-        xml.push_str(&tag(4, "ProjectName", name));
+        let project_name = target
+            .and_then(|target| target.props.get("PROJECT_LABEL"))
+            .unwrap_or(name);
+        xml.push_str(&tag(4, "ProjectName", project_name));
         xml.push_str(&tag(4, "VCProjectUpgraderObjectName", "NoUpgrade"));
         xml.push_str("  </PropertyGroup>\n");
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.Default.props\" />\n");
@@ -516,7 +570,10 @@ impl<'a> ProjectWriter<'a> {
             ));
             xml.push_str(&tag(4, "ConfigurationType", config_type));
             xml.push_str(&tag(4, "CharacterSet", "MultiByte"));
-            xml.push_str(&tag(4, "PlatformToolset", self.state.platform_toolset()));
+            let toolset = target
+                .and_then(|target| target.props.get("VS_PLATFORM_TOOLSET"))
+                .unwrap_or_else(|| self.state.platform_toolset());
+            xml.push_str(&tag(4, "PlatformToolset", toolset));
             // cmVisualStudio10TargetGenerator::WriteMSToolConfigurationValuesCommon.
             // CMP0162 NEW supplies UseDebugLibraries unless VS_USE_DEBUG_LIBRARIES
             // explicitly controls or suppresses it.
@@ -525,8 +582,16 @@ impl<'a> ProjectWriter<'a> {
             if let Some(target) = target
                 && let Some(value) = target.props.get("VS_USE_DEBUG_LIBRARIES")
             {
-                if !value.is_empty() {
-                    use_debug = Some(crate::util::is_on(value));
+                let evaluated = self.ctx.for_config(config).genex_full(
+                    value,
+                    target.makefile,
+                    None,
+                    None,
+                    true,
+                    &[],
+                );
+                if !evaluated.is_empty() {
+                    use_debug = Some(crate::util::is_on(&evaluated));
                 }
             } else if self.ctx.interp.policy_status_at(dir, "CMP0162")
                 == crate::policy::PolicyStatus::New
@@ -562,7 +627,16 @@ impl<'a> ProjectWriter<'a> {
         }
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.props\" />\n");
         xml.push_str("  <ImportGroup Label=\"ExtensionSettings\">\n  </ImportGroup>\n");
-        xml.push_str("  <ImportGroup Label=\"PropertySheets\">\n    <Import Project=\"$(UserRootDir)\\Microsoft.Cpp.$(Platform).user.props\" Condition=\"exists('$(UserRootDir)\\Microsoft.Cpp.$(Platform).user.props')\" Label=\"LocalAppDataPlatform\" />\n  </ImportGroup>\n");
+        let mut user_props = "$(UserRootDir)\\Microsoft.Cpp.$(Platform).user.props".to_owned();
+        if let Some(value) = target.and_then(|target| target.props.get("VS_USER_PROPS")) {
+            user_props = value.to_owned();
+        }
+        user_props = windows_slashes(&user_props);
+        xml.push_str(&format!(
+            "  <ImportGroup Label=\"PropertySheets\">\n    <Import Project=\"{}\" Condition=\"exists('{}')\" Label=\"LocalAppDataPlatform\" />\n  </ImportGroup>\n",
+            attr_esc(&user_props),
+            attr_esc(&user_props)
+        ));
         xml.push_str("  <PropertyGroup Label=\"UserMacros\" />\n");
         let _ = utility;
     }
@@ -624,6 +698,23 @@ impl<'a> ProjectWriter<'a> {
                     &cond,
                     link.get_flag("GenerateManifest").unwrap_or("true"),
                 ));
+            }
+            for (property, element) in [
+                (
+                    "VS_DEBUGGER_WORKING_DIRECTORY",
+                    "LocalDebuggerWorkingDirectory",
+                ),
+                ("VS_DEBUGGER_ENVIRONMENT", "LocalDebuggerEnvironment"),
+                ("VS_DEBUGGER_COMMAND", "LocalDebuggerCommand"),
+                (
+                    "VS_DEBUGGER_COMMAND_ARGUMENTS",
+                    "LocalDebuggerCommandArguments",
+                ),
+            ] {
+                if let Some(value) = target.props.get(property) {
+                    let evaluated = ctx.genex_full(value, target.makefile, None, None, true, &[]);
+                    xml.push_str(&cond_tag(4, element, &cond, &evaluated));
+                }
             }
         }
         xml.push_str("  </PropertyGroup>\n");
@@ -820,6 +911,7 @@ impl<'a> ProjectWriter<'a> {
             }
             _ => {}
         }
+        self.write_manifest_options(xml, target, config);
         xml.push_str("  </ItemDefinitionGroup>\n");
     }
 
@@ -946,6 +1038,44 @@ impl<'a> ProjectWriter<'a> {
             esc(&batch_script(config, &commands))
         ));
         xml.push_str("    </PreLinkEvent>\n");
+    }
+
+    fn write_manifest_options(&self, xml: &mut String, target: &Target, config: &str) {
+        if !matches!(
+            target.kind,
+            TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary
+        ) {
+            return;
+        }
+        let ctx = self.ctx.for_config(config);
+        let manifests: Vec<String> = target::sources(&ctx, target, config)
+            .iter()
+            .filter(|source| source.kind == target::SourceKind::Manifest)
+            .map(|source| format!("{};", windows_slashes(&source.path)))
+            .collect();
+        let dpi_aware = target.props.get("VS_DPI_AWARE");
+        if manifests.is_empty() && dpi_aware.is_none() {
+            return;
+        }
+        xml.push_str("    <Manifest>\n");
+        if !manifests.is_empty() {
+            xml.push_str(&tag(6, "AdditionalManifestFiles", &manifests.concat()));
+        }
+        if let Some(value) = dpi_aware {
+            if value == "PerMonitor" {
+                xml.push_str(&tag(6, "EnableDpiAwareness", "PerMonitorHighDPIAware"));
+            } else if crate::util::is_on(value) {
+                xml.push_str(&tag(6, "EnableDpiAwareness", "true"));
+            } else if crate::util::is_off(value) {
+                xml.push_str(&tag(6, "EnableDpiAwareness", "false"));
+            } else {
+                ctx.error(
+                    target.backtrace.clone(),
+                    format!("Bad parameter for VS_DPI_AWARE: {value}"),
+                );
+            }
+        }
+        xml.push_str("    </Manifest>\n");
     }
 
     fn write_lib(&self, xml: &mut String, target: &Target, config: &str) {
