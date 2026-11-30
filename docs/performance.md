@@ -273,3 +273,56 @@ Loop-heavy script medians in this run:
 | `list-loop.cmake` | 0.84 | 0.84 | 1.00x |
 | `regex-loop.cmake` | 0.21 | 0.16 | 0.76x |
 | `string-loop.cmake` | 0.06 | 0.04 | 0.67x |
+
+### Generated-output streaming and identity-keyed generation caches
+
+This batch reduces memory traffic rather than changing generated content.
+Lexical path collapse now returns already-normal rooted paths directly instead
+of building and joining a component vector.  Directory-qualified target keys
+and recursive link-closure visited sets use each target's process-unique id
+rather than repeatedly cloning target-key strings.  The single-config Ninja
+build buffer starts with its fixed header and is moved into the final file
+list instead of being copied into a new prepended string, compile commands are
+streamed as fragments rather than first joined into one large JSON string, and
+Unix generated-file writes pass already-encoded bytes directly rather than
+paying for the Windows newline-conversion copy.
+
+Controlled three-run LLVM candidate medians improved from 9.03 s wall,
+3.6 s generation, and 886.9 MiB peak RSS to 9.00 s wall, 3.4 s generation,
+and 795.9 MiB peak RSS for fresh configures.  No-change reconfigure medians
+improved from 6.18 s wall and 3.6 s generation to 5.98 s wall and 3.4 s
+generation, with peak RSS falling to 750.9 MiB.  Against the original
+`f21b613` baseline this is a 22.1% fresh-configure wall improvement and a
+30.2% no-change-reconfigure wall improvement; CMake-reported generation is
+down from 5.9 s to 3.4 s.
+
+Validation for this change:
+
+- Normalized LLVM generated trees: 619 files on each side, 0 differences
+  (the `2435a7b` oracle compared with this candidate).
+- `cargo build --release --locked`: pass
+- `cargo fmt --check`: pass
+- `cargo clippy --release --locked --all-targets -- -D warnings`: pass
+- `cargo test --release --locked -j3`: 956 passed
+- difftest: 1459/1459 passed
+- clitest: 644/644 passed
+- ctestdiff: 361/361 matched
+- cpackdiff: 168/168 passed
+- projdiff Ninja: 551/551 passed
+- projdiff Unix Makefiles: 551/551 passed
+- installcasediff: 36/36 passed
+- Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
+
+Current LLVM + clang Ninja medians:
+
+| measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) | wall improvement |
+|---|---:|---:|---:|---:|---:|
+| fresh configure | 7.90 | 9.00 | 1.14x | 11.55 | 22.1% |
+| no-change reconfigure | 4.01 | 5.98 | 1.49x | 8.57 | 30.2% |
+| `ninja -n` no-op | 0.27 | 0.27 | 1.00x | 0.27 | 0.0% |
+
+The oracle values in this comparison table are the quiet-machine measurements
+from the preceding batch; the candidate values are the three-run medians
+reported above.  The remaining large gaps are generation time (1.8 s oracle
+versus 3.4 s candidate) and peak RSS (about 349 MiB oracle versus 795.9 MiB
+candidate).

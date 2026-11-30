@@ -229,7 +229,28 @@ fn collapse_parts<'a>(path: &'a str, home: Option<&'a str>) -> (&'a str, [&'a st
     (root, [tail, remainder])
 }
 
+fn collapse_identity(path: &str) -> bool {
+    if path.starts_with('~') || path.contains('\\') {
+        return false;
+    }
+    let (root, _) = split_root(path);
+    if root.is_empty() {
+        return false;
+    }
+    let tail = &path[root.len()..];
+    if tail.is_empty() {
+        return true;
+    }
+    !tail.ends_with('/')
+        && tail
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
+}
+
 pub fn collapse(path: &str, base: &str) -> String {
+    if collapse_identity(path) {
+        return path.to_owned();
+    }
     let (home, path) = split_home(path);
     let (root, path_parts) = collapse_parts(path, home.as_deref());
     let (base_home, base) = split_home(if root.is_empty() { base } else { "" });

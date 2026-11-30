@@ -12,7 +12,14 @@ pub fn write_if_different(path: &Path, data: &str) -> std::io::Result<()> {
 /// [`write_if_different`] for bytes that are already external (a copied or
 /// configured file's raw content).
 pub fn write_if_different_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    generated_file_stream(path, &crate::platform::text_stream_bytes(data), true)
+    #[cfg(windows)]
+    {
+        generated_file_stream(path, &crate::platform::text_stream_bytes(data), true)
+    }
+    #[cfg(not(windows))]
+    {
+        generated_file_stream(path, data, true)
+    }
 }
 
 /// [`write_if_different`] for a stream opened in binary mode
@@ -27,10 +34,38 @@ pub fn write_generated(path: &Path, data: &str) -> std::io::Result<()> {
     write_generated_bytes(path, &crate::bytes::encode(data))
 }
 
+pub fn write_generated_parts(path: &Path, parts: &[&str]) -> std::io::Result<()> {
+    let encoded: Vec<_> = parts
+        .iter()
+        .map(|part| crate::bytes::encode(part))
+        .collect();
+    #[cfg(windows)]
+    {
+        let converted: Vec<_> = encoded
+            .iter()
+            .map(|part| crate::platform::text_stream_bytes(part))
+            .collect();
+        let parts: Vec<_> = converted.iter().map(Vec::as_slice).collect();
+        generated_file_stream_parts(path, &parts, false)
+    }
+    #[cfg(not(windows))]
+    {
+        let parts: Vec<_> = encoded.iter().map(|part| part.as_ref()).collect();
+        generated_file_stream_parts(path, &parts, false)
+    }
+}
+
 /// Raw-byte form of [`write_generated`] for data that did not pass through a
 /// CMake value (for example a template with unsubstituted non-UTF-8 bytes).
 pub fn write_generated_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    generated_file_stream(path, &crate::platform::text_stream_bytes(data), false)
+    #[cfg(windows)]
+    {
+        generated_file_stream(path, &crate::platform::text_stream_bytes(data), false)
+    }
+    #[cfg(not(windows))]
+    {
+        generated_file_stream(path, data, false)
+    }
 }
 
 /// `strerror` text of an I/O error (no " (os error N)" suffix).
@@ -56,6 +91,14 @@ fn random_suffix() -> u32 {
 /// the system error) and returned as the error; a failed rename is ignored
 /// as upstream ignores it. The temporary is always removed.
 fn generated_file_stream(path: &Path, data: &[u8], copy_if_different: bool) -> std::io::Result<()> {
+    generated_file_stream_parts(path, &[data], copy_if_different)
+}
+
+fn generated_file_stream_parts(
+    path: &Path,
+    parts: &[&[u8]],
+    copy_if_different: bool,
+) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut temp = path.as_os_str().to_owned();
     temp.push(format!(".tmp{:05x}", random_suffix()));
@@ -75,7 +118,11 @@ fn generated_file_stream(path: &Path, data: &[u8], copy_if_different: bool) -> s
             return Err(error);
         }
     };
-    let okay = file.write_all(data).and_then(|()| file.flush()).is_ok();
+    let okay = parts
+        .iter()
+        .try_for_each(|part| file.write_all(part))
+        .and_then(|()| file.flush())
+        .is_ok();
     drop(file);
     // cmSystemTools::FilesDiffer: differing sizes or bytes, or unreadable.
     let differ = || match (std::fs::read(&temp), std::fs::read(path)) {

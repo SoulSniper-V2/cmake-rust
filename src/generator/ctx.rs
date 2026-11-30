@@ -189,11 +189,11 @@ pub struct GenCtx<'a> {
     /// not exported through [`Caches`]: unlike the usage-entry cache it is a
     /// rendered-product cache and must not survive interpreter mutation.
     pub compile_vars: CompileVarsCache,
-    /// Directory-qualified target keys by makefile and target name. Target
+    /// Directory-qualified target keys by process-unique target id. Target
     /// objects are immutable for the duration of generation; like
     /// `compile_vars`, this rendered-product cache is not exported through
     /// [`Caches`].
-    target_keys: Rc<RefCell<HashMap<usize, HashMap<String, String>>>>,
+    target_keys: Rc<RefCell<HashMap<usize, String>>>,
     /// `cmGeneratorTarget::{LinkImplMap,LinkImplUsageRequirementsOnlyMap,
     /// LinkInterfaceMap,LinkInterfaceUsageRequirementsOnlyMap}`.
     pub(super) link_caches: Rc<RefCell<LinkCaches>>,
@@ -629,12 +629,7 @@ impl<'a> GenCtx<'a> {
 
     /// The `ext.targets` key of `target`.
     pub fn target_key(&self, target: &Target) -> String {
-        if let Some(key) = self
-            .target_keys
-            .borrow()
-            .get(&target.makefile)
-            .and_then(|keys| keys.get(&target.name))
-        {
+        if let Some(key) = self.target_keys.borrow().get(&target.id) {
             return key.clone();
         }
         let key = if self
@@ -654,11 +649,7 @@ impl<'a> GenCtx<'a> {
                 .map(|(key, _)| key.clone())
                 .unwrap_or_else(|| target.name.clone())
         };
-        self.target_keys
-            .borrow_mut()
-            .entry(target.makefile)
-            .or_default()
-            .insert(target.name.clone(), key.clone());
+        self.target_keys.borrow_mut().insert(target.id, key.clone());
         key
     }
 

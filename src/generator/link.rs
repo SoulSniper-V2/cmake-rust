@@ -1302,9 +1302,9 @@ pub(crate) fn link_closure_language_sensitive(ctx: &GenCtx, target: &Target, con
         query: &Query<'_, '_>,
         owner: &Target,
         head: &Target,
-        visited: &mut HashSet<String>,
+        visited: &mut HashSet<usize>,
     ) -> bool {
-        if !visited.insert(query.ctx.target_key(owner)) {
+        if !visited.insert(owner.id) {
             return false;
         }
         let iface = interface(query, owner, head);
@@ -1323,7 +1323,7 @@ pub(crate) fn link_closure_language_sensitive(ctx: &GenCtx, target: &Target, con
     if stored_implementation_sensitivity(&query, target).link_language {
         return true;
     }
-    let mut visited = HashSet::from([ctx.target_key(target)]);
+    let mut visited = HashSet::from([target.id]);
     implementation(&query, target)
         .iter()
         .filter_map(|item| item.target)
@@ -1532,10 +1532,10 @@ pub(crate) fn link_language_targets<'i>(
         query: &Query<'_, 'i>,
         owner: &'i Target,
         head: &'i Target,
-        visited: &mut HashSet<String>,
+        visited: &mut HashSet<usize>,
         output: &mut Vec<&'i Target>,
     ) {
-        if !visited.insert(query.ctx.target_key(owner)) {
+        if !visited.insert(owner.id) {
             return;
         }
         output.push(owner);
@@ -1548,7 +1548,7 @@ pub(crate) fn link_language_targets<'i>(
         }
     }
     let query = Query::with_usage(ctx, config, "", false);
-    let mut visited = HashSet::from([ctx.target_key(target)]);
+    let mut visited = HashSet::from([target.id]);
     let mut output = Vec::new();
     for dep in implementation(&query, target)
         .iter()
@@ -1564,9 +1564,9 @@ pub(crate) fn second_pass_link_closure(ctx: &GenCtx, target: &Target, config: &s
         query: &Query<'_, 'i>,
         owner: &'i Target,
         head: &'i Target,
-        visited: &mut HashSet<String>,
+        visited: &mut HashSet<usize>,
     ) {
-        if !visited.insert(query.ctx.target_key(owner)) {
+        if !visited.insert(owner.id) {
             return;
         }
         let iface = interface_second_pass(query, owner, head);
@@ -1583,7 +1583,7 @@ pub(crate) fn second_pass_link_closure(ctx: &GenCtx, target: &Target, config: &s
 
     let query = Query::with_usage(ctx, config, "", false);
     implementation_second_pass(&query, target);
-    let mut visited = HashSet::from([ctx.target_key(target)]);
+    let mut visited = HashSet::from([target.id]);
     for dep in implementation(&query, target)
         .iter()
         .filter_map(|item| item.target)
