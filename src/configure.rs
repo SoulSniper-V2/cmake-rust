@@ -1378,6 +1378,10 @@ pub fn try_compile_project(
         in_try_compile: true,
         debug_trycompile: outer.debug_trycompile,
         generator: outer.get_def("CMAKE_GENERATOR").map(str::to_owned),
+        // cmMakefile::TryCompile: SetGeneratorPlatform/SetGeneratorToolset
+        // from the calling project's definitions.
+        platform: Some(outer.get_safe("CMAKE_GENERATOR_PLATFORM").to_owned()),
+        toolset: Some(outer.get_safe("CMAKE_GENERATOR_TOOLSET").to_owned()),
         definitions: cmake_args.map(parse_cache_args).unwrap_or_default(),
         ..ConfigureOptions::default()
     };
