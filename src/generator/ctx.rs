@@ -189,6 +189,10 @@ pub struct GenCtx<'a> {
     /// not exported through [`Caches`]: unlike the usage-entry cache it is a
     /// rendered-product cache and must not survive interpreter mutation.
     pub compile_vars: CompileVarsCache,
+    /// Resolved generator-expression link dependency lists. Like
+    /// `compile_vars`, this is a rendered-product cache local to one
+    /// generation epoch and is not exported through [`Caches`].
+    pub link_dependencies: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::LinkDependency>>>>>,
     /// Directory-qualified target keys by process-unique target id. Target
     /// objects are immutable for the duration of generation; like
     /// `compile_vars`, this rendered-product cache is not exported through
@@ -336,6 +340,7 @@ impl<'a> GenCtx<'a> {
             source_contexts: Rc::new(RefCell::new(HashMap::default())),
             usage: Rc::new(RefCell::new(HashMap::default())),
             compile_vars: Rc::new(RefCell::new(HashMap::default())),
+            link_dependencies: Rc::new(RefCell::new(HashMap::default())),
             target_keys: Rc::new(RefCell::new(HashMap::default())),
             link_caches: Rc::default(),
             dep_graph: Rc::default(),

@@ -22,6 +22,7 @@ pub use target::{
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Range;
+use std::rc::Rc;
 
 use crate::policy::{PolicyStatus, policy_warning};
 use crate::util::{self, CompareOp};
@@ -165,7 +166,7 @@ pub trait GenexHost {
         _language: Option<&str>,
         _usage: Usage,
         _interface: bool,
-    ) -> Result<Option<Vec<LinkDependency>>, GenexError> {
+    ) -> Result<Option<Rc<Vec<LinkDependency>>>, GenexError> {
         Ok(None)
     }
     /// cmGeneratorTarget::GetLinkInterfaceDependent*Property, including its

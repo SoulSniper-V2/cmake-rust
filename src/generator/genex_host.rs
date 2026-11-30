@@ -2,6 +2,8 @@
 //! (cmGeneratorTarget / cmLocalGenerator queries used by generator
 //! expressions).
 
+use std::rc::Rc;
+
 use crate::genex::{
     ArtifactComponent, ArtifactKind, Backtrace, GenexError, GenexHost, LinkDependency,
     PropertyEntry, Usage,
@@ -266,12 +268,34 @@ impl GenexHost for CtxHost<'_, '_> {
         language: Option<&str>,
         usage: Usage,
         interface: bool,
-    ) -> Result<Option<Vec<LinkDependency>>, GenexError> {
+    ) -> Result<Option<Rc<Vec<LinkDependency>>>, GenexError> {
+        let key = format!(
+            "{}\0{}\0{}\0{}\0{}",
+            target,
+            head,
+            config,
+            language.unwrap_or_default(),
+            (usage == Usage::Compile) as u8 + ((interface as u8) << 1),
+        );
+        if let Some(cached) = self.ctx.link_dependencies.borrow().get(&key) {
+            return Ok(Some(cached.clone()));
+        }
+        let empty = || Rc::new(Vec::new());
         let Some(owner) = self.find(target) else {
-            return Ok(Some(Vec::new()));
+            let empty = empty();
+            self.ctx
+                .link_dependencies
+                .borrow_mut()
+                .insert(key, empty.clone());
+            return Ok(Some(empty));
         };
         let Some(head_target) = self.find(head) else {
-            return Ok(Some(Vec::new()));
+            let empty = empty();
+            self.ctx
+                .link_dependencies
+                .borrow_mut()
+                .insert(key, empty.clone());
+            return Ok(Some(empty));
         };
         let query = super::link::Query::with_usage(
             self.ctx,
@@ -284,7 +308,7 @@ impl GenexHost for CtxHost<'_, '_> {
         } else {
             super::link::implementation_full(&query, owner)
         };
-        Ok(Some(
+        let result: Rc<Vec<LinkDependency>> = Rc::new(
             items
                 .into_iter()
                 .filter_map(|item| {
@@ -295,7 +319,12 @@ impl GenexHost for CtxHost<'_, '_> {
                     })
                 })
                 .collect(),
-        ))
+        );
+        self.ctx
+            .link_dependencies
+            .borrow_mut()
+            .insert(key, result.clone());
+        Ok(Some(result))
     }
 
     fn compatible_interface_property(

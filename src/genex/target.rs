@@ -5,6 +5,7 @@
 
 use super::dag::Check;
 use super::*;
+use std::rc::Rc;
 
 /// One value of a usage requirement, as cmGeneratorTarget::Get* returns it
 /// (`BT<std::string>`), plus the entry's origin.
@@ -153,13 +154,13 @@ impl Evaluator<'_, '_> {
     /// processILibs in cmGeneratorTarget_Link.cxx.
     fn process_ilibs(
         &mut self,
-        libs: Vec<LinkDependency>,
+        libs: Rc<Vec<LinkDependency>>,
         scope: Scope<'_>,
         usage: Usage,
         emitted: &mut HashSet<String>,
         result: &mut Vec<String>,
     ) -> Result<(), GenexError> {
-        for lib in libs {
+        for lib in libs.iter() {
             if !emitted.insert(lib.target.clone()) {
                 continue;
             }
@@ -215,7 +216,7 @@ impl Evaluator<'_, '_> {
         scope: Scope<'_>,
         usage: Usage,
         interface: bool,
-    ) -> Result<Vec<LinkDependency>, GenexError> {
+    ) -> Result<Rc<Vec<LinkDependency>>, GenexError> {
         let head = if interface {
             scope.head.unwrap_or(target)
         } else {
@@ -235,10 +236,10 @@ impl Evaluator<'_, '_> {
         let imported = self.host.is_imported(target);
         if interface {
             if !imported && self.executable_without_exports(target) {
-                return Ok(Vec::new());
+                return Ok(Rc::new(Vec::new()));
             }
         } else if !self.can_compile_sources(target) {
-            return Ok(Vec::new());
+            return Ok(Rc::new(Vec::new()));
         }
         let mut property = if interface {
             "INTERFACE_LINK_LIBRARIES".to_owned()
@@ -262,7 +263,7 @@ impl Evaluator<'_, '_> {
         }
         let items = self.expand_link_entries(target, head, &property, usage, entries)?;
         if interface || items.is_empty() {
-            return Ok(items);
+            return Ok(Rc::new(items));
         }
         // ComputeLinkImplTransitive injects direct interface requirements before
         // the dependency that introduced them and applies exclusions at the end.
@@ -277,7 +278,7 @@ impl Evaluator<'_, '_> {
         direct
             .items
             .retain(|item| !direct.excluded.contains(&item.target));
-        Ok(direct.items)
+        Ok(Rc::new(direct.items))
     }
 
     fn follow_direct_links(
@@ -304,7 +305,7 @@ impl Evaluator<'_, '_> {
                 direct.items.push(item);
             }
         }
-        for item in self.links(target, Scope::target(head), usage, true)? {
+        for item in self.links(target, Scope::target(head), usage, true)?.iter() {
             self.follow_direct_links(&item.target, head, usage, direct)?;
         }
         for item in self.expand_link_entries(
@@ -577,7 +578,7 @@ impl Evaluator<'_, '_> {
         let mut result = strip_empty_list_elements(&value);
         // getLinkedTargetsContent.
         let interface_property = format!("INTERFACE_{property}");
-        for dep in self.links(&target, scope, Usage::Compile, false)? {
+        for dep in self.links(&target, scope, Usage::Compile, false)?.iter() {
             let previous = self.ctx.backtrace;
             self.ctx.backtrace = dep.backtrace.or(previous);
             let value =
@@ -631,7 +632,7 @@ impl Evaluator<'_, '_> {
             Some(raw) => self.dependent(&raw, scope, Some(&frame))?,
             None => String::new(),
         };
-        for dep in self.links(target, scope, usage, true)? {
+        for dep in self.links(target, scope, usage, true)?.iter() {
             let value = self.interface_value(&dep.target, property, scope, Some(&frame), usage)?;
             append_list(&mut result, &strip_empty_list_elements(&value));
         }
@@ -832,7 +833,7 @@ impl Evaluator<'_, '_> {
             self.host
                 .language_runtime_dependencies(target, self.ctx.config, &self.language, usage)
         };
-        links.extend(self.links(target, scope, usage, interface)?);
+        links.extend(self.links(target, scope, usage, interface)?.iter().cloned());
         for lib in links {
             let previous = self.ctx.backtrace;
             self.ctx.backtrace = lib.backtrace;
@@ -840,7 +841,7 @@ impl Evaluator<'_, '_> {
                 self.interface_value(&lib.target, &interface_property, scope, Some(&root), usage);
             self.ctx.backtrace = previous;
             entries.push(Entry {
-                link_item: Some(lib.target),
+                link_item: Some(lib.target.clone()),
                 backtrace: lib.backtrace,
                 values: cm_list(&value?, false),
             });
@@ -861,7 +862,10 @@ impl Evaluator<'_, '_> {
                 .iter()
                 .any(|l| l == "ISPC")
         };
-        for lib in self.links(target, Scope::target(target), Usage::Compile, false)? {
+        for lib in self
+            .links(target, Scope::target(target), Usage::Compile, false)?
+            .iter()
+        {
             if !self.host.in_build_system(&lib.target) || !has_ispc(&*self.host, &lib.target) {
                 continue;
             }
@@ -876,7 +880,7 @@ impl Evaluator<'_, '_> {
                 current: Some(&lib.target),
             };
             let mut directories = String::new();
-            for dep in self.links(&lib.target, scope, Usage::Compile, true)? {
+            for dep in self.links(&lib.target, scope, Usage::Compile, true)?.iter() {
                 if has_ispc(&*self.host, &dep.target) {
                     let value = self
                         .host
@@ -891,7 +895,7 @@ impl Evaluator<'_, '_> {
             }
             values.extend(cm_list(&directories, false));
             entries.push(Entry {
-                link_item: Some(lib.target),
+                link_item: Some(lib.target.clone()),
                 backtrace: lib.backtrace,
                 values,
             });
