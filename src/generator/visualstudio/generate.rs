@@ -116,6 +116,11 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         } else {
             writer.write_target(project, &refs)?;
         }
+        write_labels(
+            ctx,
+            target,
+            &format!("{}/CMakeFiles/{}.dir", project.dir, project.name),
+        )?;
     }
 
     let inputs = list_inputs(ctx);
@@ -480,6 +485,103 @@ fn write_stamps(ctx: &GenCtx) -> std::io::Result<()> {
     write_if_different(
         &format!("{}/CMakeFiles/generate.stamp.list", ctx.interp.home_binary),
         stamp_list.as_bytes(),
+    )
+}
+
+/// `cmGlobalGenerator::WriteSummary(target)`: per-target Labels.txt and
+/// Labels.json when target or directory labels apply.
+fn write_labels(
+    ctx: &GenCtx,
+    target: &crate::state::Target,
+    directory: &str,
+) -> std::io::Result<()> {
+    use crate::commands::string::json::{Json, write_json_ostream};
+
+    let interp = ctx.interp;
+    let file = format!("{directory}/Labels.txt");
+    let json_file = format!("{directory}/Labels.json");
+    let target_labels = target.props.get("LABELS");
+    let directory_labels = interp.makefiles[target.makefile].props.get("LABELS");
+    let cmake_directory_labels = ctx.var(target.makefile, "CMAKE_DIRECTORY_LABELS");
+    if target_labels.is_none() && directory_labels.is_none() && cmake_directory_labels.is_none() {
+        let _ = std::fs::remove_file(&file);
+        let _ = std::fs::remove_file(&json_file);
+        return Ok(());
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let sources: Vec<(String, Option<String>)> = ctx
+        .configs
+        .iter()
+        .flat_map(|config| {
+            crate::generator::target::sources(ctx, target, config)
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .filter(|source| seen.insert(source.path.clone()))
+        .map(|source| {
+            let labels =
+                crate::commands::target::find_known_source(interp, target.makefile, &source.path)
+                    .and_then(|index| {
+                        interp.ext.sources[&target.makefile][index]
+                            .props
+                            .get("LABELS")
+                            .map(str::to_owned)
+                    });
+            (source.path.clone(), labels)
+        })
+        .collect();
+
+    let text = |value: &str| Json::Str(crate::bytes::encode(value).into_owned());
+    let mut out = String::new();
+    let mut all_labels = Vec::new();
+    let labels = crate::util::expand_list(target_labels.unwrap_or_default(), false);
+    if !labels.is_empty() {
+        out.push_str("# Target labels\n");
+        for label in labels {
+            out.push_str(&format!(" {label}\n"));
+            all_labels.push(text(&label));
+        }
+    }
+    let directory_list = crate::util::expand_list(directory_labels.unwrap_or_default(), false);
+    let cmake_list =
+        crate::util::expand_list(cmake_directory_labels.as_deref().unwrap_or_default(), false);
+    if !directory_list.is_empty() || !cmake_list.is_empty() {
+        out.push_str("# Directory labels\n");
+    }
+    for label in directory_list.iter().chain(&cmake_list) {
+        out.push_str(&format!(" {label}\n"));
+        all_labels.push(text(label));
+    }
+    out.push_str("# Source files and their labels\n");
+    let mut source_json = Vec::new();
+    for (path, labels) in sources {
+        out.push_str(&path);
+        out.push('\n');
+        let mut entry = std::collections::BTreeMap::new();
+        entry.insert(b"file".to_vec(), text(&path));
+        if let Some(labels) = labels {
+            let mut list = Vec::new();
+            for label in crate::util::expand_list(&labels, false) {
+                out.push_str(&format!(" {label}\n"));
+                list.push(text(&label));
+            }
+            entry.insert(b"labels".to_vec(), Json::Array(list));
+        }
+        source_json.push(Json::Object(entry));
+    }
+    let mut target_json = std::collections::BTreeMap::new();
+    target_json.insert(b"labels".to_vec(), Json::Array(all_labels));
+    target_json.insert(b"name".to_vec(), text(&target.name));
+    let mut root = std::collections::BTreeMap::new();
+    root.insert(b"sources".to_vec(), Json::Array(source_json));
+    root.insert(b"target".to_vec(), Json::Object(target_json));
+    let _ = std::fs::create_dir_all(directory);
+    crate::fsutil::write_generated(std::path::Path::new(&file), &out)?;
+    crate::fsutil::write_generated(
+        std::path::Path::new(&json_file),
+        &write_json_ostream(&Json::Object(root)),
     )
 }
 
