@@ -152,7 +152,8 @@ fn final_def<'a>(interp: &'a Interp, dir: usize, name: &str) -> Option<&'a str> 
         .get(dir)
         .and_then(|vars| vars.get(name))
     {
-        Some(value) => Some(value),
+        Some(Some(value)) => Some(value),
+        Some(None) => None,
         None => interp.cache.value(name),
     }
 }

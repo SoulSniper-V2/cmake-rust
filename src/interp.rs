@@ -333,7 +333,7 @@ pub struct Interp {
     pub recursion_depth_base: usize,
     /// Final variable bindings of each directory scope (index = makefile),
     /// captured when the directory finishes configuring, for generation.
-    pub dir_final_vars: Vec<HashMap<String, String>>,
+    pub dir_final_vars: Vec<HashMap<String, Option<String>>>,
     /// The messenger's top source for path relativization; an inner
     /// try_compile project inherits the outer project's root because the
     /// `cmake` instance is shared (`cmMessenger::TopSource`).
@@ -664,13 +664,11 @@ impl Interp {
     }
 
     /// Flattened view of all visible normal-variable bindings.
-    pub fn flatten_scopes(&self) -> HashMap<String, String> {
-        let mut out: HashMap<String, String> = HashMap::default();
+    pub fn flatten_scopes(&self) -> HashMap<String, Option<String>> {
+        let mut out: HashMap<String, Option<String>> = HashMap::default();
         for scope in &self.scopes {
             for (name, value) in &scope.vars {
-                if let Some(value) = value {
-                    out.insert(name.clone(), value.clone());
-                }
+                out.insert(name.clone(), value.clone());
             }
         }
         out
@@ -936,12 +934,12 @@ impl Interp {
                 self.makefiles[index].props.set(key, value);
             }
         }
-        let mut definitions: HashMap<String, String> = self
+        let mut definitions: HashMap<String, Option<String>> = self
             .normal_definition_names()
             .into_iter()
             .filter_map(|name| {
                 self.get_normal_def(&name)
-                    .map(|value| (name, value.to_owned()))
+                    .map(|value| (name, Some(value.to_owned())))
             })
             .collect();
         for (name, value) in [
@@ -950,7 +948,7 @@ impl Interp {
             ("CMAKE_CURRENT_SOURCE_DIR", source.to_owned()),
             ("CMAKE_CURRENT_BINARY_DIR", binary.to_owned()),
         ] {
-            definitions.insert(name.to_owned(), value);
+            definitions.insert(name.to_owned(), Some(value));
         }
         if self.dir_final_vars.len() <= index {
             self.dir_final_vars.resize(index + 1, HashMap::default());

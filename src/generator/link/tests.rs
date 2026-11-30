@@ -279,7 +279,7 @@ fn model(fixture: &Fixture) -> Interp {
     let vars = fixture
         .variables
         .iter()
-        .map(|(key, value)| (key.clone(), value.replace("@ROOT@", ROOT)))
+        .map(|(key, value)| (key.clone(), Some(value.replace("@ROOT@", ROOT))))
         .collect::<crate::fasthash::FastHashMap<_, _>>();
     interp.dir_final_vars = vec![vars; interp.makefiles.len()];
     interp

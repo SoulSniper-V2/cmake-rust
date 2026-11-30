@@ -134,7 +134,7 @@ pub fn directory_definition(interp: &Interp, index: usize, name: &str) -> Option
         .dir_final_vars
         .get(index)
         .and_then(|defs| defs.get(name))
-        .cloned()
+        .and_then(|value| value.clone())
         .or_else(|| interp.cache.value(name).map(str::to_owned))
 }
 
@@ -369,7 +369,11 @@ fn directory(interp: &Interp, index: usize, name: &str, chain: bool) -> Option<S
                 .dir_final_vars
                 .get(index)
                 .into_iter()
-                .flat_map(|defs| defs.keys())
+                .flat_map(|defs| {
+                    defs.iter()
+                        .filter(|(_, value)| value.is_some())
+                        .map(|(name, _)| name)
+                })
                 .chain(interp.cache.entries.keys())
                 .cloned()
                 .collect();
