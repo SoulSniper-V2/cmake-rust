@@ -418,7 +418,7 @@ pub(crate) fn check_link_libraries(ctx: &GenCtx<'_>) {
                 interface(&query, target, target);
             }
         }
-        let target_key = ctx.target_key(target);
+        let target_key = ctx.target_key_rc(target);
         let (implementations, interfaces) = {
             let caches = ctx.link_caches.borrow();
             let mut implementations: Vec<(String, StoredLinkImplementation)> = caches
@@ -426,7 +426,7 @@ pub(crate) fn check_link_libraries(ctx: &GenCtx<'_>) {
                 .iter()
                 .filter(|((owner, _, compile_usage), _)| owner == &target_key && !compile_usage)
                 .filter_map(|((_, config, _), slot)| match slot {
-                    LinkCacheSlot::Done(stored) => Some((config.clone(), stored.clone())),
+                    LinkCacheSlot::Done(stored) => Some((config.to_string(), stored.clone())),
                     LinkCacheSlot::Computing => None,
                 })
                 .collect();
@@ -443,7 +443,7 @@ pub(crate) fn check_link_libraries(ctx: &GenCtx<'_>) {
                             LinkCacheSlot::Computing => None,
                         })
                         .collect();
-                    (config.clone(), entries)
+                    (config.to_string(), entries)
                 })
                 .collect();
             interfaces.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1237,8 +1237,8 @@ fn implementation_impl<'i>(
         return Vec::new();
     }
     let key = (
-        query.ctx.target_key(head),
-        query.config.to_ascii_uppercase(),
+        query.ctx.target_key_rc(head),
+        GenCtx::link_config_key(query.config),
         query.compile_usage,
     );
     if second_pass {
@@ -1283,8 +1283,8 @@ fn implementation_impl<'i>(
 
 fn stored_implementation_sensitivity(query: &Query<'_, '_>, target: &Target) -> Sensitivity {
     let key = (
-        query.ctx.target_key(target),
-        query.config.to_ascii_uppercase(),
+        query.ctx.target_key_rc(target),
+        GenCtx::link_config_key(query.config),
         query.compile_usage,
     );
     let caches = query.ctx.link_caches.borrow();
@@ -1388,7 +1388,11 @@ pub(crate) fn implementation_closure<'i>(
     if !target::can_compile_sources(target) {
         return Vec::new();
     }
-    let key = (ctx.target_key(target), config.to_owned(), compile_usage);
+    let key = (
+        ctx.target_key_rc(target),
+        GenCtx::link_config_key(config),
+        compile_usage,
+    );
     if let Some(stored) = ctx
         .link_caches
         .borrow()
@@ -1433,10 +1437,10 @@ fn interface_impl<'i>(
     if owner.kind == TargetKind::Executable && !on(owner, "ENABLE_EXPORTS") {
         return Interface::default();
     }
-    let owner_key = query.ctx.target_key(owner);
-    let config_key = query.config.to_ascii_uppercase();
+    let owner_key = query.ctx.target_key_rc(owner);
+    let config_key = GenCtx::link_config_key(query.config);
     let map_key = (owner_key, config_key, query.compile_usage);
-    let requested_head_key = query.ctx.target_key(head);
+    let requested_head_key = query.ctx.target_key_rc(head);
     let mut effective_head_key = requested_head_key.clone();
     {
         let caches = query.ctx.link_caches.borrow();
@@ -1487,7 +1491,7 @@ fn interface_impl<'i>(
             .interp
             .ext
             .targets
-            .get(&effective_head_key)
+            .get(effective_head_key.as_ref())
             .unwrap_or(head)
     };
     let computed = compute_interface(query, owner, effective_head);

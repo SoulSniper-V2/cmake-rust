@@ -3,6 +3,44 @@
 
 use std::ffi::CString;
 
+/// Process-local immutable strings used as cheaply cloneable cache keys.
+/// Keeping the table thread-local avoids cross-thread synchronization.
+pub(crate) fn intern_string(text: &str) -> std::rc::Rc<str> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    thread_local! {
+        static INTERNED: RefCell<crate::fasthash::FastHashSet<Rc<str>>> =
+            RefCell::new(crate::fasthash::FastHashSet::default());
+    }
+    INTERNED.with(|interned| {
+        if let Some(found) = interned.borrow().get(text) {
+            return found.clone();
+        }
+        let value: Rc<str> = Rc::from(text);
+        interned.borrow_mut().insert(value.clone());
+        value
+    })
+}
+
+/// Intern the upper-case ASCII form of `text` without allocating on repeated
+/// lookups of the same input spelling.
+pub(crate) fn intern_upper_ascii(text: &str) -> std::rc::Rc<str> {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    thread_local! {
+        static UPPER: RefCell<crate::fasthash::FastHashMap<String, Rc<str>>> =
+            RefCell::new(crate::fasthash::FastHashMap::default());
+    }
+    UPPER.with(|upper| {
+        if let Some(found) = upper.borrow().get(text) {
+            return found.clone();
+        }
+        let value = intern_string(&text.to_ascii_uppercase());
+        upper.borrow_mut().insert(text.to_owned(), value.clone());
+        value
+    })
+}
+
 /// `cmTrimWhitespace` uses the C whitespace characters.
 pub fn trim_whitespace(value: &str) -> &str {
     value.trim_matches(|ch: char| ch.is_ascii_whitespace() || ch == '\u{b}')

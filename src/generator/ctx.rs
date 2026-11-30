@@ -77,6 +77,9 @@ pub(super) enum LinkCacheSlot<T> {
     Done(T),
 }
 
+type LinkCacheKey = (Rc<str>, Rc<str>, bool);
+type InterfaceHeads = BTreeMap<Rc<str>, LinkCacheSlot<StoredLinkInterface>>;
+
 /// `cmGeneratorTarget`'s link implementation/interface memoization, stored
 /// at generation-context level because Rust target objects are not stable
 /// owner objects across the mutating pre-generation phases.  Implementation
@@ -84,21 +87,20 @@ pub(super) enum LinkCacheSlot<T> {
 /// `(owner, upper-case config, compile usage) -> head -> entry`.
 #[derive(Default)]
 pub(super) struct LinkCaches {
-    pub implementations: HashMap<(String, String, bool), LinkCacheSlot<StoredLinkImplementation>>,
-    pub interfaces:
-        HashMap<(String, String, bool), BTreeMap<String, LinkCacheSlot<StoredLinkInterface>>>,
+    pub implementations: HashMap<(Rc<str>, Rc<str>, bool), LinkCacheSlot<StoredLinkImplementation>>,
+    pub interfaces: HashMap<LinkCacheKey, InterfaceHeads>,
     /// `LinkImplClosureForLinkMap` and `LinkImplClosureForUsageMap`, keyed
     /// `(target, upper-case config)`.
-    pub implementation_closures: HashMap<(String, String, bool), Vec<String>>,
+    pub implementation_closures: HashMap<LinkCacheKey, Vec<String>>,
 }
 
 impl LinkCaches {
     /// The link-implementation portion of `cmGeneratorTarget::ClearSourcesCache`.
     pub(super) fn clear_sources(&mut self, target: &str) {
         self.implementations
-            .retain(|(owner, _, _), _| owner != target);
+            .retain(|(owner, _, _), _| owner.as_ref() != target);
         self.implementation_closures
-            .retain(|(owner, _, _), _| owner != target);
+            .retain(|(owner, _, _), _| owner.as_ref() != target);
     }
 }
 
@@ -185,7 +187,7 @@ pub struct GenCtx<'a> {
     /// objects are immutable for the duration of generation; like
     /// `compile_vars`, this rendered-product cache is not exported through
     /// [`Caches`].
-    target_keys: Rc<RefCell<HashMap<usize, String>>>,
+    target_keys: Rc<RefCell<HashMap<usize, Rc<str>>>>,
     /// `cmGeneratorTarget::{LinkImplMap,LinkImplUsageRequirementsOnlyMap,
     /// LinkInterfaceMap,LinkInterfaceUsageRequirementsOnlyMap}`.
     pub(super) link_caches: Rc<RefCell<LinkCaches>>,
@@ -264,13 +266,13 @@ impl Caches {
         let mut link_caches = self.link_caches.borrow_mut();
         link_caches
             .implementations
-            .retain(|(owner, _, _), _| !target_set.contains(owner.as_str()));
+            .retain(|(owner, _, _), _| !target_set.contains(owner.as_ref()));
         link_caches
             .implementation_closures
-            .retain(|(owner, _, _), _| !target_set.contains(owner.as_str()));
+            .retain(|(owner, _, _), _| !target_set.contains(owner.as_ref()));
         link_caches
             .interfaces
-            .retain(|(owner, _, _), _| !target_set.contains(owner.as_str()));
+            .retain(|(owner, _, _), _| !target_set.contains(owner.as_ref()));
     }
 }
 
@@ -620,8 +622,8 @@ impl<'a> GenCtx<'a> {
         self.genex_full(text, dir, key.as_deref(), language, true, &[])
     }
 
-    /// The `ext.targets` key of `target`.
-    pub fn target_key(&self, target: &Target) -> String {
+    /// The `ext.targets` key of `target` as a shared immutable key.
+    pub fn target_key_rc(&self, target: &Target) -> Rc<str> {
         if let Some(key) = self.target_keys.borrow().get(&target.id) {
             return key.clone();
         }
@@ -632,18 +634,28 @@ impl<'a> GenCtx<'a> {
             .get(&target.name)
             .is_some_and(|found| std::ptr::eq(found, target))
         {
-            target.name.clone()
+            crate::util::intern_string(&target.name)
         } else {
             self.interp
                 .ext
                 .targets
                 .iter()
                 .find(|(_, found)| std::ptr::eq(*found, target))
-                .map(|(key, _)| key.clone())
-                .unwrap_or_else(|| target.name.clone())
+                .map(|(key, _)| crate::util::intern_string(key))
+                .unwrap_or_else(|| crate::util::intern_string(&target.name))
         };
         self.target_keys.borrow_mut().insert(target.id, key.clone());
         key
+    }
+
+    /// The `ext.targets` key of `target`.
+    pub fn target_key(&self, target: &Target) -> String {
+        self.target_key_rc(target).to_string()
+    }
+
+    /// Canonical upper-case configuration key used by high-frequency link caches.
+    pub(super) fn link_config_key(config: &str) -> Rc<str> {
+        crate::util::intern_upper_ascii(config)
     }
 
     /// `cmCompiledGeneratorExpression::Evaluate`: evaluates `text` in `dir`
