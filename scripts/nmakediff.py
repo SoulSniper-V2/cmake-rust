@@ -311,8 +311,15 @@ def configure_visual_studio_side(
             if ctest_file.exists()
             else []
         )
+        build_target_file = case / "build-target.txt"
+        build_target = build_target_file.read_text().splitlines()[0].strip() if build_target_file.exists() else ""
+        build_parallel = (case / "build-parallel.txt").exists()
         for config in ("Debug", "Release"):
             build_command = [cmake, "--build", str(build), "--config", config]
+            if build_target:
+                build_command += ["--target", build_target]
+            if build_parallel:
+                build_command += ["--parallel"]
             build_code, build_stdout, build_stderr = run_capture(build_command, build, env)
             log += f"$ {' '.join(build_command)}\nexit={build_code}\n{build_stdout}{build_stderr}\n"
             ctest_command = [ctest, "--test-dir", str(build), "-C", config, *ctest_args]
