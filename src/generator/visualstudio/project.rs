@@ -1940,6 +1940,53 @@ impl<'a> ProjectWriter<'a> {
         }
     }
 
+    /// Resource-compiler source-specific compile flags and options.  This is
+    /// the RC part of upstream `OutputSourceSpecificFlags`: flags are parsed
+    /// through the MSBuild RC flag table so known options become their XML
+    /// elements instead of opaque additional options.
+    fn write_rc_source_options(
+        &self,
+        xml: &mut String,
+        target: &Target,
+        source: &target::SourceInfo,
+        config: &str,
+    ) {
+        let root = self.ctx.var_safe(0, "CMAKE_ROOT");
+        let mut rc = Options::new(
+            Tool::ResourceCompiler,
+            load_flag_table(&root, self.state.platform_toolset(), "RC"),
+        );
+        let ctx = self.ctx.for_config(config);
+        if let Some(flags) = self.source_property(target, &source.path, "COMPILE_FLAGS") {
+            let evaluated = ctx.genex(&flags, Some(target), Some(&source.language));
+            rc.parse(&evaluated);
+        }
+        if let Some(options) = self.source_property(target, &source.path, "COMPILE_OPTIONS") {
+            let evaluated = ctx.genex(&options, Some(target), Some(&source.language));
+            let command = crate::util::expand_list(&evaluated, false)
+                .into_iter()
+                .filter(|option| !option.is_empty())
+                .map(|option| crate::outconv::escape_for_shell(&option, crate::outconv::FLAG_VSIDE))
+                .collect::<Vec<_>>()
+                .join(" ");
+            rc.parse(&command);
+        }
+        if rc.flags.is_empty() {
+            return;
+        }
+        rc.prepend_inherited_string("AdditionalOptions");
+        let cond = condition(config, self.state.platform_name());
+        for (key, value) in &rc.flags {
+            let joined = value
+                .values()
+                .iter()
+                .map(|item| escape_msbuild(item))
+                .collect::<Vec<_>>()
+                .join(";");
+            xml.push_str(&cond_tag(6, key, &cond, &joined));
+        }
+    }
+
     fn write_sources(&self, xml: &mut String, target: &Target) {
         let sources = self.all_config_sources(target);
         let have_unity = crate::util::is_on_opt(target.props.get("UNITY_BUILD"));
@@ -2037,6 +2084,9 @@ impl<'a> ProjectWriter<'a> {
                         }
                     }
                     self.write_pch_source_options(&mut inner, target, info, config);
+                    if info.language == "RC" {
+                        self.write_rc_source_options(&mut inner, target, info, config);
+                    }
                     let mut definitions = Vec::new();
                     let upper = config.to_ascii_uppercase();
                     let config_property = format!("COMPILE_DEFINITIONS_{upper}");
