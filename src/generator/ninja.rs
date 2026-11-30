@@ -105,6 +105,8 @@ pub(crate) struct OutputBuffer {
     chunks: Vec<String>,
     current: String,
     len: usize,
+    path: Option<std::path::PathBuf>,
+    sink: Option<crate::fsutil::GeneratedFileStream>,
 }
 
 impl OutputBuffer {
@@ -113,12 +115,30 @@ impl OutputBuffer {
             chunks: Vec::new(),
             len: initial.len(),
             current: initial,
+            path: None,
+            sink: None,
+        }
+    }
+
+    fn streaming(initial: String, path: &std::path::Path) -> Self {
+        let mut output = Self::new(initial);
+        output.path = Some(path.to_path_buf());
+        output.sink = crate::fsutil::GeneratedFileStream::create(path);
+        output
+    }
+
+    fn write_chunk(&mut self, chunk: String) {
+        if let Some(sink) = &mut self.sink {
+            sink.write_text(&chunk);
+        } else {
+            self.chunks.push(chunk);
         }
     }
 
     fn roll(&mut self) {
         if self.current.len() >= OUTPUT_CHUNK_SIZE {
-            self.chunks.push(std::mem::take(&mut self.current));
+            let chunk = std::mem::take(&mut self.current);
+            self.write_chunk(chunk);
         }
     }
 
@@ -143,6 +163,22 @@ impl OutputBuffer {
             self.chunks.push(std::mem::take(&mut self.current));
         }
         self.chunks
+    }
+
+    fn finish(mut self, commit: bool) -> std::io::Result<()> {
+        if !self.current.is_empty() {
+            let chunk = std::mem::take(&mut self.current);
+            self.write_chunk(chunk);
+        }
+        if let Some(sink) = self.sink.take() {
+            sink.finish(commit);
+            return Ok(());
+        }
+        if commit && let Some(path) = &self.path {
+            let parts: Vec<&str> = self.chunks.iter().map(String::as_str).collect();
+            crate::fsutil::write_generated_parts(path, &parts)?;
+        }
+        Ok(())
     }
 }
 
@@ -597,7 +633,10 @@ impl<'a> NinjaGenerator<'a> {
                 build.push_str(
                     "# This file contains all the build statements describing the\n# compilation DAG.\n\n",
                 );
-                OutputBuffer::new(build)
+                OutputBuffer::streaming(
+                    build,
+                    std::path::Path::new(&format!("{}/build.ninja", interp.home_binary)),
+                )
             },
             rules: String::new(),
             streams: std::collections::BTreeMap::new(),
@@ -1134,12 +1173,8 @@ impl<'a> NinjaGenerator<'a> {
                     ),
                 ));
             }
-        } else {
-            build_files.push((
-                format!("{}/build.ninja", self.home_binary),
-                std::mem::take(&mut self.build).into_chunks(),
-            ));
         }
+        let single_build = (!self.ctx.multi_config).then(|| std::mem::take(&mut self.build));
         // CloseCompileCommandsStream.
         if !self.compile_commands.is_empty() {
             let mut parts = Vec::with_capacity(self.compile_commands.len() * 2 + 2);
@@ -1215,6 +1250,9 @@ impl<'a> NinjaGenerator<'a> {
             return Ok(());
         }
         crate::fsutil::write_generated(std::path::Path::new(&rules_path), &rules_file)?;
+        if let Some(build) = single_build {
+            build.finish(true)?;
+        }
         for (path, content) in &build_files {
             let parts: Vec<&str> = content.iter().map(String::as_str).collect();
             crate::fsutil::write_generated_parts(std::path::Path::new(path), &parts)?;

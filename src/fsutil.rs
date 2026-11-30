@@ -68,6 +68,79 @@ pub fn write_generated_bytes(path: &Path, data: &[u8]) -> std::io::Result<()> {
     }
 }
 
+/// Incremental form of `cmGeneratedFileStream`: content is written to the
+/// temporary file as it is produced, and the temporary replaces the target
+/// only when committed successfully.  This is used for large generated
+/// build files so peak memory does not scale with their full size.
+pub(crate) struct GeneratedFileStream {
+    path: std::path::PathBuf,
+    temp: std::path::PathBuf,
+    file: Option<std::io::BufWriter<std::fs::File>>,
+    write_failed: bool,
+}
+
+impl GeneratedFileStream {
+    pub(crate) fn create(path: &Path) -> Option<Self> {
+        let mut temp = path.as_os_str().to_owned();
+        temp.push(format!(".tmp{:05x}", random_suffix()));
+        let temp = std::path::PathBuf::from(temp);
+        let _ = std::fs::remove_file(&temp);
+        if let Some(parent) = temp.parent() {
+            std::fs::create_dir_all(parent).ok()?;
+        }
+        let file = std::fs::File::create(&temp).ok()?;
+        Some(Self {
+            path: path.to_path_buf(),
+            temp,
+            file: Some(std::io::BufWriter::new(file)),
+            write_failed: false,
+        })
+    }
+
+    pub(crate) fn write_text(&mut self, text: &str) {
+        use std::io::Write as _;
+        if self.write_failed {
+            return;
+        }
+        let encoded = crate::bytes::encode(text);
+        let result = if let Some(file) = &mut self.file {
+            #[cfg(windows)]
+            {
+                file.write_all(&crate::platform::text_stream_bytes(&encoded))
+            }
+            #[cfg(not(windows))]
+            {
+                file.write_all(encoded.as_ref())
+            }
+        } else {
+            Ok(())
+        };
+        if result.is_err() {
+            self.write_failed = true;
+        }
+    }
+
+    pub(crate) fn finish(mut self, commit: bool) {
+        use std::io::Write as _;
+        if let Some(mut file) = self.file.take() {
+            if file.flush().is_err() {
+                self.write_failed = true;
+            }
+        }
+        if commit && !self.write_failed {
+            let _ = std::fs::rename(&self.temp, &self.path);
+        }
+        let _ = std::fs::remove_file(&self.temp);
+    }
+}
+
+impl Drop for GeneratedFileStream {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        let _ = std::fs::remove_file(&self.temp);
+    }
+}
+
 /// `strerror` text of an I/O error (no " (os error N)" suffix).
 pub fn strerror(error: &std::io::Error) -> String {
     crate::platform::errno_text(error)
