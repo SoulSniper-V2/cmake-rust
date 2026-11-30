@@ -2509,13 +2509,13 @@ pub(super) fn shell_command_line(argv: &[String]) -> String {
 }
 
 fn batch_script(_config: &str, command: &str) -> String {
-    let check = if command.is_empty() {
-        ""
+    let body = if command.is_empty() {
+        String::new()
     } else {
-        "\nif %errorlevel% neq 0 goto :cmEnd"
+        format!("{command}\nif %errorlevel% neq 0 goto :cmEnd\n")
     };
     format!(
-        "setlocal\n{command}{check}\n:cmEnd\nendlocal & call :cmErrorLevel %errorlevel% & goto :cmDone\n:cmErrorLevel\nexit /b %1\n:cmDone\nif %errorlevel% neq 0 goto :VCEnd"
+        "setlocal\n{body}:cmEnd\nendlocal & call :cmErrorLevel %errorlevel% & goto :cmDone\n:cmErrorLevel\nexit /b %1\n:cmDone\nif %errorlevel% neq 0 goto :VCEnd"
     )
 }
 
