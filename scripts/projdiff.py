@@ -380,7 +380,10 @@ def main():
             tops.append(case)
 
     def one(case):
-        with tempfile.TemporaryDirectory(prefix="projdiff.o.") as a, tempfile.TemporaryDirectory(prefix="projdiff.c.") as b:
+        # Equal-length prefixes keep path-derived output comparable; no dots,
+        # so a random suffix cannot spell "<name>.c.o" for cases that regex
+        # over compiler output (try_compile/try_run_output_variable).
+        with tempfile.TemporaryDirectory(prefix="projdiff-o-") as a, tempfile.TemporaryDirectory(prefix="projdiff-c-") as b:
             wa, wb = Path(a).resolve(), Path(b).resolve()
             expected = run_side(ORACLE, case, wa)
             actual = run_side(args.candidate.resolve(), case, wb)
