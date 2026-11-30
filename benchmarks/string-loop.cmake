@@ -1,0 +1,13 @@
+# Output-free string transformation loop used for interpreter benchmarking.
+set(input "alpha beta gamma delta epsilon zeta eta theta iota kappa")
+set(acc 0)
+foreach(i RANGE 1 12000)
+  string(REPLACE "gamma" "gamma${i}" replaced "${input}")
+  string(TOUPPER "${replaced}" upper)
+  string(SUBSTRING "${upper}" 6 24 middle)
+  string(LENGTH "${middle}" length)
+  math(EXPR acc "(${acc} + ${length}) % 1000003")
+endforeach()
+if(acc LESS 0)
+  message(FATAL_ERROR "unreachable")
+endif()
