@@ -1,0 +1,7 @@
+#include <windows.h>
+#include "resource.h"
+
+STRINGTABLE
+BEGIN
+  IDS_PROBE_TEXT "cmake-rust Visual Studio resource probe"
+END
