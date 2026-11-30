@@ -119,33 +119,59 @@ Validation for these changes:
 - installcasediff: 36/36 passed
 - Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
 
+### Batch generation-cache invalidation
+
+`ComputeTargetCompileFeatures` intentionally ends the source-derived cache
+epoch for every target before generation.  The flattened Rust cache formerly
+scanned each source, memo, usage, and link cache once per target.  The batch
+form computes the same union of keys to remove and scans each cache once.
+This reduced a single LLVM fresh-configure measurement from 10.0 s to 9.8 s
+wall time (CMake-reported generation 4.4 s to 4.1 s); three-run medians are
+below.
+
+Validation for this change:
+
+- Normalized LLVM generated trees: 619 files on each side, 0 differences.
+- `cargo build --release --locked`: pass
+- `cargo fmt --check`: pass
+- `cargo clippy --release --locked --all-targets -- -D warnings`: pass
+- `cargo test --release --locked -j3`: 956 passed
+- difftest: 1459/1459 passed
+- clitest: 644/644 passed
+- ctestdiff: 361/361 matched
+- cpackdiff: 168/168 passed
+- projdiff Ninja: 551/551 passed
+- projdiff Unix Makefiles: 551/551 passed
+- installcasediff: 36/36 passed
+- Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
+
 Optimized medians, measured against the oracle in the same harness run:
 
 ### LLVM + clang Ninja configure after optimization
 
 | measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) | wall improvement |
 |---|---:|---:|---:|---:|---:|
-| fresh configure | 8.01 | 10.21 | 1.27x | 11.55 | 11.6% |
-| no-change reconfigure | 4.13 | 7.22 | 1.75x | 8.57 | 15.8% |
+| fresh configure | 7.85 | 9.81 | 1.25x | 11.55 | 15.1% |
+| no-change reconfigure | 4.10 | 6.67 | 1.63x | 8.57 | 22.2% |
 | `ninja -n` no-op | 0.27 | 0.27 | 1.00x | 0.27 | 0.0% |
 
-CMake-reported candidate generation time fell from 5.9 s to 4.4 s for fresh
-configures and 4.5 s for no-change reconfigures.  Fresh-configure peak RSS
-fell from 905.1 MiB to 886.0 MiB; the oracle's was 349.1 MiB in the
-optimized measurement run.
+CMake-reported candidate generation time fell from 5.9 s to 4.0 s for both
+fresh configures and no-change reconfigures.  Fresh-configure peak RSS fell
+from 905.1 MiB to 884.0 MiB; the oracle's was 348.7 MiB in the optimized
+measurement run.
 
 ### Kitware CMake self-configure after optimization
 
 | measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) |
 |---|---:|---:|---:|---:|
-| fresh configure | 19.68 | 14.84 | 0.75x | 15.05 |
-| no-change reconfigure | 0.66 | 0.64 | 0.97x | 0.72 |
-| `ninja -n` no-op | 0.01 | 0.01 | 1.00x | 0.01 |
+| fresh configure | 19.57 | 14.83 | 0.76x | 15.05 |
+| no-change reconfigure | 0.65 | 0.66 | 1.02x | 0.72 |
+| `ninja -n` no-op | 0.01 | 0.02 | 2.00x | 0.01 |
 
 ### Loop-heavy script benchmarks after optimization
 
 | script | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) |
 |---|---:|---:|---:|---:|
-| `list-loop.cmake` | 0.84 | 0.85 | 1.01x | 0.89 |
+| `list-loop.cmake` | 0.83 | 0.87 | 1.05x | 0.89 |
 | `regex-loop.cmake` | 0.22 | 0.19 | 0.86x | 0.19 |
 | `string-loop.cmake` | 0.06 | 0.04 | 0.67x | 0.04 |

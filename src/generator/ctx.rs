@@ -110,11 +110,6 @@ impl LinkCaches {
         self.implementation_closures
             .retain(|(owner, _, _), _| owner != target);
     }
-
-    /// `cmGeneratorTarget::ClearLinkInterfaceCache`.
-    pub(super) fn clear_interfaces(&mut self, target: &str) {
-        self.interfaces.retain(|(owner, _, _), _| owner != target);
-    }
 }
 
 impl Diagnostic {
@@ -234,38 +229,54 @@ pub struct Caches {
 }
 
 impl Caches {
-    /// `cmGeneratorTarget::ClearSourcesCache` for a target whose sources or
-    /// language inputs were mutated.  Besides the computed source list this
-    /// ends every cache epoch derived from those sources: implementation
-    /// closures, compile/link usage requirements, and linker language.
-    pub fn clear_sources_cache(&mut self, interp: &crate::interp::Interp, target: &str) {
-        let Some(object) = interp.ext.targets.get(target) else {
-            return;
-        };
-        let prefix = format!("target:{{}}:{}:{}:", object.makefile, object.name);
-        let source_prefix = prefix.replace("{}", "sources");
-        let language_prefix = prefix.replace("{}", "linker-language");
+    /// Clear the source-derived and link-interface cache epochs for every
+    /// target in `targets`.  This is the batch form of calling
+    /// [`Caches::clear_sources_cache`] and
+    /// [`Caches::clear_link_interface_cache`] for each target: the resulting
+    /// cache contents are identical, but every map is scanned once rather
+    /// than once per target.
+    pub fn clear_target_caches(&mut self, interp: &crate::interp::Interp, targets: &[String]) {
+        let target_set: std::collections::HashSet<&str> =
+            targets.iter().map(String::as_str).collect();
+        let mut source_prefixes = Vec::with_capacity(targets.len());
+        let mut language_prefixes = Vec::with_capacity(targets.len());
+        for target in targets {
+            if let Some(object) = interp.ext.targets.get(target) {
+                let prefix = format!("target:{{}}:{}:{}:", object.makefile, object.name);
+                source_prefixes.push(prefix.replace("{}", "sources"));
+                language_prefixes.push(prefix.replace("{}", "linker-language"));
+            }
+        }
         self.sources
             .borrow_mut()
-            .retain(|key, _| !key.starts_with(&source_prefix));
+            .retain(|key, _| !source_prefixes.iter().any(|prefix| key.starts_with(prefix)));
+        let second_pass: std::collections::HashSet<String> = targets
+            .iter()
+            .map(|target| crate::generator::ctx::second_pass_key(target))
+            .collect();
         self.memo.borrow_mut().retain(|key, _| {
-            !key.starts_with(&language_prefix)
-                && key != &crate::generator::ctx::second_pass_key(target)
+            !second_pass.contains(key)
+                && !language_prefixes
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix))
         });
-        // Usage results keyed by target are the Rust form of upstream's
-        // IncludeDirectoriesCache, CompileOptionsCache,
-        // CompileDefinitionsCache, LinkOptionsCache and LinkDirectoriesCache.
-        let usage_prefix = format!("{target}\0");
-        self.usage
+        self.usage.borrow_mut().retain(|key, _| {
+            key.split_once('\0')
+                .is_none_or(|(target, _)| !target_set.contains(target))
+        });
+        self.source_contexts
             .borrow_mut()
-            .retain(|key, _| !key.starts_with(&usage_prefix));
-        self.source_contexts.borrow_mut().remove(target);
-        self.link_caches.borrow_mut().clear_sources(target);
-    }
-
-    /// `cmGeneratorTarget::ClearLinkInterfaceCache`.
-    pub fn clear_link_interface_cache(&mut self, target: &str) {
-        self.link_caches.borrow_mut().clear_interfaces(target);
+            .retain(|target, _| !target_set.contains(target.as_str()));
+        let mut link_caches = self.link_caches.borrow_mut();
+        link_caches
+            .implementations
+            .retain(|(owner, _, _), _| !target_set.contains(owner.as_str()));
+        link_caches
+            .implementation_closures
+            .retain(|(owner, _, _), _| !target_set.contains(owner.as_str()));
+        link_caches
+            .interfaces
+            .retain(|(owner, _, _), _| !target_set.contains(owner.as_str()));
     }
 }
 

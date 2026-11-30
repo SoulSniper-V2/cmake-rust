@@ -256,10 +256,7 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     // diagnosed) afresh by generation.
     interp.ext.computed_sources.borrow_mut().clear();
     let target_keys: Vec<String> = interp.ext.targets.keys().cloned().collect();
-    for key in target_keys {
-        generation_caches.clear_sources_cache(interp, &key);
-        generation_caches.clear_link_interface_cache(&key);
-    }
+    generation_caches.clear_target_caches(interp, &target_keys);
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its
     // database path, and before TraceDependencies resolves their produced
