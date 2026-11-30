@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 
 use super::*;
 
@@ -112,7 +113,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
         let mut group: Option<(usize, bool, Vec<usize>)> = None;
         let mut objects = Vec::new();
         for mut item in items {
-            if item.text == self.head.name {
+            if item.text.as_ref() == self.head.name {
                 continue;
             }
             // AddLinkEntries: an IMPORTED depender's undefined feature.
@@ -120,13 +121,13 @@ impl<'i> LinkGraph<'_, '_, 'i> {
                 .and_then(|parent| self.entries[parent].item.target)
                 .filter(|target| target.imported);
             if let Some(depender) = imported_depender
-                && item.feature != DEFAULT
+                && item.feature.as_ref() != DEFAULT
                 && !self.feature_supported("LIBRARY", &item.feature)
             {
                 self.imported_feature_error(depender, "LIBRARY", &item.feature);
             }
             if let Some(feature) = item.group() {
-                item.feature = feature.to_owned();
+                item.feature = Rc::from(feature);
                 let (index, new) = self.allocate(item, Kind::Group);
                 self.add_edge(parent, index);
                 group = Some((index, new, Vec::new()));
@@ -150,8 +151,8 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             {
                 kind = Kind::Flag;
             }
-            if let Some(feature) = self.overrides.get(&item.text) {
-                item.feature = feature.clone();
+            if let Some(feature) = self.overrides.get(item.text.as_ref()) {
+                item.feature = Rc::from(feature.as_str());
             }
             // cmComputeLinkDepends::AddLinkEntry: a feature that cannot apply
             // to the item's target is dropped with an AUTHOR_WARNING carrying
@@ -170,7 +171,9 @@ impl<'i> LinkGraph<'_, '_, 'i> {
                         format!("The feature '{group_feature}', specified as part of a generator-expression '$<LINK_GROUP:{group_feature}>', will not be applied to the {} library '{}'.", if target.kind == TargetKind::ObjectLibrary { "OBJECT" } else { "INTERFACE" }, item.text),
                     );
                 }
-                if item.feature != DEFAULT && !self.attributes(&item.feature).applies(target.kind) {
+                if item.feature.as_ref() != DEFAULT
+                    && !self.attributes(&item.feature).applies(target.kind)
+                {
                     self.query.warn(
                         self.head.backtrace.clone(),
                         format!("The feature '{0}', specified as part of a generator-expression '$<LINK_LIBRARY:{0}>', will not be applied to the {1} '{2}'.", item.feature, target.kind.type_name(), item.text),
@@ -182,7 +185,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
                     .target
                     .is_some_and(|target| !self.attributes(&item.feature).applies(target.kind))
             {
-                item.feature = DEFAULT.to_owned();
+                item.feature = Rc::from(DEFAULT);
             }
             let feature = item.feature.clone();
             let (index, new) = self.allocate(item, kind);
@@ -613,7 +616,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
                 eprint!("{:>width$}item [{}]", "", entry.item.text, width = *count);
             }
         }
-        if entry.item.feature != DEFAULT {
+        if entry.item.feature.as_ref() != DEFAULT {
             eprint!(", feature [{}]", entry.item.feature);
         }
         eprintln!();
@@ -657,7 +660,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             let entry = &self.entries[index];
             let attrs = self.attributes(&entry.item.feature);
             let target = entry.item.target;
-            if entry.item.feature != DEFAULT
+            if entry.item.feature.as_ref() != DEFAULT
                 && target.is_none_or(|target| attrs.applies(target.kind))
                 && let Some(dedup) = attrs.dedup
             {
@@ -696,9 +699,13 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             .attributes(&entry.feature)
             .overrides
             .contains(&feature.to_owned());
-        let new = self.attributes(feature).overrides.contains(&entry.feature);
+        let new = self
+            .attributes(feature)
+            .overrides
+            .iter()
+            .any(|override_feature| override_feature == entry.feature.as_ref());
         if new && !old {
-            self.entries[index].item.feature = feature.to_owned();
+            self.entries[index].item.feature = Rc::from(feature);
         } else if new && old {
             self.query.error_at(self.head.backtrace.clone(), format!("Impossible to link target '{}' because the link item '{}' is specified with the features '{}' and '{}', and both have an 'OVERRIDE' attribute that overrides the other. Such cycles are not allowed.", self.head.name, entry.text, feature, entry.feature));
         } else if !old {

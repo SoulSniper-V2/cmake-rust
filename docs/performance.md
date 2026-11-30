@@ -326,3 +326,51 @@ from the preceding batch; the candidate values are the three-run medians
 reported above.  The remaining large gaps are generation time (1.8 s oracle
 versus 3.4 s candidate) and peak RSS (about 349 MiB oracle versus 795.9 MiB
 candidate).
+
+### Shared cached link-item strings
+
+Link implementation and interface cache hits formerly materialized every
+cached item by deep-copying its text, feature, and provenance fields.  LLVM
+performs more than half a million cached interface lookups during generation;
+the copies were allocator traffic only, because cached items are immutable in
+practice.  Item text and feature strings are now reference-counted, so
+materializing a cache entry copies small shared handles rather than cloning
+every string.  Public helper APIs that expose owned strings convert at their
+boundary, leaving observable output unchanged.
+
+Interleaved three-run LLVM medians improved from 8.96 s wall and 3.4 s
+generation to 8.46 s wall and 3.0 s generation for fresh configures.  Peak RSS
+fell from 796.0 MiB to 789.5 MiB.  Three no-change reconfigure medians were
+5.59 s wall, 3.0 s generation, and 745.4 MiB peak RSS.  Against the original
+`f21b613` baseline this is a 26.8% fresh-configure wall improvement and a
+34.8% no-change-reconfigure wall improvement; CMake-reported generation is
+down from 5.9 s to 3.0 s.
+
+Validation for this change:
+
+- Normalized LLVM generated trees: 619 files on each side, 0 differences
+  (the `d71dd6f` oracle compared with this candidate).
+- `cargo build --release --locked`: pass
+- `cargo fmt --check`: pass
+- `cargo clippy --release --locked --all-targets -- -D warnings`: pass
+- `cargo test --release --locked -j3`: 956 passed
+- difftest: 1459/1459 passed
+- clitest: 644/644 passed
+- ctestdiff: 361/361 matched
+- cpackdiff: 168/168 passed
+- projdiff Ninja: 551/551 passed
+- projdiff Unix Makefiles: 551/551 passed
+- installcasediff: 36/36 passed
+- Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
+
+Current LLVM + clang Ninja medians:
+
+| measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) | wall improvement |
+|---|---:|---:|---:|---:|---:|
+| fresh configure | 7.90 | 8.46 | 1.07x | 11.55 | 26.8% |
+| no-change reconfigure | 4.01 | 5.59 | 1.39x | 8.57 | 34.8% |
+| `ninja -n` no-op | 0.27 | 0.27 | 1.00x | 0.27 | 0.0% |
+
+The remaining generation-time gap is about 1.2 s (1.8 s oracle versus 3.0 s
+candidate).  Peak RSS remains the larger gap at about 349 MiB oracle versus
+789.5 MiB candidate.

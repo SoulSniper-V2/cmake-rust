@@ -316,7 +316,7 @@ pub(crate) fn ispc_dependency_include_dirs(
                 });
             }
         }
-        result.push((item.text, dirs));
+        result.push((item.text.to_string(), dirs));
     }
     result
 }
@@ -347,7 +347,7 @@ pub(super) fn implementation_items<'i>(
 ) -> Vec<(String, Option<&'i Target>)> {
     implementation(&Query::new(ctx, config, language), target)
         .into_iter()
-        .map(|item| (item.text, item.target))
+        .map(|item| (item.text.to_string(), item.target))
         .collect()
 }
 
@@ -383,7 +383,7 @@ pub(crate) fn interface_link_items<'i>(
     let items = interface(&query, target, target)
         .libraries
         .into_iter()
-        .map(|item| (item.text, item.target))
+        .map(|item| (item.text.to_string(), item.target))
         .collect();
     ctx.errors.borrow_mut().truncate(reported);
     items
@@ -517,7 +517,7 @@ pub fn graph_link_libraries<'i>(
         items
             .into_iter()
             .map(|item| GraphLinkItem {
-                name: item.text,
+                name: item.text.to_string(),
                 target: item.target,
             })
             .collect()
@@ -920,9 +920,9 @@ impl<'a, 'i> Query<'a, 'i> {
 
 #[derive(Clone, Debug)]
 pub(crate) struct Item<'a> {
-    pub(crate) text: String,
+    pub(crate) text: Rc<str>,
     pub(crate) target: Option<&'a Target>,
-    pub(crate) feature: String,
+    pub(crate) feature: Rc<str>,
     /// `cmLinkItem::ObjectSource`: an explicitly linked object file.
     pub(crate) object: bool,
     /// `cmLinkItem::Backtrace` (the LINK_LIBRARIES-style entry's backtrace);
@@ -933,16 +933,19 @@ pub(crate) struct Item<'a> {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Identity {
     Target(usize),
-    Text(String),
+    Text(Rc<str>),
 }
 
 impl<'a> Item<'a> {
     fn new(text: impl Into<String>, target: Option<&'a Target>, feature: &str) -> Self {
-        let text = target.map_or_else(|| text.into(), |target| target.name.clone());
+        let text = target.map_or_else(
+            || Rc::from(text.into()),
+            |target| Rc::from(target.name.as_str()),
+        );
         Self {
             text,
             target,
-            feature: feature.to_owned(),
+            feature: Rc::from(feature),
             object: false,
             backtrace: Vec::new(),
         }

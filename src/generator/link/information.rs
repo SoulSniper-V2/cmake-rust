@@ -919,11 +919,11 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             }
             if current
                 .as_ref()
-                .is_some_and(|feature| feature.name != item.feature)
+                .is_some_and(|feature| feature.name != item.feature.as_ref())
             {
                 self.end_feature(current.take());
             }
-            if item.feature != DEFAULT && current.is_none() {
+            if item.feature.as_ref() != DEFAULT && current.is_none() {
                 if !self.add_library_feature(&item.feature) {
                     continue;
                 }
@@ -970,7 +970,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
 
     /// The feature to use for an entry without an explicit one.
     fn feature_or(&self, entry: &Entry<'_>, default: &str) -> Option<Rc<Feature>> {
-        self.find_feature(if entry.item.feature == DEFAULT {
+        self.find_feature(if entry.item.feature.as_ref() == DEFAULT {
             default
         } else {
             &entry.item.feature
@@ -1059,7 +1059,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             }
         } else if target.kind == TargetKind::ObjectLibrary {
             self.push_target(
-                LinkItem::new(entry.item.text.clone(), &entry.item.backtrace),
+                LinkItem::new(entry.item.text.to_string(), &entry.item.backtrace),
                 target,
             );
         } else {
@@ -1103,8 +1103,8 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
     /// An item that is not a CMake target: use the name given.
     fn add_named(&mut self, entry: &Entry<'i>) {
         let item = &entry.item;
-        let name = item.text.as_str();
-        let default = item.feature == DEFAULT;
+        let name = item.text.as_ref();
+        let default = item.feature.as_ref() == DEFAULT;
         let apple = self.head.platform.apple;
         if item.feature.ends_with("FRAMEWORK") || (default && is_path_to_framework(name) && apple) {
             self.add_framework(entry);
@@ -1207,7 +1207,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             lib
         } else {
             self.add_file_runtime(text);
-            text.clone()
+            text.to_string()
         };
         // Check if we need to include the dependent shared library in other
         // path ordering.
@@ -1289,7 +1289,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         }
         let item = if entry.item.feature.ends_with("FRAMEWORK") {
             self.path_item_unbacktraced(&framework.link_name(), entry, "")
-        } else if entry.item.feature == DEFAULT && imported_folder {
+        } else if entry.item.feature.as_ref() == DEFAULT && imported_folder {
             self.add_library_feature("FRAMEWORK");
             self.path_item_unbacktraced(&framework.link_name(), entry, "FRAMEWORK")
         } else {
@@ -1300,7 +1300,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
 
     /// `AddFullItem`.
     fn add_full(&mut self, entry: &Entry<'i>) {
-        let path = entry.item.text.as_str();
+        let path = entry.item.text.as_ref();
         let file = filename_name(path);
         // CheckSharedLibNoSOName.
         if self.no_soname_uses_path && self.names.is_shared(&file) && elf_soname(path).is_none() {
@@ -1329,7 +1329,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
     /// name requests the proper link type from the linker.
     fn add_user(&mut self, entry: &Entry<'i>) {
         let item = &entry.item;
-        let name = item.text.as_str();
+        let name = item.text.as_ref();
         if name.starts_with(['-', '$', '`']) {
             // Pass flags through untouched, restoring the link type since
             // this item does not specify one.
@@ -1357,7 +1357,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         self.set_type(next);
         let base = format!("{lib}{}", self.lib_suffix);
         let out = format!("{}{base}", self.lib_flag);
-        let text = if item.feature == DEFAULT {
+        let text = if item.feature.as_ref() == DEFAULT {
             out
         } else {
             self.find_feature(&item.feature)
@@ -1370,7 +1370,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
     /// `AddFrameworkItem`.
     fn add_framework(&mut self, entry: &Entry<'i>) {
         let name = &entry.item.text;
-        let default = entry.item.feature == DEFAULT;
+        let default = entry.item.feature.as_ref() == DEFAULT;
         let format = if default {
             FrameworkFormat::Relaxed
         } else {
@@ -1417,7 +1417,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
     fn add_without_soname(&mut self, entry: &Entry<'i>, path: &str) {
         let mut item = entry.item.clone();
         item.target = None;
-        item.text = filename_name(path);
+        item.text = Rc::from(filename_name(path));
         item.backtrace = Vec::new();
         self.add_user(&Entry {
             item,

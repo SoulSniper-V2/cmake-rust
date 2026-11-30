@@ -41,9 +41,9 @@ pub struct GenexOutcome {
 /// table whenever a cached computation is read.
 #[derive(Clone, Debug)]
 pub(super) struct StoredLinkItem {
-    pub text: String,
+    pub text: Rc<str>,
     pub target: Option<String>,
-    pub feature: String,
+    pub feature: Rc<str>,
     pub object: bool,
     pub backtrace: Vec<Frame>,
 }
