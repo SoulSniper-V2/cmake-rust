@@ -98,6 +98,95 @@ impl Build {
     }
 }
 
+const OUTPUT_CHUNK_SIZE: usize = 1024 * 1024;
+
+#[derive(Default)]
+pub(crate) struct OutputBuffer {
+    chunks: Vec<String>,
+    current: String,
+    len: usize,
+}
+
+impl OutputBuffer {
+    fn new(initial: String) -> Self {
+        Self {
+            chunks: Vec::new(),
+            len: initial.len(),
+            current: initial,
+        }
+    }
+
+    fn roll(&mut self) {
+        if self.current.len() >= OUTPUT_CHUNK_SIZE {
+            self.chunks.push(std::mem::take(&mut self.current));
+        }
+    }
+
+    fn push_str(&mut self, text: &str) {
+        self.len += text.len();
+        self.current.push_str(text);
+        self.roll();
+    }
+
+    fn push(&mut self, ch: char) {
+        self.len += ch.len_utf8();
+        self.current.push(ch);
+        self.roll();
+    }
+
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn into_chunks(mut self) -> Vec<String> {
+        if !self.current.is_empty() {
+            self.chunks.push(std::mem::take(&mut self.current));
+        }
+        self.chunks
+    }
+}
+
+impl std::fmt::Write for OutputBuffer {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        self.push_str(text);
+        Ok(())
+    }
+}
+
+pub(crate) trait NinjaWrite: std::fmt::Write {
+    fn push_str(&mut self, text: &str);
+    fn push(&mut self, ch: char);
+    fn len(&self) -> usize;
+}
+
+impl NinjaWrite for String {
+    fn push_str(&mut self, text: &str) {
+        String::push_str(self, text);
+    }
+
+    fn push(&mut self, ch: char) {
+        String::push(self, ch);
+    }
+
+    fn len(&self) -> usize {
+        self.len()
+    }
+}
+
+impl NinjaWrite for OutputBuffer {
+    fn push_str(&mut self, text: &str) {
+        OutputBuffer::push_str(self, text);
+    }
+
+    fn push(&mut self, ch: char) {
+        OutputBuffer::push(self, ch);
+    }
+
+    fn len(&self) -> usize {
+        self.len()
+    }
+}
+
 /// `cmGlobalNinjaGenerator::EncodeLiteral`.
 pub fn encode_literal(text: &str) -> String {
     let encoded = text.replace('$', "$$").replace('\n', "$\n");
@@ -116,7 +205,7 @@ thread_local! {
     static GCC_ON_WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-fn write_encoded_path(out: &mut String, path: &str) {
+fn write_encoded_path<W: NinjaWrite + ?Sized>(out: &mut W, path: &str) {
     if !cfg!(windows) && !MULTI_CONFIG.get() {
         for ch in path.chars() {
             match ch {
@@ -165,13 +254,13 @@ pub fn encode_rule_name(name: &str) -> String {
     out
 }
 
-pub fn write_divider(out: &mut String) {
+pub fn write_divider<W: NinjaWrite + ?Sized>(out: &mut W) {
     out.push_str(
         "# =============================================================================\n",
     );
 }
 
-pub fn write_comment(out: &mut String, comment: &str) {
+pub fn write_comment<W: NinjaWrite + ?Sized>(out: &mut W, comment: &str) {
     if comment.is_empty() {
         return;
     }
@@ -188,7 +277,13 @@ fn trim_whitespace(text: &str) -> &str {
     })
 }
 
-pub fn write_variable(out: &mut String, name: &str, value: &str, comment: &str, indent: usize) {
+pub fn write_variable<W: NinjaWrite + ?Sized>(
+    out: &mut W,
+    name: &str,
+    value: &str,
+    comment: &str,
+    indent: usize,
+) {
     let value = if name == "CODE_CHECK" || name == "LAUNCHER" {
         value
     } else {
@@ -204,7 +299,7 @@ pub fn write_variable(out: &mut String, name: &str, value: &str, comment: &str, 
     let _ = writeln!(out, "{name} = {value}");
 }
 
-pub fn write_rule(out: &mut String, rule: &Rule) {
+pub fn write_rule<W: NinjaWrite + ?Sized>(out: &mut W, rule: &Rule) {
     write_comment(out, &rule.comment);
     let _ = writeln!(out, "rule {}", rule.name);
     let mut kv = |key: &str, value: &str| {
@@ -241,7 +336,11 @@ fn variable_len(name: &str, value: &str, indent: usize) -> usize {
 }
 
 /// `cmGlobalNinjaGenerator::WriteBuild`.
-pub fn write_build(out: &mut String, build: &Build, command_line_limit: i64) -> bool {
+pub fn write_build<W: NinjaWrite + ?Sized>(
+    out: &mut W,
+    build: &Build,
+    command_line_limit: i64,
+) -> bool {
     write_comment(out, &build.comment);
     let build_start = out.len();
     out.push_str("build");
@@ -398,10 +497,10 @@ impl ScanningFiles {
 
 pub struct NinjaGenerator<'a> {
     pub ctx: std::rc::Rc<GenCtx<'a>>,
-    pub build: String,
+    pub build: OutputBuffer,
     pub rules: String,
     /// Multi-config file buffers keyed by stream; unused single-config.
-    streams: std::collections::BTreeMap<Stream, String>,
+    streams: std::collections::BTreeMap<Stream, OutputBuffer>,
     /// The stream `self.out()` currently routes to.
     stream: Stream,
     /// `cmGlobalNinjaGenerator::RuleCmdLength` of every written rule.
@@ -492,13 +591,13 @@ impl<'a> NinjaGenerator<'a> {
         NinjaGenerator {
             ctx: ctx.clone(),
             build: if ctx.multi_config {
-                String::new()
+                OutputBuffer::default()
             } else {
                 let mut build = ninja_disclaimer(false);
                 build.push_str(
                     "# This file contains all the build statements describing the\n# compilation DAG.\n\n",
                 );
-                build
+                OutputBuffer::new(build)
             },
             rules: String::new(),
             streams: std::collections::BTreeMap::new(),
@@ -665,13 +764,13 @@ impl<'a> NinjaGenerator<'a> {
 
     /// The buffer `self.stream` routes to (`build.ninja` when not
     /// multi-config).
-    fn out(&mut self) -> &mut String {
+    fn out(&mut self) -> &mut OutputBuffer {
         let stream = self.stream.clone();
         self.out_at(&stream)
     }
 
     /// The buffer `stream` routes to (`build.ninja` when not multi-config).
-    fn out_at(&mut self, stream: &Stream) -> &mut String {
+    fn out_at(&mut self, stream: &Stream) -> &mut OutputBuffer {
         if !self.ctx.multi_config {
             return &mut self.build;
         }
@@ -984,47 +1083,61 @@ impl<'a> NinjaGenerator<'a> {
         );
         rules_file.push_str(&self.rules);
         // OpenBuildFileStreams: (path, content) of every build file.
-        let mut build_files: Vec<(String, String)> = Vec::new();
+        let mut build_files: Vec<(String, Vec<String>)> = Vec::new();
         if self.ctx.multi_config {
             let mut streams = std::mem::take(&mut self.streams);
-            let mut take = |stream: Stream| streams.remove(&stream).unwrap_or_default();
+            let mut take =
+                |stream: Stream| streams.remove(&stream).unwrap_or_default().into_chunks();
+            let mut content = |header: String, stream: Stream| {
+                let mut parts = vec![header];
+                parts.extend(take(stream));
+                parts
+            };
             build_files.push((
                 format!("{}/CMakeFiles/common.ninja", self.home_binary),
-                format!(
-                    "{disclaimer}# This file contains build statements common to all configurations.\n\n{}",
-                    take(Stream::Common)
+                content(
+                    format!(
+                        "{disclaimer}# This file contains build statements common to all configurations.\n\n"
+                    ),
+                    Stream::Common,
                 ),
             ));
             let default_config = self.ctx.default_file_config.clone();
             build_files.push((
                 format!("{}/build.ninja", self.home_binary),
-                format!(
-                    "{disclaimer}# Build using rules for '{default_config}'.\n\ninclude {}\n\n{}",
-                    self.output_path(&format!("CMakeFiles/impl-{default_config}.ninja")),
-                    take(Stream::Default)
+                content(
+                    format!(
+                        "{disclaimer}# Build using rules for '{default_config}'.\n\ninclude {}\n\n",
+                        self.output_path(&format!("CMakeFiles/impl-{default_config}.ninja")),
+                    ),
+                    Stream::Default,
                 ),
             ));
             for config in self.ctx.configs.clone() {
                 build_files.push((
                     format!("{}/CMakeFiles/impl-{config}.ninja", self.home_binary),
-                    format!(
-                        "{disclaimer}# This file contains build statements specific to the \"{config}\"\n# configuration.\n\n{}",
-                        take(Stream::Impl(config.clone()))
+                    content(
+                        format!(
+                            "{disclaimer}# This file contains build statements specific to the \"{config}\"\n# configuration.\n\n"
+                        ),
+                        Stream::Impl(config.clone()),
                     ),
                 ));
                 build_files.push((
                     format!("{}/build-{config}.ninja", self.home_binary),
-                    format!(
-                        "{disclaimer}# This file contains aliases specific to the \"{config}\"\n# configuration.\n\ninclude {}\n\n{}",
-                        self.output_path(&format!("CMakeFiles/impl-{config}.ninja")),
-                        take(Stream::Config(config.clone()))
+                    content(
+                        format!(
+                            "{disclaimer}# This file contains aliases specific to the \"{config}\"\n# configuration.\n\ninclude {}\n\n",
+                            self.output_path(&format!("CMakeFiles/impl-{config}.ninja")),
+                        ),
+                        Stream::Config(config.clone()),
                     ),
                 ));
             }
         } else {
             build_files.push((
                 format!("{}/build.ninja", self.home_binary),
-                std::mem::take(&mut self.build),
+                std::mem::take(&mut self.build).into_chunks(),
             ));
         }
         // CloseCompileCommandsStream.
@@ -1095,14 +1208,16 @@ impl<'a> NinjaGenerator<'a> {
                 let default = format!("{}/build.ninja", self.home_binary);
                 if let Some((path, content)) = build_files.iter().find(|(path, _)| *path == default)
                 {
-                    crate::fsutil::write_generated(std::path::Path::new(path), content)?;
+                    let parts: Vec<&str> = content.iter().map(String::as_str).collect();
+                    crate::fsutil::write_generated_parts(std::path::Path::new(path), &parts)?;
                 }
             }
             return Ok(());
         }
         crate::fsutil::write_generated(std::path::Path::new(&rules_path), &rules_file)?;
         for (path, content) in &build_files {
-            crate::fsutil::write_generated(std::path::Path::new(path), content)?;
+            let parts: Vec<&str> = content.iter().map(String::as_str).collect();
+            crate::fsutil::write_generated_parts(std::path::Path::new(path), &parts)?;
         }
         for dir in &self.tidy_fixes_dirs {
             remove_unknown_tidy_fixes(std::path::Path::new(dir), &self.tidy_fixes_files);
