@@ -122,6 +122,9 @@ fn memo_key(query: &str, target: &Target, config: &str) -> String {
 
 /// `cmGeneratorTarget::ClearSourcesCache`.
 pub(super) fn clear_sources_cache(ctx: &GenCtx, target: &Target) {
+    ctx.source_contexts
+        .borrow_mut()
+        .remove(&ctx.target_key(target));
     for config in &ctx.configs {
         let sources = memo_key("sources", target, config);
         ctx.sources.borrow_mut().remove(&sources);
@@ -2030,34 +2033,50 @@ pub(super) fn evaluated_links(
 /// provenance entry, each carrying the appending command's backtrace.
 /// Falls back to a single entry without a backtrace when the property was
 /// written without provenance tracking.
+fn evaluated_entries_meta(
+    ctx: &GenCtx,
+    provider: &Target,
+    head: &Target,
+    property: &str,
+) -> Vec<(Vec<String>, Vec<Frame>, bool)> {
+    match provider.provenance.get(property) {
+        Some(entries) if !entries.is_empty() => entries
+            .iter()
+            .map(|(value, backtrace)| {
+                let outcome = ctx.genex_with_dag_bt_outcome(
+                    value,
+                    provider,
+                    head,
+                    property,
+                    property,
+                    (None, false),
+                    backtrace,
+                );
+                (
+                    expand_list(&outcome.value, false),
+                    backtrace.clone(),
+                    outcome.context_sensitive,
+                )
+            })
+            .collect(),
+        _ => vec![(
+            evaluated_links(ctx, provider, head, property),
+            Vec::new(),
+            false,
+        )],
+    }
+}
+
 pub(crate) fn evaluated_entries(
     ctx: &GenCtx,
     provider: &Target,
     head: &Target,
     property: &str,
 ) -> Vec<(Vec<String>, Vec<Frame>)> {
-    match provider.provenance.get(property) {
-        Some(entries) if !entries.is_empty() => entries
-            .iter()
-            .map(|(value, backtrace)| {
-                (
-                    expand_list(
-                        &ctx.genex_with_dag_usage(
-                            (value, backtrace),
-                            provider,
-                            head,
-                            property,
-                            None,
-                            false,
-                        ),
-                        false,
-                    ),
-                    backtrace.clone(),
-                )
-            })
-            .collect(),
-        _ => vec![(evaluated_links(ctx, provider, head, property), Vec::new())],
-    }
+    evaluated_entries_meta(ctx, provider, head, property)
+        .into_iter()
+        .map(|(sources, backtrace, _)| (sources, backtrace))
+        .collect()
 }
 
 /// `cmLocalGenerator::DirectoryBacktrace`: the makefile's persistent
@@ -2174,7 +2193,7 @@ fn sources_with_link_closure(
     target: &Target,
     config: &str,
     compile_closure: &[(&Target, Vec<Frame>)],
-) -> Vec<SourceInfo> {
+) -> (Vec<SourceInfo>, bool) {
     collect_sources(ctx, target, config, compile_closure, &|path, name| {
         source_prop(ctx, target.makefile, path, name)
     })
@@ -2205,15 +2224,17 @@ fn collect_sources(
     config: &str,
     compile_closure: &[(&Target, Vec<Frame>)],
     property: &impl Fn(&str, &str) -> Option<String>,
-) -> Vec<SourceInfo> {
+) -> (Vec<SourceInfo>, bool) {
     // Each group is one processSources call, with one entry per recorded
     // property entry (EvaluatedTargetPropertyEntry), carrying the appending
     // command's backtrace.
+    let mut context_dependent = false;
     let mut groups: Vec<Vec<Vec<Listed>>> = Vec::new();
     groups.push(
-        evaluated_entries(ctx, target, target, "SOURCES")
+        evaluated_entries_meta(ctx, target, target, "SOURCES")
             .into_iter()
-            .map(|(sources, backtrace)| {
+            .map(|(sources, backtrace, sensitive)| {
+                context_dependent |= sensitive;
                 sources
                     .into_iter()
                     .map(|path| Listed::Path {
@@ -2236,25 +2257,25 @@ fn collect_sources(
     let link_implementation = super::link::implementation(&link_query, target);
 
     // AddInterfaceEntries(INTERFACE_SOURCES) over the compile closure.
-    groups.push(
-        compile_closure
-            .iter()
-            .flat_map(|(provider, backtrace)| {
-                evaluated_entries(ctx, provider, target, "INTERFACE_SOURCES")
+    let mut interface_entries = Vec::new();
+    for (provider, backtrace) in compile_closure {
+        for (sources, _, sensitive) in
+            evaluated_entries_meta(ctx, provider, target, "INTERFACE_SOURCES")
+        {
+            context_dependent |= sensitive;
+            interface_entries.push(
+                sources
                     .into_iter()
-                    .map(|(sources, _)| {
-                        sources
-                            .into_iter()
-                            .map(|path| Listed::Path {
-                                path,
-                                provider: Some(provider.name.clone()),
-                                backtrace: backtrace.clone(),
-                            })
-                            .collect::<Vec<Listed>>()
+                    .map(|path| Listed::Path {
+                        path,
+                        provider: Some(provider.name.clone()),
+                        backtrace: backtrace.clone(),
                     })
-            })
-            .collect(),
-    );
+                    .collect::<Vec<Listed>>(),
+            );
+        }
+    }
+    groups.push(interface_entries);
     // AddObjectEntries: objects of OBJECT libraries in the link
     // implementation, each carrying its link item's backtrace.
     if target.kind != TargetKind::ObjectLibrary {
@@ -2293,6 +2314,9 @@ fn collect_sources(
                         );
                     }
                 }
+                if !objects.is_empty() {
+                    context_dependent = true;
+                }
                 entries.push(
                     objects
                         .into_iter()
@@ -2322,6 +2346,14 @@ fn collect_sources(
             provider: None,
             backtrace,
         });
+    }
+    if target
+        .file_sets
+        .values()
+        .flat_map(|set| set.base_dirs.iter().chain(set.files.iter()))
+        .any(|(value, _)| value.contains("$<"))
+    {
+        context_dependent = true;
     }
     groups.push(vec![set_files]);
 
@@ -2443,11 +2475,18 @@ fn collect_sources(
             target.name, bad_objects.join("\n  ")
         ));
     }
-    found
+    (found, context_dependent)
 }
 
 /// `GetSourceFiles` and `ComputeObjectMapping`.
 pub fn sources(ctx: &GenCtx, target: &Target, config: &str) -> std::rc::Rc<Vec<SourceInfo>> {
+    let target_key = ctx.target_key(target);
+    if let Some(state) = ctx.source_contexts.borrow().get(&target_key)
+        && state.context_dependent == Some(false)
+        && let Some((_, first)) = state.configs.iter().next()
+    {
+        return first.clone();
+    }
     let key = memo_key("sources", target, config);
     if let Some(cached) = ctx.sources.borrow().get(&key) {
         return cached.clone();
@@ -2480,16 +2519,30 @@ pub fn sources(ctx: &GenCtx, target: &Target, config: &str) -> std::rc::Rc<Vec<S
         .borrow_mut()
         .insert(key.clone());
     let diagnostics = ctx.errors.borrow().len();
-    let computed = std::rc::Rc::new(sources_with_link_closure(
+    let (computed, context_dependent) = sources_with_link_closure(
         ctx,
         target,
         config,
         &link_closure_entries(ctx, target, config),
-    ));
+    );
+    let computed = std::rc::Rc::new(computed);
     if !first {
         ctx.errors.borrow_mut().truncate(diagnostics);
     }
     ctx.sources.borrow_mut().insert(key, computed.clone());
+    {
+        let mut states = ctx.source_contexts.borrow_mut();
+        let state = states.entry(target_key).or_default();
+        state
+            .configs
+            .insert(config.to_ascii_uppercase(), computed.clone());
+        state.context_dependent = match (state.context_dependent, context_dependent) {
+            (None, sensitive) => Some(sensitive),
+            (Some(false), true) => Some(true),
+            (Some(true), false) if state.configs.len() == 1 => Some(false),
+            (prior, _) => prior,
+        };
+    }
     ctx.memo.borrow_mut().remove(&pending);
     computed
 }
@@ -3626,7 +3679,7 @@ pub(super) mod tests {
                     },
                 );
                 // The production accessor will obtain this property from SourceFile.
-                let source_info =
+                let (source_info, _) =
                     collect_sources(&ctx, &target, &ctx.config, &[], &|path, property| {
                         (property == "GENERATED" && path == "gen/generated.c")
                             .then(|| "1".to_owned())
@@ -3839,6 +3892,7 @@ pub(super) mod tests {
             &[(&interface, Vec::new()), (&dep, Vec::new())],
             &properties,
         );
+        let (result, _) = result;
         let kinds: Vec<_> = result.iter().map(|source| source.kind).collect();
         assert_eq!(
             kinds,

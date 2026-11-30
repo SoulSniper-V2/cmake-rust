@@ -276,9 +276,23 @@ impl Evaluator<'_, '_> {
                 self.host.known_object_location(&target).map_err(|reason|
                     self.error(expr, format!("The evaluation of the TARGET_OBJECTS generator expression is only suitable for consumption by CMake (limited{reason}).  It is not suitable for writing out elsewhere.")))?;
             }
-            self.ctx.context_sensitive = true;
-            if self.ctx.evaluate_for_buildsystem { self.host.target_objects_for_buildsystem(&target, config) }
-            else { self.host.target_objects(&target, config) }
+            let paths = if self.ctx.evaluate_for_buildsystem {
+                self.host.target_objects_for_buildsystem(&target, config)
+            } else {
+                self.host.target_objects(&target, config)
+            };
+            // cmGeneratorExpressionNode.cxx assigns this flag rather than OR-ing
+            // it.  In particular, a buildsystem evaluation for a generator
+            // without cross-config object locations can clear sensitivity
+            // established earlier in the same compiled expression.
+            if self.host.is_imported(&target) {
+                self.ctx.context_sensitive = true;
+            } else if self.ctx.evaluate_for_buildsystem && !self.host.supports_cross_configs() {
+                self.ctx.context_sensitive = self.host.target_sources_context_dependent(&target);
+            } else {
+                self.ctx.context_sensitive = true;
+            }
+            paths
         } else {
             self.host.runtime_dlls(&target, config)
         }.map_err(|message| self.error(expr, message))?;

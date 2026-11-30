@@ -121,6 +121,14 @@ pub trait GenexHost {
     fn generator_name(&self) -> &str {
         "Ninja"
     }
+    /// cmGlobalGenerator::SupportsCrossConfigs.
+    fn supports_cross_configs(&self) -> bool {
+        self.generator_name() == "Ninja Multi-Config"
+    }
+    /// cmGeneratorTarget::HasContextDependentSources.
+    fn target_sources_context_dependent(&self, _target: &str) -> bool {
+        false
+    }
     /// cmTarget::GetMappedConfig. Returns the selected suffix including its underscore.
     fn mapped_imported_config(&self, _target: &str, _config: &str) -> Option<String> {
         None

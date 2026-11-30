@@ -138,6 +138,16 @@ impl Diagnostic {
     }
 }
 
+/// `cmGeneratorTarget::SourcesAreContextDependent` plus the uppercase-config
+/// map whose first entry is reused once sources are found not to depend on
+/// the configuration.
+#[derive(Clone, Default)]
+pub struct SourceContextCache {
+    /// None is upstream's Tribool::Indeterminate.
+    pub context_dependent: Option<bool>,
+    pub configs: BTreeMap<String, Rc<Vec<super::target::SourceInfo>>>,
+}
+
 #[derive(Clone)]
 pub struct GenCtx<'a> {
     pub interp: &'a Interp,
@@ -169,6 +179,9 @@ pub struct GenCtx<'a> {
     /// `cmGeneratorTarget::KindedSourcesMap`: computed sources per target
     /// and configuration.
     pub sources: Rc<RefCell<HashMap<String, Rc<Vec<super::target::SourceInfo>>>>>,
+    /// `cmGeneratorTarget::SourcesAreContextDependent` and the config map
+    /// used when that flag is false.
+    pub source_contexts: Rc<RefCell<HashMap<String, SourceContextCache>>>,
     /// Usage requirements per (target, property, config, language), as
     /// cmGeneratorTarget caches its evaluated property entries.
     pub usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
@@ -203,6 +216,7 @@ pub struct Caches {
     backtraces: Rc<RefCell<Vec<Vec<Frame>>>>,
     target_objects: Rc<RefCell<HashMap<(usize, String), String>>>,
     sources: Rc<RefCell<HashMap<String, Rc<Vec<super::target::SourceInfo>>>>>,
+    source_contexts: Rc<RefCell<HashMap<String, SourceContextCache>>>,
     usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
     link_caches: Rc<RefCell<LinkCaches>>,
 }
@@ -233,6 +247,7 @@ impl Caches {
         self.usage
             .borrow_mut()
             .retain(|key, _| !key.starts_with(&usage_prefix));
+        self.source_contexts.borrow_mut().remove(target);
         self.link_caches.borrow_mut().clear_sources(target);
     }
 
@@ -293,6 +308,7 @@ impl<'a> GenCtx<'a> {
             backtraces: Rc::new(RefCell::new(Vec::new())),
             target_objects: Rc::new(RefCell::new(HashMap::new())),
             sources: Rc::new(RefCell::new(HashMap::new())),
+            source_contexts: Rc::new(RefCell::new(HashMap::new())),
             usage: Rc::new(RefCell::new(HashMap::new())),
             link_caches: Rc::default(),
             dep_graph: Rc::default(),
@@ -312,6 +328,7 @@ impl<'a> GenCtx<'a> {
             backtraces: self.backtraces,
             target_objects: self.target_objects,
             sources: self.sources,
+            source_contexts: self.source_contexts,
             usage: self.usage,
             link_caches: self.link_caches,
         }
@@ -323,6 +340,7 @@ impl<'a> GenCtx<'a> {
             backtraces: caches.backtraces,
             target_objects: caches.target_objects,
             sources: caches.sources,
+            source_contexts: caches.source_contexts,
             usage: caches.usage,
             link_caches: caches.link_caches,
             ..GenCtx::new(interp)

@@ -197,6 +197,22 @@ impl GenexHost for CtxHost<'_, '_> {
             "Ninja"
         }
     }
+    fn supports_cross_configs(&self) -> bool {
+        self.ctx
+            .interp
+            .get_def("CMAKE_GENERATOR")
+            .is_some_and(|generator| generator == "Ninja Multi-Config")
+    }
+    fn target_sources_context_dependent(&self, target: &str) -> bool {
+        self.find(target).is_some_and(|target| {
+            self.ctx
+                .source_contexts
+                .borrow()
+                .get(&self.ctx.target_key(target))
+                .and_then(|state| state.context_dependent)
+                == Some(true)
+        })
+    }
     fn mapped_imported_config(&self, name: &str, config: &str) -> Option<String> {
         self.find(name)
             .and_then(|target| gt::mapped_import_config(target, config))
