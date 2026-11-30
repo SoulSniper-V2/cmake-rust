@@ -64,7 +64,7 @@ pub struct Target {
     pub backtrace: Vec<Frame>,
     pub policies: PolicyMap,
     pub system_include_directories: BTreeSet<String>,
-    pub dependencies: BTreeMap<String, Rc<Vec<Frame>>>,
+    pub dependencies: BTreeMap<Rc<str>, Rc<Vec<Frame>>>,
     pub custom_commands: Vec<CustomCommand>,
     pub file_sets: BTreeMap<String, FileSet>,
     /// `target_link_libraries` signature uses (keyword?, call site) for the

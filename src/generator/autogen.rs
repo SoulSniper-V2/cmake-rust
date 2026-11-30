@@ -1874,7 +1874,7 @@ impl Initializer {
         let mut utilities: BTreeSet<String> = self.depend_targets.clone();
         if self.depend_origin {
             let origin = &interp.ext.targets[&self.key];
-            utilities.extend(origin.dependencies.keys().cloned());
+            utilities.extend(origin.dependencies.keys().map(|name| name.to_string()));
             utilities.extend(origin.traced_utilities.iter().map(|(name, _)| name.clone()));
         }
         for name in utilities {

@@ -779,7 +779,7 @@ impl<'i> Collector<'_, '_, 'i> {
             .map(|name| {
                 let backtrace = target
                     .dependencies
-                    .get(&name)
+                    .get(name.as_str())
                     .map(Rc::clone)
                     .unwrap_or_default();
                 (name, false, backtrace)

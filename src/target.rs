@@ -1,8 +1,11 @@
 //! Configure-time target and source semantics from cmTarget and cmSourceFile.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 
+use crate::fasthash::FastHashSet;
 use crate::interp::{CmdErr, CmdResult, Interp, err};
 use crate::messages::{Frame, MessageType};
 use crate::policy::{self, PolicyStatus};
@@ -697,6 +700,21 @@ const USAGE_PROPERTIES: &[&str] = &[
     "IMPORTED_CXX_MODULES_LINK_LIBRARIES",
 ];
 
+fn intern_dependency_name(name: &str) -> Rc<str> {
+    thread_local! {
+        static INTERNED_NAMES: RefCell<FastHashSet<Rc<str>>> =
+            RefCell::new(FastHashSet::default());
+    }
+    INTERNED_NAMES.with(|names| {
+        if let Some(interned) = names.borrow().get(name) {
+            return interned.clone();
+        }
+        let interned: Rc<str> = Rc::from(name);
+        names.borrow_mut().insert(interned.clone());
+        interned
+    })
+}
+
 impl Target {
     pub fn set_entry(&mut self, prop: &str, value: Option<&str>, backtrace: &[Frame]) {
         if let Some(value) = value {
@@ -748,13 +766,18 @@ impl Target {
     }
 
     pub fn add_utility_dependency(&mut self, name: &str, backtrace: &[Frame]) {
+        self.add_utility_dependency_shared(name, &Rc::new(backtrace.to_vec()));
+    }
+
+    pub fn add_utility_dependency_shared(&mut self, name: &str, backtrace: &Rc<Vec<Frame>>) {
+        let interned = intern_dependency_name(name);
         self.dependencies
-            .entry(name.to_owned())
-            .or_insert_with(|| std::rc::Rc::new(backtrace.to_vec()));
+            .entry(interned)
+            .or_insert_with(|| Rc::clone(backtrace));
         let list = self
             .dependencies
             .keys()
-            .cloned()
+            .map(|name| name.as_ref())
             .collect::<Vec<_>>()
             .join(";");
         self.props.set("MANUALLY_ADDED_DEPENDENCIES", list);
@@ -762,6 +785,11 @@ impl Target {
 
     pub fn add_dependency(&mut self, name: &str, backtrace: &[Frame]) {
         self.add_utility_dependency(name, backtrace);
+        self.codegen_dependencies.insert(name.to_owned());
+    }
+
+    pub fn add_dependency_shared(&mut self, name: &str, backtrace: &Rc<Vec<Frame>>) {
+        self.add_utility_dependency_shared(name, backtrace);
         self.codegen_dependencies.insert(name.to_owned());
     }
 }

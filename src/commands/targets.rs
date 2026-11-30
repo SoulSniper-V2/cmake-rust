@@ -378,9 +378,10 @@ fn add_dependencies(interp: &mut Interp, args: &[String]) -> CmdResult {
             ),
         );
     };
+    let backtrace = std::rc::Rc::new(interp.backtrace.clone());
     let target = interp.ext.targets.get_mut(&key).unwrap();
     for dependency in dependencies {
-        target.add_dependency(dependency, &interp.backtrace);
+        target.add_dependency_shared(dependency, &backtrace);
     }
     Ok(())
 }
