@@ -299,7 +299,7 @@ down from 5.9 s to 3.4 s.
 Validation for this change:
 
 - Normalized LLVM generated trees: 619 files on each side, 0 differences
-  (the `2435a7b` oracle compared with this candidate).
+  (the pinned Kitware oracle compared with this candidate).
 - `cargo build --release --locked`: pass
 - `cargo fmt --check`: pass
 - `cargo clippy --release --locked --all-targets -- -D warnings`: pass
@@ -349,7 +349,7 @@ down from 5.9 s to 3.0 s.
 Validation for this change:
 
 - Normalized LLVM generated trees: 619 files on each side, 0 differences
-  (the `d71dd6f` oracle compared with this candidate).
+  (the pinned Kitware oracle compared with this candidate).
 - `cargo build --release --locked`: pass
 - `cargo fmt --check`: pass
 - `cargo clippy --release --locked --all-targets -- -D warnings`: pass
