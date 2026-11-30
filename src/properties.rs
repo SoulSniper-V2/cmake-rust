@@ -185,14 +185,7 @@ pub fn get(interp: &Interp, object: Object<'_>, name: &str) -> Option<String> {
                     return Some(if interp.in_try_compile { "1" } else { "0" }.into());
                 }
                 "GENERATOR_IS_MULTI_CONFIG" => {
-                    return Some(
-                        if interp.get_def("CMAKE_GENERATOR") == Some("Ninja Multi-Config") {
-                            "1"
-                        } else {
-                            "0"
-                        }
-                        .into(),
-                    );
+                    return Some(if interp.ext.multi_config { "1" } else { "0" }.into());
                 }
                 _ => {}
             }
