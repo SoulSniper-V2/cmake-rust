@@ -7,7 +7,9 @@ mod fortran;
 pub(crate) mod modules;
 
 use crate::messages::MessageType;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::fasthash::{FastHashMap as HashMap, FastHashSet as HashSet};
 use std::fmt::Write as _;
 use std::rc::Rc;
 
@@ -456,7 +458,7 @@ impl<'a> NinjaGenerator<'a> {
             rules: String::new(),
             streams: std::collections::BTreeMap::new(),
             stream: Stream::Common,
-            rule_lengths: HashMap::new(),
+            rule_lengths: HashMap::default(),
             custom_command_outputs: BTreeSet::new(),
             target_aliases: BTreeMap::new(),
             config_target_aliases: BTreeMap::new(),
@@ -465,11 +467,11 @@ impl<'a> NinjaGenerator<'a> {
             config_byproducts_for_clean: BTreeMap::new(),
             additional_clean_files: BTreeMap::new(),
             global_targets: Vec::new(),
-            module_order: HashMap::new(),
-            seen_custom_commands: HashSet::new(),
+            module_order: HashMap::default(),
+            seen_custom_commands: HashSet::default(),
             local_custom_commands: Vec::new(),
-            depends_closures: HashMap::new(),
-            output_bit_indices: HashMap::new(),
+            depends_closures: HashMap::default(),
+            output_bit_indices: HashMap::default(),
             output_bit_names: Vec::new(),
             target_output_cache: TargetOutputCache::default(),
             compile_commands: Vec::new(),
@@ -1438,7 +1440,7 @@ impl<'a> NinjaGenerator<'a> {
         let cmake = interp.cmake_command.clone();
         type TestInfo = (String, String, Vec<Vec<String>>, Vec<String>, bool);
         let mut infos: Vec<TestInfo> = Vec::new();
-        let mut working_dirs: HashMap<String, String> = HashMap::new();
+        let mut working_dirs: HashMap<String, String> = HashMap::default();
         // AddGlobalTarget_Package / AddGlobalTarget_PackageSource.
         let cpack = format!("{}/cpack", util::filename_path(&interp.cmake_command));
         // GetCMakeCFGIntDir when it is not "." (multi-config only).
@@ -2960,7 +2962,7 @@ impl<'a> NinjaGenerator<'a> {
         // cmGeneratorTarget::BuildFileSetInfoCache; its diagnostics were
         // already issued when the file sets were first evaluated.
         let reported = self.ctx.errors.borrow().len();
-        let mut file_set_of: HashMap<String, &crate::state::FileSet> = HashMap::new();
+        let mut file_set_of: HashMap<String, &crate::state::FileSet> = HashMap::default();
         for set in target.file_sets.values() {
             for (file, _, _) in gt::evaluate_file_set(&self.ctx, target, set) {
                 file_set_of.insert(file, set);
@@ -3341,7 +3343,7 @@ impl<'a> NinjaGenerator<'a> {
             build.explicit_deps.push(source_abs.clone());
             // Precompiled header dependencies.
             let pch_archs = super::pch::pch_archs(&self.ctx, target, &config, &source.language);
-            let mut pch_sources = std::collections::HashSet::new();
+            let mut pch_sources = HashSet::default();
             for arch in &pch_archs {
                 let pch_source =
                     super::pch::pch_source(&self.ctx, target, &config, &source.language, arch);
@@ -5307,7 +5309,7 @@ impl<'a> NinjaGenerator<'a> {
     /// the target's support directory when any labels apply.
     fn write_labels(&self, target: &Target, directory: &str) -> std::io::Result<()> {
         let interp = self.ctx.interp;
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let sources = self
             .ctx
             .configs

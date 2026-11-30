@@ -1,6 +1,8 @@
 //! Target-level dependencies and static-library cycle linearization.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::fasthash::{FastHashMap as HashMap, FastHashSet as HashSet};
 use std::rc::Rc;
 
 use crate::messages::Frame;
@@ -102,7 +104,7 @@ fn compute_all(ctx: &GenCtx) -> (HashMap<usize, Rc<Vec<TargetDepend>>>, bool) {
         .iter()
         .map(|(key, target)| (std::ptr::from_ref(target) as usize, key.as_str()))
         .collect();
-    let mut result = HashMap::new();
+    let mut result = HashMap::default();
     for (target, edges) in graph.targets.iter().zip(&graph.edges) {
         let mut depends: BTreeMap<usize, TargetDepend> = BTreeMap::new();
         for edge in edges {
@@ -144,8 +146,9 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
     for (index, target) in targets.iter().enumerate() {
         // CollectTargetDepends: the union over all configurations.
         let mut edges = Vec::new();
-        let mut emitted = HashSet::from([std::ptr::from_ref(*target) as usize]);
-        let mut utility_followed = HashSet::new();
+        let mut emitted = HashSet::default();
+        emitted.insert(std::ptr::from_ref(*target) as usize);
+        let mut utility_followed = HashSet::default();
         for (config, query) in queries.iter().enumerate() {
             let language = query.generator.language(query.ctx, target, query.config);
             let query = Query {
@@ -223,7 +226,7 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
     // all transitively reachable dependees' sets.
     let count = targets.len();
     let mut cc_side: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
-    let mut lang_side: Vec<HashMap<String, BTreeSet<usize>>> = vec![HashMap::new(); count];
+    let mut lang_side: Vec<HashMap<String, BTreeSet<usize>>> = vec![HashMap::default(); count];
     {
         let mut visited = vec![false; count];
         for index in 0..count {
@@ -247,7 +250,7 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
         ) && on(target, "OPTIMIZE_DEPENDENCIES")
         {
             let mut optimized = Vec::new();
-            let mut emitted = HashSet::new();
+            let mut emitted = HashSet::default();
             for edge in &initial[index] {
                 if edge.strong {
                     optimized.push(edge.clone());
@@ -302,8 +305,8 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
             component,
             components: &components,
             edges: &intermediate,
-            emitted: HashSet::new(),
-            active: HashSet::new(),
+            emitted: HashSet::default(),
+            active: HashSet::default(),
             order: Vec::with_capacity(nodes.len()),
             result: &mut result,
         };

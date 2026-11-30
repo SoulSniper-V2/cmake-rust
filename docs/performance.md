@@ -175,3 +175,45 @@ measurement run.
 | `list-loop.cmake` | 0.83 | 0.87 | 1.05x | 0.89 |
 | `regex-loop.cmake` | 0.22 | 0.19 | 0.86x | 0.19 |
 | `string-loop.cmake` | 0.06 | 0.04 | 0.67x | 0.04 |
+
+
+### Fast generation memoization hashing
+
+Generation memoization tables and dependency-graph side tables now use a
+small non-cryptographic integer mixer rather than SipHash.  These tables are
+internal generation caches, not security boundaries; output-producing code
+continues to use ordered maps or explicit sorting wherever ordering matters.
+Three-run LLVM medians improved from 9.81 s to 9.52 s wall time for a fresh
+configure (CMake-reported generation 4.0 s to 3.8 s) and from 6.67 s to 6.50 s
+for a no-change reconfigure.
+
+Validation for this change:
+
+- Normalized LLVM generated trees: 619 files on each side, 0 differences
+  (the immediately preceding candidate compared with the fast-hash candidate).
+- `cargo build --release --locked`: pass
+- `cargo fmt --check`: pass
+- `cargo clippy --release --locked --all-targets -- -D warnings`: pass
+- `cargo test --release --locked -j3`: pass
+- difftest: 1459/1459 passed
+- clitest: 644/644 passed
+- ctestdiff: 361/361 matched
+- cpackdiff: 168/168 passed
+- projdiff Ninja: 551/551 passed
+- projdiff Unix Makefiles: 551/551 passed
+- installcasediff: 36/36 passed
+- Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
+
+Optimized medians, measured against the oracle in the same harness run:
+
+| measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) | wall improvement |
+|---|---:|---:|---:|---:|---:|
+| LLVM fresh configure | 7.71 | 9.52 | 1.23x | 11.55 | 17.6% |
+| LLVM no-change reconfigure | 4.11 | 6.50 | 1.58x | 8.57 | 24.2% |
+| LLVM `ninja -n` no-op | 0.26 | 0.27 | 1.04x | 0.27 | 0.0% |
+| Kitware fresh self-configure | 19.60 | 14.80 | 0.76x | 15.05 | 1.7% |
+| Kitware no-change reconfigure | 0.68 | 0.63 | 0.93x | 0.72 | 12.5% |
+
+CMake-reported candidate generation time is now 3.8 s for both LLVM fresh
+configures and no-change reconfigures (baseline 5.9 s).  Fresh-configure peak
+RSS was 886.7 MiB for the candidate and 349.6 MiB for the oracle in this run.

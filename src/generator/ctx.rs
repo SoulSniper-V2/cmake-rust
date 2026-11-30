@@ -3,7 +3,9 @@
 //! queries. Diagnostics are collected and reported by `gen::generate`.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::fasthash::FastHashMap as HashMap;
 use std::rc::Rc;
 
 use crate::interp::Interp;
@@ -326,15 +328,15 @@ impl<'a> GenCtx<'a> {
             cross_configs: interp.ext.gen_cross_configs.clone(),
             default_configs: interp.ext.gen_default_configs.clone(),
             errors: Rc::new(RefCell::new(Vec::new())),
-            link_diagnostics: Rc::new(RefCell::new(std::collections::HashSet::new())),
-            memo: Rc::new(RefCell::new(HashMap::new())),
+            link_diagnostics: Rc::new(RefCell::new(std::collections::HashSet::default())),
+            memo: Rc::new(RefCell::new(HashMap::default())),
             backtraces: Rc::new(RefCell::new(Vec::new())),
-            target_objects: Rc::new(RefCell::new(HashMap::new())),
-            sources: Rc::new(RefCell::new(HashMap::new())),
-            source_contexts: Rc::new(RefCell::new(HashMap::new())),
-            usage: Rc::new(RefCell::new(HashMap::new())),
-            compile_vars: Rc::new(RefCell::new(HashMap::new())),
-            target_keys: Rc::new(RefCell::new(HashMap::new())),
+            target_objects: Rc::new(RefCell::new(HashMap::default())),
+            sources: Rc::new(RefCell::new(HashMap::default())),
+            source_contexts: Rc::new(RefCell::new(HashMap::default())),
+            usage: Rc::new(RefCell::new(HashMap::default())),
+            compile_vars: Rc::new(RefCell::new(HashMap::default())),
+            target_keys: Rc::new(RefCell::new(HashMap::default())),
             link_caches: Rc::default(),
             dep_graph: Rc::default(),
             link_information: Rc::default(),

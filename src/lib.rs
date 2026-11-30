@@ -15,6 +15,7 @@ mod configure;
 mod configure_log;
 mod debugger;
 mod dylib;
+mod fasthash;
 mod fileapi;
 mod flow;
 mod fsutil;
