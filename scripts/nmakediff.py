@@ -195,11 +195,16 @@ def compare_trees(
     return False, "\n".join(out)
 
 
-def read_args(case: Path) -> list[str]:
+def read_args(case: Path, visual_studio: bool = False) -> list[str]:
+    args = []
     args_file = case / "args.txt"
-    if not args_file.exists():
-        return []
-    return [line for line in args_file.read_text().splitlines() if line.strip()]
+    if args_file.exists():
+        args.extend(line for line in args_file.read_text().splitlines() if line.strip())
+    if visual_studio:
+        vs_args_file = case / "args-visual-studio.txt"
+        if vs_args_file.exists():
+            args.extend(line for line in vs_args_file.read_text().splitlines() if line.strip())
+    return args
 
 
 def run_capture(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int, str, str]:
@@ -296,7 +301,7 @@ def configure_visual_studio_side(
         "-G",
         "Visual Studio 17 2022",
         *cmake_args,
-        *read_args(case),
+        *read_args(case, visual_studio=True),
     ]
     configure_code, stdout, stderr = run_capture(command, source.parent, env)
     log = f"$ {' '.join(command)}\nexit={configure_code}\n{stdout}{stderr}\n"
