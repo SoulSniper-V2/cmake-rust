@@ -17,3 +17,8 @@ set_target_properties(app PROPERTIES
   VS_GLOBAL_CustomOne "one"
   VS_GLOBAL_Zed "zed"
 )
+
+add_executable(nobatch main.c)
+set_target_properties(nobatch PROPERTIES
+  VS_NO_COMPILE_BATCHING ON
+)

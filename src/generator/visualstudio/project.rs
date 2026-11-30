@@ -885,7 +885,25 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("    <ClCompile>\n");
         write_options_xml(xml, &options, "C");
         let missing_debug_info = !options.using_debug_info();
-        xml.push_str("      <ObjectFileName>$(IntDir)</ObjectFileName>\n");
+        // cmVisualStudio10TargetGenerator::WriteClOptions: batching is
+        // disabled either explicitly or by the clang-cl toolset layout.
+        let clang_toolset = Regex::new("v[0-9]+_clang_.*")
+            .expect("valid regex")
+            .find(self.state.platform_toolset())
+            .is_some();
+        let no_batching = target
+            .props
+            .get("VS_NO_COMPILE_BATCHING")
+            .is_some_and(crate::util::is_on)
+            || clang_toolset;
+        let object_file_name = if no_batching {
+            "$(IntDir)%(filename).obj"
+        } else {
+            "$(IntDir)"
+        };
+        xml.push_str(&format!(
+            "      <ObjectFileName>{object_file_name}</ObjectFileName>\n"
+        ));
         if missing_debug_info {
             xml.push_str("      <DebugInformationFormat>\n      </DebugInformationFormat>\n");
         }
