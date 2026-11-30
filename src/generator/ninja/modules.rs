@@ -22,8 +22,12 @@ use crate::state::{FileSet, PropertyEntry};
 /// `cmGlobalGenerator::Compute`: `ApplyCXXStdTargets` for every target, then
 /// `DiscoverSyntheticTargets`, while targets are still mutable. Returns the
 /// diagnostics of the former.
-pub fn finalize_cxx_module_targets(interp: &mut Interp, caches: &mut Caches) -> Vec<Diagnostic> {
+pub fn finalize_cxx_module_targets(
+    interp: &mut Interp,
+    caches: &mut Caches,
+) -> (Vec<Diagnostic>, bool) {
     let mut diagnostics = Vec::new();
+    let mut changed = false;
     let keys: Vec<String> = interp
         .makefiles
         .iter()
@@ -46,6 +50,7 @@ pub fn finalize_cxx_module_targets(interp: &mut Interp, caches: &mut Caches) -> 
             .collect()
     });
     for (key, items) in std_items {
+        changed = true;
         append_link_items(interp, &key, items);
     }
     // `cmSyntheticTargetCache`: the keys of the targets by name.  Discovery
@@ -56,10 +61,18 @@ pub fn finalize_cxx_module_targets(interp: &mut Interp, caches: &mut Caches) -> 
     let configs = with_shared_caches(interp, caches, |ctx| ctx.configs.clone());
     for key in &keys {
         for config in &configs {
-            discover_synthetic_targets(interp, caches, &mut cache, key, config, &mut diagnostics);
+            discover_synthetic_targets(
+                interp,
+                caches,
+                &mut cache,
+                key,
+                config,
+                &mut diagnostics,
+                &mut changed,
+            );
         }
     }
-    diagnostics
+    (diagnostics, changed)
 }
 
 /// `cmGeneratorTarget::DiscoverSyntheticTargets`.
@@ -70,6 +83,7 @@ fn discover_synthetic_targets(
     key: &str,
     config: &str,
     diagnostics: &mut Vec<Diagnostic>,
+    changed: &mut bool,
 ) {
     let imported: Vec<String> = with_shared_caches(interp, caches, |shared| {
         // The top-level link implementation is evaluated (and diagnosed)
@@ -93,6 +107,9 @@ fn discover_synthetic_targets(
         diagnostics.extend(ctx.errors.take());
         imported
     });
+    if !imported.is_empty() {
+        *changed = true;
+    }
     for imported_key in imported {
         let name = synthetic_target_name(interp, &imported_key);
         let synthetic = match cache.get(&name) {
@@ -104,7 +121,15 @@ fn discover_synthetic_targets(
                     cxx_std_items(ctx, &synthetic, diagnostics)
                 });
                 append_link_items(interp, &synthetic, items);
-                discover_synthetic_targets(interp, caches, cache, &synthetic, config, diagnostics);
+                discover_synthetic_targets(
+                    interp,
+                    caches,
+                    cache,
+                    &synthetic,
+                    config,
+                    diagnostics,
+                    changed,
+                );
                 synthetic
             }
         };

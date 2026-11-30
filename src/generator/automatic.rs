@@ -49,7 +49,7 @@ fn can_compile_sources(target: &Target) -> bool {
         )
 }
 
-pub fn add_automatic_sources(interp: &mut Interp) {
+pub fn add_automatic_sources(interp: &mut Interp) -> bool {
     let any_unity = interp
         .ext
         .targets
@@ -61,7 +61,7 @@ pub fn add_automatic_sources(interp: &mut Interp) {
             || t.props.contains("PRECOMPILE_HEADERS_REUSE_FROM")
     });
     if !any_unity && !any_pch {
-        return;
+        return false;
     }
     let mut keys = Vec::new();
     for mf in &interp.makefiles {
@@ -104,6 +104,7 @@ pub fn add_automatic_sources(interp: &mut Interp) {
             }
         }
     }
+    true
 }
 
 fn apply(interp: &mut Interp, key: &str, changes: Changes) {

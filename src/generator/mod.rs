@@ -245,18 +245,22 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     }
     // ApplyCXXStdTargets and DiscoverSyntheticTargets follow
     // ComputeTargetCompileFeatures.
-    module_diagnostics.extend(ninja::modules::finalize_cxx_module_targets(
-        interp,
-        &mut generation_caches,
-    ));
+    let (module_target_diagnostics, module_targets_changed) =
+        ninja::modules::finalize_cxx_module_targets(interp, &mut generation_caches);
+    module_diagnostics.extend(module_target_diagnostics);
     // cmGlobalGenerator::AddAutomaticSources: unity builds and PCH.
-    automatic::add_automatic_sources(interp);
-    // AddAutomaticSources ends with ClearSourcesCache on every target, so
-    // the sources computed by synthetic-target discovery are evaluated (and
-    // diagnosed) afresh by generation.
-    interp.ext.computed_sources.borrow_mut().clear();
-    let target_keys: Vec<String> = interp.ext.targets.keys().cloned().collect();
-    generation_caches.clear_target_caches(interp, &target_keys);
+    let automatic_sources_changed = automatic::add_automatic_sources(interp);
+    if automatic_sources_changed || module_targets_changed || !module_diagnostics.is_empty() {
+        // AddAutomaticSources ends with ClearSourcesCache on every target, so
+        // the sources computed by synthetic-target discovery are evaluated (and
+        // diagnosed) afresh by generation.  This invalidation is also required
+        // whenever the intervening module-finalization step mutated targets or
+        // when cached computations emitted diagnostics: upstream recomputation
+        // would diagnose the same inputs again after the cache epoch ends.
+        interp.ext.computed_sources.borrow_mut().clear();
+        let target_keys: Vec<String> = interp.ext.targets.keys().cloned().collect();
+        generation_caches.clear_target_caches(interp, &target_keys);
+    }
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its
     // database path, and before TraceDependencies resolves their produced

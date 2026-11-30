@@ -470,3 +470,57 @@ Current LLVM + clang Ninja medians:
 The remaining generation-time gap is about 0.6 s (1.8 s oracle versus 2.4 s
 candidate).  Peak RSS is now about 585.1 MiB for fresh candidate configures
 versus about 349 MiB for the oracle.
+
+### Preserving silent mutation-free generation cache epochs
+
+`ComputeTargetCompileFeatures` populates source, usage, and link-item caches
+before automatic-source processing.  The generation pipeline formerly ended
+that cache epoch for every target even when automatic-source processing was
+inert (no unity builds or precompiled headers) and C++ module finalization
+had not mutated any target.  LLVM is such a project, so the same source and
+link graphs were computed once before the boundary and again after it.
+
+The cache epoch is now retained when all three conditions hold: module
+finalization did not mutate targets, automatic-source processing made no
+changes, and the cached computations emitted no diagnostics.  If any
+condition fails, the previous full invalidation is preserved.  The diagnostic
+condition is required for output identity because upstream recomputation can
+repeat generation diagnostics after the cache epoch ends.
+
+Interleaved three-run LLVM fresh-configure medians improved from 8.00 s wall
+and 2.4 s generation to 7.72 s wall and 2.2 s generation.  Fresh-configure
+peak RSS fell from 585.3 MiB to 564.8 MiB.  Three no-change reconfigure
+medians were 4.66 s wall, 2.2 s generation, and 523.0 MiB peak RSS.  Against
+the original `f21b613` baseline this is a 33.2% fresh-configure wall
+improvement and a 45.6% no-change-reconfigure wall improvement;
+CMake-reported generation is down from 5.9 s to 2.2 s, and fresh-configure
+peak RSS is down from 905.1 MiB to 564.8 MiB.
+
+Validation for this change:
+
+- Normalized LLVM generated trees: 619 files on each side, 0 differences
+  (the pinned Kitware oracle compared with this candidate).
+- `cargo build --release --locked`: pass
+- `cargo fmt --check`: pass
+- `cargo clippy --release --locked --all-targets -- -D warnings`: pass
+- `cargo test --release --locked -j3`: 956 passed
+- difftest: 1459/1459 passed
+- clitest: 644/644 passed
+- ctestdiff: 361/361 matched
+- cpackdiff: 168/168 passed
+- projdiff Ninja: 551/551 passed
+- projdiff Unix Makefiles: 551/551 passed
+- installcasediff: 36/36 passed
+- Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
+
+Current LLVM + clang Ninja medians:
+
+| measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) | wall improvement |
+|---|---:|---:|---:|---:|---:|
+| fresh configure | 7.90 | 7.72 | 0.98x | 11.55 | 33.2% |
+| no-change reconfigure | 4.01 | 4.66 | 1.16x | 8.57 | 45.6% |
+| `ninja -n` no-op | 0.27 | 0.27 | 1.00x | 0.27 | 0.0% |
+
+The remaining generation-time gap is about 0.4 s (1.8 s oracle versus 2.2 s
+candidate).  Peak RSS is now about 564.8 MiB for fresh candidate configures
+versus about 349 MiB for the oracle.
