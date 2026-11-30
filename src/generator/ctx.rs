@@ -45,7 +45,7 @@ pub(super) struct StoredLinkItem {
     pub target: Option<String>,
     pub feature: Rc<str>,
     pub object: bool,
-    pub backtrace: Vec<Frame>,
+    pub backtrace: Rc<[Frame]>,
 }
 
 /// The memoized result of `ComputeLinkImplementationLibraries`.

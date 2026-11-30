@@ -1114,7 +1114,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             if Path::new(name).is_dir() {
                 self.query.ctx.message(
                     MessageType::Warning,
-                    item.backtrace.clone(),
+                    item.backtrace.to_vec(),
                     format!(
                         "Target \"{}\" requests linking to directory \"{name}\".  Targets may link only to libraries.  CMake is dropping the item.",
                         self.head.name
@@ -1135,7 +1135,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
     /// `AddItem` of a plain string.
     fn add_text(&mut self, text: String, backtrace: &[Frame]) {
         let mut item = Item::new(text, None, DEFAULT);
-        item.backtrace = backtrace.to_vec();
+        item.backtrace = Rc::from(backtrace);
         self.add_item(&Entry {
             item,
             kind: Kind::Library,
@@ -1276,7 +1276,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         // Add the framework directory and the framework item itself.
         let Some(framework) = split_framework_path(path, FrameworkFormat::Extended) else {
             query.ctx.error(
-                entry.item.backtrace.clone(),
+                entry.item.backtrace.to_vec(),
                 format!(
                     "Could not parse framework path \"{path}\" linked by target {}.",
                     self.head.name
@@ -1418,7 +1418,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         let mut item = entry.item.clone();
         item.target = None;
         item.text = Rc::from(filename_name(path));
-        item.backtrace = Vec::new();
+        item.backtrace = Rc::from(Vec::new());
         self.add_user(&Entry {
             item,
             kind: entry.kind,

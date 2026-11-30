@@ -2287,7 +2287,7 @@ fn collect_sources(
                 }) else {
                     continue;
                 };
-                let backtrace = item.backtrace.clone();
+                let backtrace = item.backtrace.to_vec();
                 let objects = if library.imported {
                     let list = mapped_import_config(library, config).and_then(|info| info.location);
                     expand_list(list.unwrap_or_default(), false)

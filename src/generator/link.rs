@@ -927,7 +927,7 @@ pub(crate) struct Item<'a> {
     pub(crate) object: bool,
     /// `cmLinkItem::Backtrace` (the LINK_LIBRARIES-style entry's backtrace);
     /// consumed by the file API codemodel.
-    pub(crate) backtrace: Vec<crate::messages::Frame>,
+    pub(crate) backtrace: Rc<[crate::messages::Frame]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -947,7 +947,7 @@ impl<'a> Item<'a> {
             target,
             feature: Rc::from(feature),
             object: false,
-            backtrace: Vec::new(),
+            backtrace: Rc::from(Vec::new()),
         }
     }
 
@@ -1090,7 +1090,7 @@ fn plain_items_bt<'i>(
                 );
             }
             let mut item = Item::new(name, target, &feature);
-            item.backtrace = backtrace.to_vec();
+            item.backtrace = Rc::from(backtrace);
             item.object =
                 target.is_none() && target::is_external_object(query.ctx, owner.makefile, name);
             items.push(item);
@@ -1120,7 +1120,7 @@ fn validate_items(
         let backtrace = if item.backtrace.is_empty() {
             owner.backtrace.clone()
         } else {
-            item.backtrace.clone()
+            item.backtrace.to_vec()
         };
         if name.contains("::") {
             let role = if interface {

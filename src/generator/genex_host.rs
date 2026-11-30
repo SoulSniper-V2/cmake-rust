@@ -291,7 +291,7 @@ impl GenexHost for CtxHost<'_, '_> {
                     item.target.map(|target| LinkDependency {
                         target: self.ctx.target_key(target),
                         backtrace: (!item.backtrace.is_empty())
-                            .then(|| self.ctx.intern_backtrace(item.backtrace.clone())),
+                            .then(|| self.ctx.intern_backtrace(item.backtrace.to_vec())),
                     })
                 })
                 .collect(),

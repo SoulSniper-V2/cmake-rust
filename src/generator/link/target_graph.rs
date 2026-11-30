@@ -716,7 +716,7 @@ impl<'i> Collector<'_, '_, 'i> {
             if self.emitted.insert(std::ptr::from_ref(target) as usize) {
                 let backtrace = inherited
                     .clone()
-                    .unwrap_or_else(|| Rc::new(item.backtrace.clone()));
+                    .unwrap_or_else(|| Rc::new(item.backtrace.to_vec()));
                 // A linked executable without exports is treated as an
                 // external file, not a target dependency.
                 let no_exports = target.kind == TargetKind::Executable
