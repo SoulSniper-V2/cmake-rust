@@ -77,18 +77,6 @@ pub(super) enum LinkCacheSlot<T> {
     Done(T),
 }
 
-impl<T: Clone> LinkCacheSlot<T> {
-    pub(super) fn done_or_default(&self) -> T
-    where
-        T: Default,
-    {
-        match self {
-            LinkCacheSlot::Computing => T::default(),
-            LinkCacheSlot::Done(value) => value.clone(),
-        }
-    }
-}
-
 /// `cmGeneratorTarget`'s link implementation/interface memoization, stored
 /// at generation-context level because Rust target objects are not stable
 /// owner objects across the mutating pre-generation phases.  Implementation

@@ -1249,13 +1249,15 @@ fn implementation_impl<'i>(
             .implementations
             .remove(&key);
     }
-    let cached = {
+    if !second_pass {
         let caches = query.ctx.link_caches.borrow();
-        caches.implementations.get(&key).cloned()
-    };
-    if let Some(slot) = cached {
-        let stored = slot.done_or_default();
-        return materialize_items(query.ctx, &stored.libraries);
+        match caches.implementations.get(&key) {
+            Some(LinkCacheSlot::Done(stored)) => {
+                return materialize_items(query.ctx, &stored.libraries);
+            }
+            Some(LinkCacheSlot::Computing) => return Vec::new(),
+            None => {}
+        }
     }
     query
         .ctx
@@ -1436,9 +1438,9 @@ fn interface_impl<'i>(
     let map_key = (owner_key, config_key, query.compile_usage);
     let requested_head_key = query.ctx.target_key(head);
     let mut effective_head_key = requested_head_key.clone();
-    let cached = {
+    {
         let caches = query.ctx.link_caches.borrow();
-        caches.interfaces.get(&map_key).and_then(|heads| {
+        if let Some(heads) = caches.interfaces.get(&map_key) {
             if let Some((first_head, first_slot)) = heads.iter().next() {
                 let head_sensitive = matches!(
                     first_slot,
@@ -1448,9 +1450,17 @@ fn interface_impl<'i>(
                     effective_head_key = first_head.clone();
                 }
             }
-            heads.get(&effective_head_key).cloned()
-        })
-    };
+            if !second_pass {
+                match heads.get(&effective_head_key) {
+                    Some(LinkCacheSlot::Done(stored)) => {
+                        return materialize_interface(query.ctx, stored);
+                    }
+                    Some(LinkCacheSlot::Computing) => return Interface::default(),
+                    None => {}
+                }
+            }
+        }
+    }
     if second_pass {
         query
             .ctx
@@ -1460,9 +1470,6 @@ fn interface_impl<'i>(
             .entry(map_key.clone())
             .or_default()
             .remove(&effective_head_key);
-    } else if let Some(slot) = cached {
-        let stored = slot.done_or_default();
-        return materialize_interface(query.ctx, &stored);
     }
     query
         .ctx
