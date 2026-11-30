@@ -915,7 +915,7 @@ pub(crate) fn top_definition(interp: &Interp, name: &str) -> Option<String> {
         .first()
         .and_then(|vars| vars.get(name))
     {
-        Some(value) => value.clone(),
+        Some(value) => Some(value.clone()),
         None => interp.cache.value(name).map(str::to_owned),
     }
 }

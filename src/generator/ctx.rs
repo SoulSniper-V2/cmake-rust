@@ -546,7 +546,7 @@ impl<'a> GenCtx<'a> {
     pub fn var(&self, makefile: usize, name: &str) -> Option<String> {
         self.interp.mark_cli_used(name);
         if let Some(vars) = self.interp.dir_final_vars.get(makefile)
-            && let Some(Some(value)) = vars.get(name)
+            && let Some(value) = vars.get(name)
         {
             return Some(value.clone());
         }

@@ -369,7 +369,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
                 Json::Array(d.target_indexes.iter().map(|t| juint(*t as u64)).collect()),
             );
         }
-        if let Some(Some(version)) = self
+        if let Some(version) = self
             .ctx
             .interp
             .dir_final_vars

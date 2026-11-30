@@ -333,7 +333,7 @@ pub struct Interp {
     pub recursion_depth_base: usize,
     /// Final variable bindings of each directory scope (index = makefile),
     /// captured when the directory finishes configuring, for generation.
-    pub dir_final_vars: Vec<HashMap<String, Option<String>>>,
+    pub dir_final_vars: Vec<HashMap<String, String>>,
     /// The messenger's top source for path relativization; an inner
     /// try_compile project inherits the outer project's root because the
     /// `cmake` instance is shared (`cmMessenger::TopSource`).
@@ -664,11 +664,13 @@ impl Interp {
     }
 
     /// Flattened view of all visible normal-variable bindings.
-    pub fn flatten_scopes(&self) -> HashMap<String, Option<String>> {
-        let mut out: HashMap<String, Option<String>> = HashMap::default();
+    pub fn flatten_scopes(&self) -> HashMap<String, String> {
+        let mut out: HashMap<String, String> = HashMap::default();
         for scope in &self.scopes {
             for (name, value) in &scope.vars {
-                out.insert(name.clone(), value.clone());
+                if let Some(value) = value {
+                    out.insert(name.clone(), value.clone());
+                }
             }
         }
         out
@@ -934,7 +936,7 @@ impl Interp {
                 self.makefiles[index].props.set(key, value);
             }
         }
-        let mut definitions: BTreeMap<String, String> = self
+        let mut definitions: HashMap<String, String> = self
             .normal_definition_names()
             .into_iter()
             .filter_map(|name| {
@@ -950,7 +952,10 @@ impl Interp {
         ] {
             definitions.insert(name.to_owned(), value);
         }
-        self.ext.directory_definitions.insert(index, definitions);
+        if self.dir_final_vars.len() <= index {
+            self.dir_final_vars.resize(index + 1, HashMap::default());
+        }
+        self.dir_final_vars[index] = definitions;
         let _ = std::fs::create_dir_all(binary);
         index
     }
@@ -1010,7 +1015,6 @@ impl Interp {
         let ok = self.read_list_file_directory(&list);
         self.backtrace = saved_backtrace;
         self.save_directory_definitions(index);
-        self.record_directory_vars();
         self.directory_scope_depths.pop();
         self.pop_scope();
         self.trace_frame_base.pop();
@@ -1023,15 +1027,10 @@ impl Interp {
     }
 
     fn save_directory_definitions(&mut self, index: usize) {
-        let definitions = self
-            .normal_definition_names()
-            .into_iter()
-            .filter_map(|name| {
-                self.get_normal_def(&name)
-                    .map(|value| (name, value.to_owned()))
-            })
-            .collect();
-        self.ext.directory_definitions.insert(index, definitions);
+        if self.dir_final_vars.len() <= index {
+            self.dir_final_vars.resize(index + 1, HashMap::default());
+        }
+        self.dir_final_vars[index] = self.flatten_scopes();
     }
 
     // ------------------------------------------------------------------
@@ -3663,7 +3662,6 @@ impl Interp {
         let ok = self.read_list_file_directory(&list);
         self.backtrace = saved_backtrace;
         self.save_directory_definitions(index);
-        self.record_directory_vars();
         self.directory_scope_depths.pop();
         self.pop_scope();
         self.trace_frame_base.pop();

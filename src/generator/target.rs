@@ -3049,7 +3049,7 @@ mod corpus_tests {
                 .as_object()
                 .unwrap()
                 .iter()
-                .map(|(key, value)| (key.clone(), Some(subst(value.as_str().unwrap()))))
+                .map(|(key, value)| (key.clone(), subst(value.as_str().unwrap())))
                 .collect();
         }
 
@@ -3567,7 +3567,7 @@ pub(super) mod tests {
                 ("EXECUTABLE_OUTPUT_PATH", "oldbin"),
             ]
             .into_iter()
-            .map(|(key, value)| (key.to_owned(), Some(value.to_owned())))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect(),
         );
         interp
@@ -3843,11 +3843,11 @@ pub(super) mod tests {
         let vars = &mut interp.dir_final_vars[1];
         vars.insert(
             "CMAKE_CXX_OUTPUT_EXTENSION_REPLACE".to_owned(),
-            Some("ON".to_owned()),
+            "ON".to_owned(),
         );
         vars.insert(
             "CMAKE_CXX_LINKER_PREFERENCE_PROPAGATES".to_owned(),
-            Some("ON".to_owned()),
+            "ON".to_owned(),
         );
         interp
             .langs

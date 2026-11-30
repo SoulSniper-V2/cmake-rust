@@ -131,9 +131,8 @@ pub fn directory_definition(interp: &Interp, index: usize, name: &str) -> Option
         return interp.get_def(name).map(str::to_owned);
     }
     interp
-        .ext
-        .directory_definitions
-        .get(&index)
+        .dir_final_vars
+        .get(index)
         .and_then(|defs| defs.get(name))
         .cloned()
         .or_else(|| interp.cache.value(name).map(str::to_owned))
@@ -367,9 +366,8 @@ fn directory(interp: &Interp, index: usize, name: &str, chain: bool) -> Option<S
         "VARIABLES" if index == interp.mf_index() => interp.definition_names().join(";"),
         "VARIABLES" => {
             let mut names: Vec<_> = interp
-                .ext
-                .directory_definitions
-                .get(&index)
+                .dir_final_vars
+                .get(index)
                 .into_iter()
                 .flat_map(|defs| defs.keys())
                 .chain(interp.cache.entries.keys())

@@ -502,7 +502,6 @@ pub struct Ext {
 
     pub property_definitions: crate::properties::Definitions,
     pub install_properties: HashMap<String, Props>,
-    pub directory_definitions: HashMap<usize, BTreeMap<String, String>>,
     pub variable_watches: HashMap<String, Vec<String>>,
     pub active_variable_watches: std::collections::HashSet<(String, usize)>,
     pub host_information: Option<crate::commands::sysinfo::HostInformation>,

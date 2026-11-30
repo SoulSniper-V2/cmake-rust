@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn target_commands_dependencies_and_depfile() {
         let mut interp = fixture_interp("/project");
-        interp.dir_final_vars[1].insert("CMAKE_CROSSCOMPILING".to_owned(), Some("ON".to_owned()));
+        interp.dir_final_vars[1].insert("CMAKE_CROSSCOMPILING".to_owned(), "ON".to_owned());
         interp.cmake_command = "/cmake".to_owned();
         let tool = test_target(
             "tool",
