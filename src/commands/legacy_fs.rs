@@ -250,7 +250,18 @@ pub fn collapse(path: &str, base: &str) -> String {
             _ => parts.push(part),
         }
     }
-    format!("{}{}", root.replace('\\', "/"), parts.join("/"))
+    let capacity = root.len() + parts.iter().map(|part| part.len() + 1).sum::<usize>();
+    let mut out = String::with_capacity(capacity);
+    for ch in root.chars() {
+        out.push(if ch == '\\' { '/' } else { ch });
+    }
+    for (index, part) in parts.iter().enumerate() {
+        if index != 0 {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    out
 }
 
 /// kwsys SplitString skips a separator immediately after each separator it finds.
@@ -279,6 +290,11 @@ pub(super) fn split_search_path(path: &str) -> Vec<&str> {
 }
 
 pub fn collapse_from_cwd(path: &str) -> String {
+    let (home, tail) = split_home(path);
+    let (root, _) = collapse_parts(tail, home.as_deref());
+    if !root.is_empty() {
+        return collapse(path, "");
+    }
     let cwd = std::env::current_dir().unwrap_or_default();
     collapse(path, &cwd.to_string_lossy())
 }

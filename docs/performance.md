@@ -80,4 +80,72 @@ CMake-reported phase medians:
 
 ## Optimization log
 
-No optimizations are included in the baseline above.
+### Generation dependency closures and compile-variable reuse
+
+Changes:
+
+- Cache fully source-invariant `CompileVars` per target, configuration, and
+  language.  Cache keys use a process-unique target id assigned at target
+  construction, so they remain valid if target objects move in memory.  Sources with per-source properties or PCH variants bypass the
+  cache, and a result is cached only when computing it emits no new generation
+  diagnostics.
+- Cache Ninja target artifact paths per target, configuration, and dependency
+  kind, likewise only when no new generation diagnostics are emitted.
+- Represent custom-command target dependency closures as interned bitsets
+  instead of copying and intersecting `BTreeSet`s of output path strings.
+  Bits are decoded and sorted only when the final Ninja order-only dependency
+  list is written.
+- Memoize directory-qualified target keys instead of rescanning the target
+  map for targets whose key is directory-scoped.
+- Avoid the process-working-directory lookup in lexical path collapse when
+  the input path is already rooted, write collapsed paths into one output
+  allocation, and encode single-config Unix Ninja paths in one pass.
+
+Validation for these changes:
+
+- Normalized LLVM generated trees: 619 files on each side, 0 differences
+  (`scripts/treediff.py`, comparing the `f21b613` candidate and the optimized
+  candidate).
+- `cargo build --release --locked`: pass
+- `cargo fmt --check`: pass
+- `cargo clippy --release --locked --all-targets -- -D warnings`: pass
+- `cargo test --release --locked -j3`: 956 passed
+- difftest: 1459/1459 passed
+- clitest: 644/644 passed
+- ctestdiff: 361/361 matched
+- cpackdiff: 168/168 passed
+- projdiff Ninja: 551/551 passed
+- projdiff Unix Makefiles: 551/551 passed
+- installcasediff: 36/36 passed
+- Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
+
+Optimized medians, measured against the oracle in the same harness run:
+
+### LLVM + clang Ninja configure after optimization
+
+| measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) | wall improvement |
+|---|---:|---:|---:|---:|---:|
+| fresh configure | 8.01 | 10.21 | 1.27x | 11.55 | 11.6% |
+| no-change reconfigure | 4.13 | 7.22 | 1.75x | 8.57 | 15.8% |
+| `ninja -n` no-op | 0.27 | 0.27 | 1.00x | 0.27 | 0.0% |
+
+CMake-reported candidate generation time fell from 5.9 s to 4.4 s for fresh
+configures and 4.5 s for no-change reconfigures.  Fresh-configure peak RSS
+fell from 905.1 MiB to 886.0 MiB; the oracle's was 349.1 MiB in the
+optimized measurement run.
+
+### Kitware CMake self-configure after optimization
+
+| measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) |
+|---|---:|---:|---:|---:|
+| fresh configure | 19.68 | 14.84 | 0.75x | 15.05 |
+| no-change reconfigure | 0.66 | 0.64 | 0.97x | 0.72 |
+| `ninja -n` no-op | 0.01 | 0.01 | 1.00x | 0.01 |
+
+### Loop-heavy script benchmarks after optimization
+
+| script | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) |
+|---|---:|---:|---:|---:|
+| `list-loop.cmake` | 0.84 | 0.85 | 1.01x | 0.89 |
+| `regex-loop.cmake` | 0.22 | 0.19 | 0.86x | 0.19 |
+| `string-loop.cmake` | 0.06 | 0.04 | 0.67x | 0.04 |

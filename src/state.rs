@@ -41,8 +41,12 @@ impl TargetKind {
 
 /// A target (`cmTarget`). Property values that carry backtraces keep them in
 /// `provenance` (for usage requirements and `--explain`).
+static NEXT_TARGET_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
 #[derive(Debug)]
 pub struct Target {
+    /// Process-unique identity used only for generation-time memoization.
+    pub id: usize,
     pub name: String,
     pub kind: TargetKind,
     pub makefile: usize,
@@ -116,6 +120,7 @@ impl Target {
     /// constructor initialization; this is for tests and synthetic targets.
     pub fn new(name: &str, kind: TargetKind, makefile: usize) -> Self {
         Target {
+            id: NEXT_TARGET_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             name: name.to_owned(),
             kind,
             makefile,

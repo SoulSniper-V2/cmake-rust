@@ -106,6 +106,19 @@ thread_local! {
 /// `cmGlobalNinjaGenerator::EncodePath`.
 pub fn encode_path(path: &str) -> String {
     // cmGlobalNinjaGenerator::EncodePath.
+    if !cfg!(windows) && !MULTI_CONFIG.get() {
+        let mut out = String::with_capacity(path.len());
+        for ch in path.chars() {
+            match ch {
+                '$' => out.push_str("$$"),
+                '\n' => out.push_str("$\n"),
+                ' ' => out.push_str("$ "),
+                ':' => out.push_str("$:"),
+                _ => out.push(ch),
+            }
+        }
+        return out;
+    }
     let path = if cfg!(windows) {
         if GCC_ON_WINDOWS.with(|cell| cell.get()) {
             path.replace('\\', "/")
@@ -283,8 +296,10 @@ pub fn command_line_length_limit() -> i64 {
     }
 }
 
+type TargetOutputCache = std::cell::RefCell<HashMap<(usize, String, DependOn), Rc<Vec<String>>>>;
+
 /// What a dependency on a target means (`cmNinjaTargetDepends`).
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DependOn {
     TargetArtifact,
     TargetOrdering,
@@ -373,8 +388,13 @@ pub struct NinjaGenerator<'a> {
     /// `cmLocalNinjaGenerator::CustomCommands` of the current directory, in
     /// first-use order, with the targets using each (`CustomCommandTargets`).
     local_custom_commands: Vec<(CcRef, Vec<&'a Target>)>,
-    /// `TargetDependsClosures` cache.
-    depends_closures: HashMap<String, Rc<BTreeSet<Rc<str>>>>,
+    /// `TargetDependsClosures` cache. Values are bitsets indexed through
+    /// `output_bit_indices`; the bits represent the closure excluding the
+    /// target's own artifact outputs.
+    depends_closures: HashMap<(usize, String, String, bool), Rc<Vec<u64>>>,
+    output_bit_indices: HashMap<Rc<str>, usize>,
+    output_bit_names: Vec<Rc<str>>,
+    target_output_cache: TargetOutputCache,
     /// `CompileCommandsStream` entries (compile_commands.json).
     compile_commands: Vec<String>,
     tidy_fixes_dirs: BTreeSet<String>,
@@ -449,6 +469,9 @@ impl<'a> NinjaGenerator<'a> {
             seen_custom_commands: HashSet::new(),
             local_custom_commands: Vec::new(),
             depends_closures: HashMap::new(),
+            output_bit_indices: HashMap::new(),
+            output_bit_names: Vec::new(),
+            target_output_cache: TargetOutputCache::default(),
             compile_commands: Vec::new(),
             tidy_fixes_dirs: BTreeSet::new(),
             tidy_fixes_files: BTreeSet::new(),
@@ -679,6 +702,32 @@ impl<'a> NinjaGenerator<'a> {
     /// `cmGlobalNinjaGenerator::AppendTargetOutputs(target, outputs, config,
     /// depends)`.
     pub fn append_target_outputs_cfg(
+        &self,
+        target: &Target,
+        out: &mut Vec<String>,
+        config: &str,
+        depend: DependOn,
+    ) {
+        let cache_key = (target.id, config.to_owned(), depend);
+        if let Some(cached) = self.target_output_cache.borrow().get(&cache_key) {
+            out.extend(cached.iter().cloned());
+            return;
+        }
+        let errors_before = self.ctx.errors.borrow().len();
+        let mut outputs = Vec::new();
+        self.append_target_outputs_cfg_uncached(target, &mut outputs, config, depend);
+        if self.ctx.errors.borrow().len() == errors_before {
+            let outputs = Rc::new(outputs);
+            self.target_output_cache
+                .borrow_mut()
+                .insert(cache_key, outputs.clone());
+            out.extend(outputs.iter().cloned());
+        } else {
+            out.extend(outputs);
+        }
+    }
+
+    fn append_target_outputs_cfg_uncached(
         &self,
         target: &Target,
         out: &mut Vec<String>,
@@ -5767,52 +5816,91 @@ impl<'a> NinjaGenerator<'a> {
         self.write_build_to(&stream, &build);
     }
 
+    fn output_bit(&mut self, output: String) -> usize {
+        if let Some(bit) = self.output_bit_indices.get(output.as_str()) {
+            return *bit;
+        }
+        let output: Rc<str> = Rc::from(output);
+        let bit = self.output_bit_names.len();
+        self.output_bit_indices.insert(output.clone(), bit);
+        self.output_bit_names.push(output);
+        bit
+    }
+
+    fn set_output_bit(bits: &mut Vec<u64>, bit: usize) {
+        let word = bit / 64;
+        if bits.len() <= word {
+            bits.resize(word + 1, 0);
+        }
+        bits[word] |= 1u64 << (bit % 64);
+    }
+
+    fn bitset_outputs(&self, bits: &[u64]) -> Vec<String> {
+        let mut outputs = Vec::new();
+        for (word_index, word) in bits.iter().copied().enumerate() {
+            let mut word = word;
+            while word != 0 {
+                let bit = word.trailing_zeros() as usize;
+                let output_index = word_index * 64 + bit;
+                if let Some(output) = self.output_bit_names.get(output_index) {
+                    outputs.push(output.to_string());
+                }
+                word &= word - 1;
+            }
+        }
+        outputs.sort_unstable();
+        outputs
+    }
+
     /// `cmGlobalNinjaGenerator::AppendTargetDependsClosure(target, outputs,
-    /// config, fileConfig, genexOutput, omit_self)`.
+    /// config, fileConfig, genexOutput, omit_self=true)`. The cached bitset
+    /// contains all dependency artifact outputs, excluding `target` itself.
     fn depends_closure(
         &mut self,
         target: &Target,
         config: &str,
         file_config: &str,
         genex_output: bool,
-        omit_self: bool,
-    ) -> Rc<BTreeSet<Rc<str>>> {
-        let key = format!(
-            "{file_config}\0{config}\0{genex_output}\0{}:{}",
-            target.makefile, target.name
+    ) -> Rc<Vec<u64>> {
+        let key = (
+            target.id,
+            config.to_owned(),
+            file_config.to_owned(),
+            genex_output,
         );
-        let cached = match self.depends_closures.get(&key) {
-            Some(cached) => cached.clone(),
-            None => {
-                let mut outs = BTreeSet::new();
-                for depend in link::target_depends(&self.ctx, target).iter() {
-                    let dep = &self.ctx.interp.ext.targets[&depend.key];
-                    let is_cross = depend.cross;
-                    if !self.is_single_config_utility(target)
-                        && !self.is_single_config_utility(dep)
-                        && self.cross_enabled()
-                        && !is_cross
-                        && !genex_output
-                    {
-                        continue;
-                    }
-                    let dep_config = if is_cross { file_config } else { config };
-                    let closure =
-                        self.depends_closure(dep, dep_config, file_config, genex_output, false);
-                    outs.extend(closure.iter().cloned());
-                }
-                let outs = Rc::new(outs);
-                self.depends_closures.insert(key, outs.clone());
-                outs
-            }
-        };
-        let mut result = cached;
-        if !omit_self {
-            let mut own = Vec::new();
-            self.append_target_outputs_cfg(target, &mut own, config, DependOn::TargetArtifact);
-            Rc::make_mut(&mut result).extend(own.into_iter().map(Rc::from));
+        if let Some(cached) = self.depends_closures.get(&key) {
+            return cached.clone();
         }
-        result
+        let mut outs = Vec::new();
+        for depend in link::target_depends(&self.ctx, target).iter() {
+            let dep = &self.ctx.interp.ext.targets[&depend.key];
+            let is_cross = depend.cross;
+            if !self.is_single_config_utility(target)
+                && !self.is_single_config_utility(dep)
+                && self.cross_enabled()
+                && !is_cross
+                && !genex_output
+            {
+                continue;
+            }
+            let dep_config = if is_cross { file_config } else { config };
+            let closure = self.depends_closure(dep, dep_config, file_config, genex_output);
+            if outs.len() < closure.len() {
+                outs.resize(closure.len(), 0);
+            }
+            for (out, dep) in outs.iter_mut().zip(closure.iter()) {
+                *out |= *dep;
+            }
+            let mut own = Vec::new();
+            self.append_target_outputs_cfg(dep, &mut own, dep_config, DependOn::TargetArtifact);
+            for output in own {
+                let bit = self.output_bit(output);
+                Self::set_output_bit(&mut outs, bit);
+            }
+        }
+        let outs = Rc::new(outs);
+        self.depends_closures.insert(key, outs.clone());
+        outs
     }
 
     /// `cmLocalNinjaGenerator::WriteCustomCommandBuildStatement` for the
@@ -5854,19 +5942,25 @@ impl<'a> NinjaGenerator<'a> {
             // Generator expressions evaluate to no output for this config.
             return;
         }
-        let mut order_only: Rc<BTreeSet<Rc<str>>> = Rc::default();
+        let mut order_only: Rc<Vec<u64>> = Rc::default();
         if !command.depends_explicit_only {
             // The intersection of the target-depends closures of all
             // targets using the command.
             let mut iter = targets.iter();
             if let Some(first) = iter.next() {
-                order_only =
-                    self.depends_closure(first, output_config, file_config, genex_output, true);
+                order_only = self.depends_closure(first, output_config, file_config, genex_output);
             }
             for target in iter {
-                let deps =
-                    self.depends_closure(target, output_config, file_config, genex_output, true);
-                Rc::make_mut(&mut order_only).retain(|dep| deps.contains(dep));
+                let deps = self.depends_closure(target, output_config, file_config, genex_output);
+                let order_only = Rc::make_mut(&mut order_only);
+                if order_only.len() > deps.len() {
+                    order_only.truncate(deps.len());
+                } else if order_only.len() < deps.len() {
+                    order_only.resize(deps.len(), 0);
+                }
+                for (output, dep) in order_only.iter_mut().zip(deps.iter()) {
+                    *output &= *dep;
+                }
             }
         }
         let interp = self.ctx.interp;
@@ -5890,7 +5984,7 @@ impl<'a> NinjaGenerator<'a> {
             .map(|dep| self.ninja_path(dep))
             .collect();
         let lines = self.custom_command_lines(&evaluated, makefile);
-        let order_only: Vec<String> = order_only.iter().map(ToString::to_string).collect();
+        let order_only: Vec<String> = self.bitset_outputs(&order_only);
         if lines.is_empty() {
             let mut build = Build::new("phony");
             build.comment = format!("Phony custom command for {main_output}");

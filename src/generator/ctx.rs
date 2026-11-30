@@ -148,6 +148,9 @@ pub struct SourceContextCache {
     pub configs: BTreeMap<String, Rc<Vec<super::target::SourceInfo>>>,
 }
 
+type CompileVarsCache =
+    Rc<RefCell<HashMap<(usize, String, String), Rc<super::flags::CompileVars>>>>;
+
 #[derive(Clone)]
 pub struct GenCtx<'a> {
     pub interp: &'a Interp,
@@ -185,6 +188,15 @@ pub struct GenCtx<'a> {
     /// Usage requirements per (target, property, config, language), as
     /// cmGeneratorTarget caches its evaluated property entries.
     pub usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
+    /// Fully source-invariant compile variables. This cache is deliberately
+    /// not exported through [`Caches`]: unlike the usage-entry cache it is a
+    /// rendered-product cache and must not survive interpreter mutation.
+    pub compile_vars: CompileVarsCache,
+    /// Directory-qualified target keys by makefile and target name. Target
+    /// objects are immutable for the duration of generation; like
+    /// `compile_vars`, this rendered-product cache is not exported through
+    /// [`Caches`].
+    target_keys: Rc<RefCell<HashMap<usize, HashMap<String, String>>>>,
     /// `cmGeneratorTarget::{LinkImplMap,LinkImplUsageRequirementsOnlyMap,
     /// LinkInterfaceMap,LinkInterfaceUsageRequirementsOnlyMap}`.
     pub(super) link_caches: Rc<RefCell<LinkCaches>>,
@@ -310,6 +322,8 @@ impl<'a> GenCtx<'a> {
             sources: Rc::new(RefCell::new(HashMap::new())),
             source_contexts: Rc::new(RefCell::new(HashMap::new())),
             usage: Rc::new(RefCell::new(HashMap::new())),
+            compile_vars: Rc::new(RefCell::new(HashMap::new())),
+            target_keys: Rc::new(RefCell::new(HashMap::new())),
             link_caches: Rc::default(),
             dep_graph: Rc::default(),
             link_information: Rc::default(),
@@ -602,22 +616,37 @@ impl<'a> GenCtx<'a> {
 
     /// The `ext.targets` key of `target`.
     pub fn target_key(&self, target: &Target) -> String {
-        if self
+        if let Some(key) = self
+            .target_keys
+            .borrow()
+            .get(&target.makefile)
+            .and_then(|keys| keys.get(&target.name))
+        {
+            return key.clone();
+        }
+        let key = if self
             .interp
             .ext
             .targets
             .get(&target.name)
             .is_some_and(|found| std::ptr::eq(found, target))
         {
-            return target.name.clone();
-        }
-        self.interp
-            .ext
-            .targets
-            .iter()
-            .find(|(_, found)| std::ptr::eq(*found, target))
-            .map(|(key, _)| key.clone())
-            .unwrap_or_else(|| target.name.clone())
+            target.name.clone()
+        } else {
+            self.interp
+                .ext
+                .targets
+                .iter()
+                .find(|(_, found)| std::ptr::eq(*found, target))
+                .map(|(key, _)| key.clone())
+                .unwrap_or_else(|| target.name.clone())
+        };
+        self.target_keys
+            .borrow_mut()
+            .entry(target.makefile)
+            .or_default()
+            .insert(target.name.clone(), key.clone());
+        key
     }
 
     /// `cmCompiledGeneratorExpression::Evaluate`: evaluates `text` in `dir`

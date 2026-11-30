@@ -6,6 +6,7 @@ mod link;
 mod rule;
 pub(in crate::generator) mod standard;
 
+pub(in crate::generator) use compile::CompileVars;
 #[allow(unused_imports, reason = "consumed by the file API codemodel")]
 pub(crate) use compile::{
     BtFrag, compile_definitions, define_items, flag_fragments, include_directories, include_items,

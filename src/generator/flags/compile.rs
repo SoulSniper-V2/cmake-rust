@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 
 use super::{
     Flags, append, append_options, cmake_space, shell, shell_flag, shell_path_with_make_vars,
@@ -210,6 +211,19 @@ pub fn compile_vars_with_source_props(
             pch_sources.insert(pch_source, arch);
         }
     }
+    // With no source properties that participate in flag assembly and no
+    // precompiled-header variants, the complete CompileVars product is
+    // invariant across all same-language objects of the target. Eligibility
+    // also requires clean definitions because invalid ones print directly
+    // to stderr rather than appearing in the generation diagnostic vector.
+    let cacheable = properties.keys().next().is_none() && pch_sources.is_empty();
+    let key = cacheable.then(|| (target.id, config.to_owned(), source.language.clone()));
+    if let Some(key) = &key
+        && let Some(cached) = ctx.compile_vars.borrow().get(key)
+    {
+        return cached.as_ref().clone();
+    }
+    let diagnostics = ctx.errors.borrow().len();
     let mut flags = String::new();
     if let Some(language) = properties.get("LANGUAGE")
         && inputs.policy(119) == PolicyStatus::New
@@ -273,14 +287,25 @@ pub fn compile_vars_with_source_props(
         };
         append_options(&mut flags, expand_list(&inputs.eval(&options), false));
     }
-    CompileVars {
+    let result = CompileVars {
         flags_untrimmed: flags.clone(),
         flags: flags.trim_matches(cmake_space).to_owned(),
         defines: defines(&inputs, properties)
             .trim_matches(cmake_space)
             .to_owned(),
         includes: includes(&inputs, source, properties),
+    };
+    if let Some(key) = key
+        && ctx.errors.borrow().len() == diagnostics
+        && target_define_names(&inputs)
+            .iter()
+            .all(|definition| definition_invalid_reason(definition).is_none())
+    {
+        ctx.compile_vars
+            .borrow_mut()
+            .insert(key, Rc::new(result.clone()));
     }
+    result
 }
 
 pub fn source_include_flags(
@@ -705,15 +730,25 @@ fn defines(inputs: &Flags<'_, '_>, properties: &Props) -> String {
     render_defines(inputs, &[direct, source])
 }
 
-fn check_definition(definition: &str) -> bool {
-    let reason = if definition
+fn definition_invalid_reason(definition: &str) -> Option<&'static str> {
+    if definition
         .find(['(', '='])
         .is_some_and(|pos| definition.as_bytes()[pos] == b'(')
     {
-        "Function-style preprocessor definitions may not be passed on the compiler command line because many compilers do not support it."
+        Some(
+            "Function-style preprocessor definitions may not be passed on the compiler command line because many compilers do not support it.",
+        )
     } else if definition.contains('#') {
-        "Preprocessor definitions containing '#' may not be passed on the compiler command line because many compilers do not support it."
+        Some(
+            "Preprocessor definitions containing '#' may not be passed on the compiler command line because many compilers do not support it.",
+        )
     } else {
+        None
+    }
+}
+
+fn check_definition(definition: &str) -> bool {
+    let Some(reason) = definition_invalid_reason(definition) else {
         return true;
     };
     eprintln!(
