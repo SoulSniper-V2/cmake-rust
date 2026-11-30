@@ -2,6 +2,7 @@
 //! interpreter extension state.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use crate::fasthash::FastHashMap as HashMap;
 
@@ -63,7 +64,7 @@ pub struct Target {
     pub backtrace: Vec<Frame>,
     pub policies: PolicyMap,
     pub system_include_directories: BTreeSet<String>,
-    pub dependencies: BTreeMap<String, Vec<Frame>>,
+    pub dependencies: BTreeMap<String, Rc<Vec<Frame>>>,
     pub custom_commands: Vec<CustomCommand>,
     pub file_sets: BTreeMap<String, FileSet>,
     /// `target_link_libraries` signature uses (keyword?, call site) for the

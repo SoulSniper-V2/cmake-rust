@@ -780,7 +780,7 @@ impl<'i> Collector<'_, '_, 'i> {
                 let backtrace = target
                     .dependencies
                     .get(&name)
-                    .map(|frames| Rc::new(frames.clone()))
+                    .map(Rc::clone)
                     .unwrap_or_default();
                 (name, false, backtrace)
             })

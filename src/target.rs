@@ -750,7 +750,7 @@ impl Target {
     pub fn add_utility_dependency(&mut self, name: &str, backtrace: &[Frame]) {
         self.dependencies
             .entry(name.to_owned())
-            .or_insert_with(|| backtrace.to_vec());
+            .or_insert_with(|| std::rc::Rc::new(backtrace.to_vec()));
         let list = self
             .dependencies
             .keys()
