@@ -61,11 +61,11 @@ fn convert_launcher(raw: &str) -> String {
 
 /// Expand a compiler or linker rule with the supplied Ninja placeholders.
 /// Call expand_rule_for_step when the language or build step is known.
-pub fn expand_rule(
+pub fn expand_rule<S: AsRef<str>>(
     ctx: &GenCtx,
     target: &Target,
     template: &str,
-    vars: &[(&str, String)],
+    vars: &[(&str, S)],
 ) -> String {
     let (step, lang) = if lookup(vars, "LINK_FLAGS").is_some()
         || lookup(vars, "LINK_LIBRARIES").is_some()
@@ -92,13 +92,13 @@ pub fn expand_rule(
     expand_rule_for_step(ctx, target, lang, step, template, vars)
 }
 
-pub fn expand_rule_for_step(
+pub fn expand_rule_for_step<S: AsRef<str>>(
     ctx: &GenCtx,
     target: &Target,
     lang: &str,
     step: RuleStep,
     template: &str,
-    vars: &[(&str, String)],
+    vars: &[(&str, S)],
 ) -> String {
     let inputs = Flags {
         ctx,
@@ -109,17 +109,17 @@ pub fn expand_rule_for_step(
     expand_placeholders(template, |name| replacement(&inputs, step, name, vars))
 }
 
-fn lookup<'a>(vars: &'a [(&str, String)], name: &str) -> Option<&'a str> {
+fn lookup<'a, S: AsRef<str>>(vars: &'a [(&str, S)], name: &str) -> Option<&'a str> {
     vars.iter()
         .find(|(key, _)| *key == name)
-        .map(|(_, value)| value.as_str())
+        .map(|(_, value)| value.as_ref())
 }
 
-fn replacement(
+fn replacement<S: AsRef<str>>(
     inputs: &Flags<'_, '_>,
     step: RuleStep,
     name: &str,
-    vars: &[(&str, String)],
+    vars: &[(&str, S)],
 ) -> String {
     if let Some(value) = lookup(vars, name) {
         return value.to_owned();

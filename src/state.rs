@@ -1,7 +1,9 @@
 //! Build-system state that commands share: targets, tests, and auxiliary
 //! interpreter extension state.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::fasthash::FastHashMap as HashMap;
 
 use crate::policy::{PolicyMap, PolicyStatus};
 
@@ -140,7 +142,7 @@ impl Target {
             traced_utilities: Vec::new(),
             codegen_dependencies: BTreeSet::new(),
             unity_batched: BTreeSet::new(),
-            pch_object_files: std::cell::RefCell::new(HashMap::new()),
+            pch_object_files: std::cell::RefCell::new(HashMap::default()),
             find_package_stack: Vec::new(),
             synthetic: false,
             template_name: None,

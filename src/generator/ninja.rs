@@ -105,11 +105,8 @@ thread_local! {
     static GCC_ON_WINDOWS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// `cmGlobalNinjaGenerator::EncodePath`.
-pub fn encode_path(path: &str) -> String {
-    // cmGlobalNinjaGenerator::EncodePath.
+fn write_encoded_path(out: &mut String, path: &str) {
     if !cfg!(windows) && !MULTI_CONFIG.get() {
-        let mut out = String::with_capacity(path.len());
         for ch in path.chars() {
             match ch {
                 '$' => out.push_str("$$"),
@@ -119,6 +116,17 @@ pub fn encode_path(path: &str) -> String {
                 _ => out.push(ch),
             }
         }
+    } else {
+        out.push_str(&encode_path(path));
+    }
+}
+
+/// `cmGlobalNinjaGenerator::EncodePath`.
+pub fn encode_path(path: &str) -> String {
+    // cmGlobalNinjaGenerator::EncodePath.
+    if !cfg!(windows) && !MULTI_CONFIG.get() {
+        let mut out = String::with_capacity(path.len());
+        write_encoded_path(&mut out, path);
         return out;
     }
     let path = if cfg!(windows) {
@@ -208,68 +216,86 @@ pub fn write_rule(out: &mut String, rule: &Rule) {
     out.push('\n');
 }
 
+fn variable_len(name: &str, value: &str, indent: usize) -> usize {
+    let value = if name == "CODE_CHECK" || name == "LAUNCHER" {
+        value
+    } else {
+        trim_whitespace(value)
+    };
+    if value.is_empty() {
+        0
+    } else {
+        indent * 2 + name.len() + " = ".len() + value.len() + 1
+    }
+}
+
 /// `cmGlobalNinjaGenerator::WriteBuild`.
 pub fn write_build(out: &mut String, build: &Build, command_line_limit: i64) -> bool {
     write_comment(out, &build.comment);
-    let mut build_str = String::from("build");
+    let build_start = out.len();
+    out.push_str("build");
     for output in &build.outputs {
-        build_str.push(' ');
-        build_str.push_str(&encode_path(output));
+        out.push(' ');
+        write_encoded_path(out, output);
     }
     if !build.implicit_outs.is_empty() {
-        build_str.push_str(" |");
+        out.push_str(" |");
         for output in &build.implicit_outs {
-            build_str.push(' ');
-            build_str.push_str(&encode_path(output));
+            out.push(' ');
+            write_encoded_path(out, output);
         }
     }
     if !build.workdir_outs.is_empty() {
         if build.implicit_outs.is_empty() {
-            build_str.push_str(" |");
+            out.push_str(" |");
         }
         for output in &build.workdir_outs {
-            build_str.push_str(" ${cmake_ninja_workdir}");
-            build_str.push_str(&encode_path(output));
+            out.push_str(" ${cmake_ninja_workdir}");
+            write_encoded_path(out, output);
         }
     }
-    build_str.push_str(": ");
-    build_str.push_str(&build.rule);
-    let mut arguments = String::new();
+    out.push_str(": ");
+    out.push_str(&build.rule);
+    let build_len = out.len() - build_start;
+    let arguments_start = out.len();
     for dep in &build.explicit_deps {
-        arguments.push(' ');
-        arguments.push_str(&encode_path(dep));
+        out.push(' ');
+        write_encoded_path(out, dep);
     }
     if !build.implicit_deps.is_empty() {
-        arguments.push_str(" |");
+        out.push_str(" |");
         for dep in &build.implicit_deps {
-            arguments.push(' ');
-            arguments.push_str(&encode_path(dep));
+            out.push(' ');
+            write_encoded_path(out, dep);
         }
     }
     if !build.order_only_deps.is_empty() {
-        arguments.push_str(" ||");
+        out.push_str(" ||");
         for dep in &build.order_only_deps {
-            arguments.push(' ');
-            arguments.push_str(&encode_path(dep));
+            out.push(' ');
+            write_encoded_path(out, dep);
         }
     }
-    arguments.push('\n');
-    let mut assignments = String::new();
-    for (name, value) in &build.variables {
-        write_variable(&mut assignments, name, value, "", 1);
-    }
+    out.push('\n');
+    let arguments_len = out.len() - arguments_start;
+    let assignments_len: usize = build
+        .variables
+        .iter()
+        .map(|(name, value)| variable_len(name, value, 1))
+        .sum();
     let mut use_rsp = false;
     if command_line_limit < 0
         || (command_line_limit > 0
-            && (arguments.len() + build_str.len() + assignments.len() + 1000) as i64
-                > command_line_limit)
+            && (arguments_len + build_len + assignments_len + 1000) as i64 > command_line_limit)
     {
-        write_variable(&mut assignments, "RSP_FILE", &build.rsp_file, "", 1);
         use_rsp = true;
     }
-    out.push_str(&build_str);
-    out.push_str(&arguments);
-    out.push_str(&assignments);
+    for (name, value) in &build.variables {
+        write_variable(out, name, value, "", 1);
+    }
+    if use_rsp {
+        write_variable(out, "RSP_FILE", &build.rsp_file, "", 1);
+    }
     out.push('\n');
     use_rsp
 }
@@ -3406,7 +3432,7 @@ impl<'a> NinjaGenerator<'a> {
                     .or_default()
                     .extend(build.order_only_deps.iter().cloned());
             }
-            build.variables.insert("FLAGS".into(), vars.flags.clone());
+            build.variables.insert("FLAGS".into(), vars.flags_untrimmed);
             build.variables.insert("DEFINES".into(), vars.defines);
             build.variables.insert("INCLUDES".into(), vars.includes);
             build.variables.insert("CONFIG".into(), config.clone());
@@ -3457,18 +3483,16 @@ impl<'a> NinjaGenerator<'a> {
                 build.variables.insert("pool".into(), pool.to_owned());
             }
             self.set_msvc_target_pdb_variable(target, &mut build.variables);
-            let mut export_vars = build.variables.clone();
-            export_vars.insert("FLAGS".into(), vars.flags_untrimmed.clone());
             if first_for_config {
                 if scanned && source.language == "CXX" {
                     self.export_object_compile_command_scanned(
                         target,
                         source,
                         &object,
-                        &export_vars,
+                        &build.variables,
                     );
                 } else {
-                    self.export_object_compile_command(target, source, &object, &export_vars);
+                    self.export_object_compile_command(target, source, &object, &build.variables);
                 }
             }
             if scanned && source.language == "Fortran" {
@@ -5250,11 +5274,18 @@ impl<'a> NinjaGenerator<'a> {
             return;
         }
         let language = &source.language;
-        let var = |name: &str| vars.get(name).cloned().unwrap_or_default();
-        let rule_vars: Vec<(&str, String)> = vec![
-            ("LANGUAGE", language.clone()),
-            ("SOURCE", self.shell(&source.path)),
-            ("OBJECT", self.shell(object)),
+        let source_shell = self.shell(&source.path);
+        let object_shell = self.shell(object);
+        let cuda_mode = if language == "CUDA" {
+            self.cuda_compile_mode(target)
+        } else {
+            String::new()
+        };
+        let var = |name: &str| vars.get(name).map_or("", String::as_str);
+        let rule_vars: Vec<(&str, &str)> = vec![
+            ("LANGUAGE", language),
+            ("SOURCE", &source_shell),
+            ("OBJECT", &object_shell),
             ("OBJECT_DIR", var("OBJECT_DIR")),
             ("OBJECT_FILE_DIR", var("OBJECT_FILE_DIR")),
             ("FLAGS", var("FLAGS")),
@@ -5262,14 +5293,7 @@ impl<'a> NinjaGenerator<'a> {
             ("INCLUDES", var("INCLUDES")),
             ("TARGET_COMPILE_PDB", var("TARGET_COMPILE_PDB")),
             ("TARGET_PDB", var("TARGET_PDB")),
-            (
-                "CUDA_COMPILE_MODE",
-                if language == "CUDA" {
-                    self.cuda_compile_mode(target)
-                } else {
-                    String::new()
-                },
-            ),
+            ("CUDA_COMPILE_MODE", &cuda_mode),
         ];
         let template = self
             .ctx

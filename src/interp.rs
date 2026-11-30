@@ -4,7 +4,9 @@
 //! `cmFunctionCommand`, `cmMacroCommand`, `cmIfCommand`, `cmForEachCommand`,
 //! `cmWhileCommand`, `cmBlockCommand` and `cmReturnCommand` semantics.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+
+use crate::fasthash::FastHashMap as HashMap;
 use std::rc::Rc;
 
 use crate::cache::{Cache, CacheType};
@@ -23,7 +25,7 @@ type ParseKey = (String, Vec<u8>);
 
 thread_local! {
     static PARSE_CACHE: std::cell::RefCell<HashMap<ParseKey, Rc<ParsedFile>>> =
-        std::cell::RefCell::new(HashMap::new());
+        std::cell::RefCell::new(HashMap::default());
 }
 pub const VERSION_STRING: &str = "4.1.0";
 
@@ -379,7 +381,7 @@ impl Interp {
             policy_barriers: Vec::new(),
             makefiles: Vec::new(),
             mf_stack: Vec::new(),
-            commands: HashMap::new(),
+            commands: HashMap::default(),
             global_props: Props::default(),
             fatal: false,
             nested_error: false,
@@ -663,7 +665,7 @@ impl Interp {
 
     /// Flattened view of all visible normal-variable bindings.
     pub fn flatten_scopes(&self) -> HashMap<String, Option<String>> {
-        let mut out: HashMap<String, Option<String>> = HashMap::new();
+        let mut out: HashMap<String, Option<String>> = HashMap::default();
         for scope in &self.scopes {
             for (name, value) in &scope.vars {
                 out.insert(name.clone(), value.clone());
@@ -676,7 +678,7 @@ impl Interp {
     pub fn record_directory_vars(&mut self) {
         let index = self.mf_index();
         if self.dir_final_vars.len() <= index {
-            self.dir_final_vars.resize(index + 1, HashMap::new());
+            self.dir_final_vars.resize(index + 1, HashMap::default());
         }
         self.dir_final_vars[index] = self.flatten_scopes();
     }
@@ -685,7 +687,7 @@ impl Interp {
         let id = self.captured_scopes.next_id;
         self.captured_scopes.next_id += 1;
         self.scopes.push(Scope {
-            vars: HashMap::new(),
+            vars: HashMap::default(),
             id,
         });
     }
@@ -736,7 +738,7 @@ impl Interp {
     /// All variable names visible in the current scope (normal + cache),
     /// sorted (`cmMakefile::GetDefinitions`).
     pub fn definition_names(&self) -> Vec<String> {
-        let mut seen: HashMap<&str, bool> = HashMap::new();
+        let mut seen: HashMap<&str, bool> = HashMap::default();
         for scope in self.scopes.iter().rev() {
             for (name, value) in &scope.vars {
                 seen.entry(name.as_str()).or_insert(value.is_some());
@@ -754,7 +756,7 @@ impl Interp {
 
     /// Names of normal variables visible in the current scope.
     pub fn normal_definition_names(&self) -> Vec<String> {
-        let mut seen: HashMap<&str, bool> = HashMap::new();
+        let mut seen: HashMap<&str, bool> = HashMap::default();
         for scope in self.scopes.iter().rev() {
             for (name, value) in &scope.vars {
                 seen.entry(name.as_str()).or_insert(value.is_some());

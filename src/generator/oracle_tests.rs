@@ -13,7 +13,6 @@
 //! `linker_language`) are skipped while those functions remain `todo!()`s;
 //! they light up automatically once the generator-target port lands.
 
-use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 
@@ -37,7 +36,9 @@ fn props(entries: &[(&str, &str)]) -> Props {
 /// `cmMakefile` state the generator reads: per-directory final variables.
 fn vars(interp: &mut Interp, makefile: usize, entries: &[(&str, &str)]) {
     if interp.dir_final_vars.len() <= makefile {
-        interp.dir_final_vars.resize(makefile + 1, HashMap::new());
+        interp
+            .dir_final_vars
+            .resize(makefile + 1, crate::fasthash::FastHashMap::default());
     }
     for &(key, value) in entries {
         interp.dir_final_vars[makefile].insert(key.to_owned(), Some(value.to_owned()));

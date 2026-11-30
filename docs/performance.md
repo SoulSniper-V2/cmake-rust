@@ -217,3 +217,59 @@ Optimized medians, measured against the oracle in the same harness run:
 CMake-reported candidate generation time is now 3.8 s for both LLVM fresh
 configures and no-change reconfigures (baseline 5.9 s).  Fresh-configure peak
 RSS was 886.7 MiB for the candidate and 349.6 MiB for the oracle in this run.
+
+
+### Generation serialization, compile-command copies, and wider fast hashing
+
+This batch writes Ninja build statements directly into the output buffer
+instead of assembling intermediate build-line, dependency, and variable
+strings; writes encoded Unix Ninja paths directly; keeps the untrimmed compile
+`FLAGS` string in the build-variable map (Ninja variable emission performs the
+same trim) so compile-command export no longer clones that map for every
+object; borrows compile-command rule variables during rule expansion; and uses
+the fast memoization hasher for interpreter variable tables and target/source
+state tables as well as the generation caches.
+
+Controlled three-run LLVM medians improved from 9.52 s to 9.03 s wall time
+for a fresh configure (CMake-reported generation 3.8 s to 3.6 s) and from
+6.50 s to 6.18 s for a no-change reconfigure.
+
+Validation for this change:
+
+- Normalized LLVM generated trees: 619 files on each side, 0 differences
+  (the `9b690eb` candidate compared with this candidate).
+- `cargo build --release --locked`: pass
+- `cargo fmt --check`: pass
+- `cargo clippy --release --locked --all-targets -- -D warnings`: pass
+- `cargo test --release --locked -j3`: 956 passed
+- difftest: 1459/1459 passed
+- clitest: 644/644 passed
+- ctestdiff: 361/361 matched
+- cpackdiff: 168/168 passed
+- projdiff Ninja: 551/551 passed
+- projdiff Unix Makefiles: 551/551 passed
+- installcasediff: 36/36 passed
+- Windows cross-clippy (`x86_64-pc-windows-msvc`): pass
+
+Optimized medians, measured against the oracle in the same harness run:
+
+| measurement | oracle wall (s) | candidate wall (s) | candidate/oracle | baseline candidate wall (s) | wall improvement |
+|---|---:|---:|---:|---:|---:|
+| LLVM fresh configure | 7.90 | 9.03 | 1.14x | 11.55 | 21.8% |
+| LLVM no-change reconfigure | 4.01 | 6.18 | 1.54x | 8.57 | 27.9% |
+| LLVM `ninja -n` no-op | 0.27 | 0.27 | 1.00x | 0.27 | 0.0% |
+| Kitware fresh self-configure | 19.38 | 14.70 | 0.76x | 15.05 | 2.3% |
+| Kitware no-change reconfigure | 0.67 | 0.63 | 0.94x | 0.72 | 12.5% |
+
+CMake-reported LLVM phase medians in this run were 5.9 s configuring and
+1.8 s generating for the oracle versus 5.3 s configuring and 3.6 s generating
+for the candidate.  Fresh-configure peak RSS was 886.9 MiB for the candidate
+and 349.4 MiB for the oracle.
+
+Loop-heavy script medians in this run:
+
+| script | oracle wall (s) | candidate wall (s) | candidate/oracle |
+|---|---:|---:|---:|
+| `list-loop.cmake` | 0.84 | 0.84 | 1.00x |
+| `regex-loop.cmake` | 0.21 | 0.16 | 0.76x |
+| `string-loop.cmake` | 0.06 | 0.04 | 0.67x |
