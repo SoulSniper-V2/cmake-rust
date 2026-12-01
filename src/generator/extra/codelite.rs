@@ -38,6 +38,20 @@ fn configuration_name(s: &Shared, dir: usize) -> String {
     }
 }
 
+/// `cmExtraCodeLiteGenerator::ConfigName`: `Generate` assigns it from each
+/// project's first directory in project-map order and stops at the top
+/// directory's project; every project file and the workspace reuse it.
+fn generator_configuration_name(s: &Shared) -> String {
+    let mut name = "NoConfig".to_owned();
+    for (_, lgs) in s.project_map() {
+        name = configuration_name(s, lgs[0]);
+        if s.binary_dir(lgs[0]) == s.home_binary() {
+            break;
+        }
+    }
+    name
+}
+
 /// `cmExtraCodeLiteGenerator::CollectSourceFiles` -> project type string.
 fn collect_source_files(
     s: &Shared,
@@ -218,7 +232,7 @@ fn create_project_source_entries(
     xml.start_element("Settings");
     xml.attribute("Type", project_type);
     xml.start_element("Configuration");
-    xml.attribute("Name", &configuration_name(s, dir));
+    xml.attribute("Name", &generator_configuration_name(s));
     xml.attribute("CompilerType", &compiler_name(s, dir));
     xml.attribute("DebuggerType", "GNU gdb debugger");
     xml.attribute("Type", project_type);
@@ -479,12 +493,12 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
 
     xml.start_element("BuildMatrix");
     xml.start_element("WorkspaceConfiguration");
-    xml.attribute("Name", &configuration_name(&s, 0));
+    xml.attribute("Name", &generator_configuration_name(&s));
     xml.attribute("Selected", "yes");
     for name in &project_names {
         xml.start_element("Project");
         xml.attribute("Name", name);
-        xml.attribute("ConfigName", &configuration_name(&s, 0));
+        xml.attribute("ConfigName", &generator_configuration_name(&s));
         xml.end_element();
     }
     xml.end_element(); // WorkspaceConfiguration
