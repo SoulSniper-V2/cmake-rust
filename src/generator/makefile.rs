@@ -5504,10 +5504,16 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 &[],
                 true,
             );
+            // cmGlobalUnixMakefileGenerator3::AppendCodegenTargetDepends:
+            // direct dependees in the build system whose names are in
+            // cmTarget::GetCodegenDeps.  cmTargetDepend::operator< orders the
+            // upstream set by cmGeneratorTarget address, an unstable order with
+            // no build-system meaning; target_depends uses the deterministic
+            // dependency-graph order instead.
             let codegen_deps: Vec<String> = super::link::target_depends(self.ctx, t)
                 .iter()
                 .filter_map(|d| self.ctx.interp.ext.targets.get(&d.key))
-                .filter(|d| t.codegen_dependencies.contains(&d.name))
+                .filter(|d| is_in_build_system(d) && t.codegen_dependencies.contains(&d.name))
                 .map(|d| format!("{}/all", rel(d)))
                 .collect();
             write_make_rule(

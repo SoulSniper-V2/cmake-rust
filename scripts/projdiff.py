@@ -153,14 +153,15 @@ def gather(build_dir):
 
 
 def sort_makefile2_target_depends(text):
-    """Sort each run of consecutive `<target>/all: <dependency>` lines that
-    share one target in a CMakeFiles/Makefile2.  cmGlobalUnixMakefileGenerator3
-    writes them by iterating a cmTargetDependSet, which is ordered by
+    """Sort each run of consecutive `<target>/all: <dependency>` or
+    `<target>/codegen: <dependency>` lines that share one target in a
+    CMakeFiles/Makefile2.  cmGlobalUnixMakefileGenerator3 writes both through
+    cmTargetDependSet, whose cmTargetDepend::operator< orders by
     cmGeneratorTarget pointer value, so their order changes between runs of
     Kitware's own CMake; everything else in the file stays compared as is."""
     lines = text.split("\n")
     out, i = [], 0
-    pattern = re.compile(r"^(\S+/all): \S+$")
+    pattern = re.compile(r"^(\S+/(?:all|codegen)): \S+$")
     while i < len(lines):
         m = pattern.match(lines[i])
         if not m:
