@@ -560,7 +560,15 @@ fn append_link_variable(inputs: &Flags<'_, '_>, flags: &mut String, value: &str)
 pub(super) fn selected_linker(inputs: &Flags<'_, '_>) -> Option<String> {
     let selected = inputs
         .prop("LINKER_TYPE")
-        .map(|value| inputs.eval(value))
+        .map(|value| {
+            inputs.ctx.genex_with_dag(
+                value,
+                inputs.target,
+                inputs.target,
+                "LINKER_TYPE",
+                Some(inputs.lang),
+            )
+        })
         .filter(|value| !value.is_empty())
         .unwrap_or_else(|| "DEFAULT".to_owned());
     let variable = format!("USING_LINKER_{selected}");
