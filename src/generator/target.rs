@@ -125,6 +125,13 @@ pub(super) fn clear_sources_cache(ctx: &GenCtx, target: &Target) {
     ctx.source_contexts
         .borrow_mut()
         .remove(&ctx.target_key(target));
+    // The usage-requirement property caches (IncludeDirectoriesCache,
+    // CompileOptionsCache, ...) are cleared too; SystemIncludesCache is not.
+    let usage_prefix = format!("{}\0", ctx.target_key(target));
+    ctx.usage.borrow_mut().retain(|key, _| {
+        key.strip_prefix(&usage_prefix)
+            .is_none_or(|rest| rest.starts_with("SYSTEM_INCLUDE_CACHE\0"))
+    });
     for config in &ctx.configs {
         let sources = memo_key("sources", target, config);
         ctx.sources.borrow_mut().remove(&sources);
@@ -1941,17 +1948,6 @@ fn object_file_name(
     }
     ctx.memo.borrow_mut().insert(key, name.clone());
     name
-}
-
-/// `cmGeneratorTarget::GetLinkImplementationClosure(config, UseTo::Link)`.
-/// Callers that need the dependency closure must use the memoized upstream
-/// computation rather than re-walking raw LINK_LIBRARIES/interface entries.
-pub(super) fn link_closure<'a>(
-    ctx: &GenCtx<'a>,
-    target: &'a Target,
-    config: &str,
-) -> Vec<&'a Target> {
-    super::link::implementation_closure(ctx, target, config, false)
 }
 
 fn link_closure_entries<'a>(

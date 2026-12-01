@@ -1518,6 +1518,81 @@ pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target
     interface_impl(query, owner, head, false)
 }
 
+/// `cmGeneratorTarget::GetLinkInterfaceClosure(config, head, usage)`: the
+/// targets reached through `processILibs` from `owner`'s link interface
+/// libraries, each interface computed (and memoized) for `head`.
+pub(crate) fn interface_closure<'i>(
+    ctx: &GenCtx<'i>,
+    owner: &Target,
+    head: &Target,
+    config: &str,
+    compile_usage: bool,
+) -> Vec<&'i Target> {
+    fn process<'i>(
+        query: &Query<'_, 'i>,
+        item: Option<&'i Target>,
+        head: &Target,
+        emitted: &mut HashSet<usize>,
+        output: &mut Vec<&'i Target>,
+    ) {
+        let Some(target) = item else {
+            return;
+        };
+        if !emitted.insert(target.id) {
+            return;
+        }
+        output.push(target);
+        for lib in interface(query, target, head).libraries {
+            process(query, lib.target, head, emitted, output);
+        }
+    }
+    let query = Query::with_usage(ctx, config, "", compile_usage);
+    let mut emitted = HashSet::new();
+    let mut output = Vec::new();
+    for lib in interface(&query, owner, head).libraries {
+        process(&query, lib.target, head, &mut emitted, &mut output);
+    }
+    output
+}
+
+/// The interface names of `cmGeneratorTarget::GetCustomTransitiveProperties(
+/// config, PropertyFor::Interface)`: TRANSITIVE_LINK_PROPERTIES then
+/// TRANSITIVE_COMPILE_PROPERTIES named by the target and by its link
+/// interface closure (the target as its own head), each entry `P` or
+/// `INTERFACE_P` mapped to `INTERFACE_P`; the first entry for a name wins.
+pub(crate) fn custom_transitive_interface_names(
+    ctx: &GenCtx<'_>,
+    target: &Target,
+    config: &str,
+) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut names = Vec::new();
+    let mut add = |value: Option<&str>| {
+        for entry in value
+            .map(|value| crate::util::expand_list(value, false))
+            .unwrap_or_default()
+        {
+            let (name, interface_name) = match entry.strip_prefix("INTERFACE_") {
+                Some(rest) => (rest.to_owned(), entry.clone()),
+                None => (entry.clone(), format!("INTERFACE_{entry}")),
+            };
+            if seen.insert(name) {
+                names.push(interface_name);
+            }
+        }
+    };
+    for (property, compile_usage) in [
+        ("TRANSITIVE_LINK_PROPERTIES", false),
+        ("TRANSITIVE_COMPILE_PROPERTIES", true),
+    ] {
+        add(target.props.get(property));
+        for dep in interface_closure(ctx, target, target, config, compile_usage) {
+            add(dep.props.get(property));
+        }
+    }
+    names
+}
+
 /// `GetLinkInterface(..., secondPass = true)`.
 fn interface_second_pass<'i>(
     query: &Query<'_, 'i>,

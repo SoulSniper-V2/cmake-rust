@@ -69,11 +69,29 @@ use crate::policy::PolicyStatus;
 use crate::state::Target;
 use crate::util::expand_list;
 
-/// `cmGeneratorTarget::ComputeCompileFeatures`: resolve the entries before
-/// emitting build rules, including targets that have no object rules.
-pub(super) fn validate_compile_features(ctx: &GenCtx) -> bool {
-    for key in ctx.interp.makefiles.iter().flat_map(|mf| &mf.targets) {
-        let target = &ctx.interp.ext.targets[key];
+/// `cmLocalGenerator::ComputeTargetCompileFeatures` for every directory:
+/// `cmGeneratorTarget::ComputeCompileFeatures` for each target and then each
+/// configuration, resolving the entries before emitting build rules
+/// (including targets that have no object rules).
+pub(super) fn validate_compile_features(shared: &GenCtx) -> bool {
+    let contexts: Vec<GenCtx> = shared
+        .configs
+        .iter()
+        .map(|config| shared.for_config(config))
+        .collect();
+    for key in shared.interp.makefiles.iter().flat_map(|mf| &mf.targets) {
+        for ctx in &contexts {
+            if !compute_compile_features(ctx, &shared.interp.ext.targets[key]) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// `cmGeneratorTarget::ComputeCompileFeatures(config)`.
+fn compute_compile_features(ctx: &GenCtx, target: &Target) -> bool {
+    {
         // GetCompileFeatures uses AddInterfaceEntries with
         // IncludeRuntimeInterface::Yes even when no feature or interface
         // feature exists.  That is a full compile-use implementation lookup:

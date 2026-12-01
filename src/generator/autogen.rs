@@ -463,7 +463,7 @@ fn find_targets(ctx: &GenCtx) -> Vec<Initializer> {
             // sources and object libraries), then ClearSourcesCache ends the
             // cache epoch even when AUTOGEN itself is disabled.
             for config in ctx.configs.clone() {
-                gt::sources(ctx, target, &config);
+                gt::sources(&ctx.for_config(&config), target, &config);
             }
             gt::clear_sources_cache(ctx, target);
             let on = |name: &str| is_on_opt(target.props.get(name));
@@ -523,9 +523,17 @@ fn find_targets(ctx: &GenCtx) -> Vec<Initializer> {
 
 /// The `cmQtAutoGenGlobalInitializer` constructor and
 /// `InitializeCustomTargets`.  `None` when generation must stop.
-pub fn initialize(interp: &mut Interp) -> Option<Vec<Initializer>> {
+/// `caches` are the persistent generation caches: the constructor's
+/// all-config compile-language probe computes with the same
+/// `cmGeneratorTarget` caches that compile-feature computation later reads,
+/// and `ClearSourcesCache` keeps the link interface maps.  The returned flag
+/// reports whether that probe's cached computations issued diagnostics.
+pub fn initialize(
+    interp: &mut Interp,
+    caches: &mut super::ctx::Caches,
+) -> Option<(Vec<Initializer>, bool)> {
     let (mut found, globals, diagnostics) = {
-        let ctx = GenCtx::new(interp);
+        let ctx = GenCtx::with_caches(interp, std::mem::take(caches));
         let mut globals = Vec::new();
         for (variable, fallback, comment) in [
             (
@@ -555,7 +563,10 @@ pub fn initialize(interp: &mut Interp) -> Option<Vec<Initializer>> {
             }
             globals.push((names, comment));
         }
-        (find_targets(&ctx), globals, ctx.errors.take())
+        let found = find_targets(&ctx);
+        let diagnostics = ctx.errors.take();
+        *caches = ctx.into_caches();
+        (found, globals, diagnostics)
     };
     // The constructor's all-config compile-language probe resolves target
     // sources only to populate the source-cache epoch.  A resolution error is
@@ -565,6 +576,7 @@ pub fn initialize(interp: &mut Interp) -> Option<Vec<Initializer>> {
     // failure result.
     let source_resolution =
         |diagnostic: &Diagnostic| diagnostic.text().starts_with("Cannot find source file:");
+    let probe_diagnosed = !diagnostics.is_empty();
     let autogen_failed = diagnostics.iter().any(|diagnostic| {
         !source_resolution(diagnostic) && diagnostic.is_error(interp.dev_warnings_as_errors)
     });
@@ -616,7 +628,7 @@ pub fn initialize(interp: &mut Interp) -> Option<Vec<Initializer>> {
         }
         init.apply(interp, &globals[0].0, &globals[1].0);
     }
-    Some(found)
+    Some((found, probe_diagnosed))
 }
 
 /// A command created by the generator (`cmCommandOrigin::Generator`): every

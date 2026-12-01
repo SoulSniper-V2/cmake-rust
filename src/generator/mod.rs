@@ -218,24 +218,23 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     if !verify_header_sets::add_targets(interp) {
         return -1;
     }
-    // cmQtAutoGenGlobalInitializer::InitializeCustomTargets.
-    let Some(autogen) = autogen::initialize(interp) else {
-        return -1;
-    };
     // Upstream's cmGeneratorTarget objects retain their computation caches
     // across the mutating pre-generation phases.  Rust hands the same cache
     // owner from phase to phase because those phases need `&mut Interp`.
     let mut generation_caches = ctx::Caches::default();
+    // cmQtAutoGenGlobalInitializer::InitializeCustomTargets.
+    let Some((autogen, autogen_probe_diagnosed)) =
+        autogen::initialize(interp, &mut generation_caches)
+    else {
+        return -1;
+    };
     // cmGlobalGenerator::Compute: ComputeTargetCompileFeatures is an
     // up-front computation for every target and configuration.  Its usage
     // requirement evaluation populates the compile-use link implementation
     // cache before automatic-source mutations invalidate that epoch.
     let (compile_features_computed, compile_feature_diagnostics) =
         ctx::with_shared_caches(interp, &mut generation_caches, |shared| {
-            let computed = shared
-                .configs
-                .iter()
-                .all(|config| flags::validate_compile_features(&shared.for_config(config)));
+            let computed = flags::validate_compile_features(shared);
             (computed, shared.errors.take())
         });
     let mut module_diagnostics = compile_feature_diagnostics;
@@ -248,15 +247,21 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let (module_target_diagnostics, module_targets_changed) =
         ninja::modules::finalize_cxx_module_targets(interp, &mut generation_caches);
     module_diagnostics.extend(module_target_diagnostics);
+    // Compile-feature and synthetic-target diagnostics are issued as they
+    // happen upstream: before automatic sources, TraceDependencies and
+    // generation report theirs.
+    let epoch_diagnosed = autogen_probe_diagnosed || !module_diagnostics.is_empty();
+    issue_diagnostics(interp, module_diagnostics);
     // cmGlobalGenerator::AddAutomaticSources: unity builds and PCH.
     let automatic_sources_changed = automatic::add_automatic_sources(interp);
-    if automatic_sources_changed || module_targets_changed || !module_diagnostics.is_empty() {
+    if automatic_sources_changed || module_targets_changed || epoch_diagnosed {
         // AddAutomaticSources ends with ClearSourcesCache on every target, so
         // the sources computed by synthetic-target discovery are evaluated (and
         // diagnosed) afresh by generation.  This invalidation is also required
         // whenever the intervening module-finalization step mutated targets or
-        // when cached computations emitted diagnostics: upstream recomputation
-        // would diagnose the same inputs again after the cache epoch ends.
+        // when cached computations (from the AUTOGEN probe on) emitted
+        // diagnostics: upstream recomputation would diagnose the same inputs
+        // again after the cache epoch ends.
         interp.ext.computed_sources.borrow_mut().clear();
         let target_keys: Vec<String> = interp.ext.targets.keys().cloned().collect();
         generation_caches.clear_target_caches(interp, &target_keys);
@@ -271,9 +276,8 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let (computed, mut diagnostics, cmake_depend_files) = {
         let ctx = ctx::GenCtx::with_caches(interp, generation_caches);
         let (computed, generated) = ctx.check_and_generate(&autogen);
-        module_diagnostics.extend(generated);
         let depend_files = ctx.cmake_depend_files.borrow().clone();
-        (computed, module_diagnostics, depend_files)
+        (computed, generated, depend_files)
     };
     // Generation-time ConfigureFile/file(GENERATE) input reads are
     // cmMakefile::AddCMakeDependFile entries once generation finishes (the

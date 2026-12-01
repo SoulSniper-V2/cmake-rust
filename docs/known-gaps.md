@@ -110,21 +110,36 @@ The remaining structure is still incomplete:
   they read raw interface properties rather than driving the memoized
   interface computation
 
-### Measured probe counts (warnings per configure, Ninja unless noted)
+### Measured probe counts (warnings per configure)
 
-The `pre-port` column is the candidate measurement recorded before the
-structural cache work. Rows without a current measurement have not been
-re-run and must not be read as current behavior.
+Measured 2026-12-01 against the pinned oracle; "order" means the sequence of
+warning backtraces is identical too.  Each shape is one project with a
+deprecated static library `dep`.
 
-| shape | oracle | pre-port candidate | current candidate |
+| shape | Ninja (oracle / candidate) | Ninja Multi-Config | Unix Makefiles |
 | --- | --- | --- | --- |
-| direct public link into static library | 9 | 5 | 9 |
-| executable consuming a public dependency | 11 | 19 | 13 (at the CheckLinkLibraries/link-language fix) |
-| interface dependency chain (INTERFACE lib + exe) | 4 | 13 | unmeasured |
-| install(EXPORT) of a deprecated target | 9 | 5 | unmeasured |
-| interface-only link, exported, no consumer | 2 | 0 | unmeasured |
-| executable PRIVATE link | 7 | 7 | unmeasured |
-| direct public link, Ninja Multi-Config | 21 | 15 | unmeasured |
+| direct public link into static library | 9 / 9, order | 21 / 21, order | 9 / 9, order |
+| executable consuming a public dependency | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| interface dependency chain (INTERFACE lib + exe) | 4 / 4, order | 12 / 12, order | 4 / 4, order |
+| install(EXPORT) of a deprecated target | 9 / 9, order | 21 / 21, order | 9 / 9, order |
+| interface-only link, exported, no consumer | 2 / 2, order | 6 / 6, order | 2 / 2, order |
+| executable PRIVATE link | 7 / 7, order | 15 / 15, order | 7 / 7, order |
+| shared PRIVATE / static PRIVATE | 7 / 7, 8 / 8 | 15 / 15, 18 / 18 | 7 / 7, 8 / 8 |
+| `$<LINK_ONLY:>` / `$<COMPILE_ONLY:>` | 7 / 7, 3 / 3 | 15 / 15, 7 / 7 | 7 / 7, 3 / 3 |
+| unity build of the consumer | **9 / 7** | **19 / 15** | **9 / 7** |
+
+The fixes that closed the earlier differences: the AUTOGEN compile-language
+probe now computes with the persistent generation caches (its
+`ClearSourcesCache` keeps the link interface maps), compile-feature
+computation runs target by target and then configuration by configuration
+like `cmLocalGenerator::ComputeTargetCompileFeatures`, its diagnostics are
+issued before `TraceDependencies` reports its own, and export generation
+computes `GetCustomTransitiveProperties(config, Interface)` from the
+memoized link interface closure for link and compile usage.  Fixtures:
+`link/deprecation_frequency`, `export/custom_transitive_interface`.
+
+The unity-build shape still misses two resolutions per configuration in the
+`AddAutomaticSources` epoch.
 
 More surgical oracle data points from earlier probing (single-config,
 deprecated target is a static library in all cases): executable PRIVATE 7,

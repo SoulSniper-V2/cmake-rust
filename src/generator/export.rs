@@ -993,19 +993,10 @@ impl<'a, 'b> Exporter<'a, 'b> {
         self.raw_property("TRANSITIVE_COMPILE_PROPERTIES", tgt, props);
         self.raw_property("TRANSITIVE_LINK_PROPERTIES", tgt, props);
         let mut iface_properties = BTreeSet::new();
-        let mut collect = |t: &Target| {
-            for key in [
-                "TRANSITIVE_COMPILE_PROPERTIES",
-                "TRANSITIVE_LINK_PROPERTIES",
-            ] {
-                if let Some(value) = t.props.get(key) {
-                    iface_properties.extend(expand_list(value, false));
-                }
-            }
-        };
-        collect(tgt);
-        for dep in target::link_closure(self.ctx, tgt, &self.ctx.config) {
-            collect(dep);
+        for config in export_configs(self.ctx) {
+            iface_properties.extend(super::link::custom_transitive_interface_names(
+                self.ctx, tgt, &config,
+            ));
         }
         for name in iface_properties {
             self.interface_property(&name.clone(), &name, tgt, rule, props);
