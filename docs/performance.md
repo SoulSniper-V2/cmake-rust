@@ -604,3 +604,40 @@ Final loop-heavy script medians:
 | `list-loop.cmake` | 0.82 | 0.89 | 1.09x | 13.3 MiB | 7.8 MiB |
 | `regex-loop.cmake` | 0.20 | 0.17 | 0.85x | 12.7 MiB | 7.9 MiB |
 | `string-loop.cmake` | 0.06 | 0.04 | 0.67x | 12.8 MiB | 8.0 MiB |
+
+### Unix Makefiles generation on LLVM (2026-12-01)
+
+A Unix Makefiles configure of LLVM 20.1.8 with
+`-DCMAKE_BUILD_TYPE=Debug -DBUILD_SHARED_LIBS=ON
+-DLLVM_ENABLE_PROJECTS=clang;lld;mlir;polly;clang-tools-extra` (46145 build-tree
+files) spent 93.4 s generating, against the oracle's 9.2 s, in a single
+sweep run at `0032df0`.  Phase timing found three quadratic paths:
+
+- Each directory's `Makefile` built the support-directory path of every
+  target in the project before discarding the other directories' targets
+  (83 s).  Non-root directories now skip those targets first, as
+  `WriteLocalMakefileTargets` only visits the local generator's targets.
+- Progress marks were looked up by a linear search of a target list, including
+  inside the transitive `CountProgressMarksInTarget` walk for every
+  `Makefile2` rule.  The list now has a name index.
+- `Makefile2` recomputed each dependee's relative support directory for every
+  dependency edge.  It is now computed once per target.
+
+Generated output is unchanged.  All 14797 `Makefile`, `Makefile2`,
+`build.make`, `progress.make` and progress-mark files are byte-identical
+before and after, and the projdiff, RunCMake and LLVM sweep comparisons are
+unchanged.
+
+Three-run medians afterwards, run sequentially on an otherwise idle host:
+
+| measurement | oracle | candidate |
+|---|---:|---:|
+| fresh configure wall | 24.9 s | 28.2 s |
+| CMake-reported configuring | 15.6 s | 13.5 s |
+| CMake-reported generating | 8.6 s | 14.6 s |
+| peak RSS | 645 MiB | 1119 MiB |
+
+Generation remains about 1.7x the oracle, close to the Ninja generator's
+ratio on the same configuration (7.2 s vs 4.9 s).  Most of the rest is in
+per-target link rules, object rules and flag files, which share their
+computation with Ninja.  Peak RSS is 1.7x the oracle for this configuration.

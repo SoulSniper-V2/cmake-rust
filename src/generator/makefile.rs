@@ -842,6 +842,8 @@ struct TargetProgress {
 pub struct MakefileGenerator<'a> {
     ctx: &'a GenCtx<'a>,
     progress: Vec<(String, TargetProgress)>,
+    /// Target name to its `progress` entry.
+    progress_index: HashMap<String, usize>,
     implicit: HashMap<String, ImplicitDepends>,
     compile_commands: Vec<String>,
     commands_visited: HashMap<(usize, String), HashSet<(usize, usize)>>,
@@ -870,6 +872,7 @@ impl<'a> MakefileGenerator<'a> {
         Self {
             ctx,
             progress: Vec::new(),
+            progress_index: HashMap::new(),
             implicit: HashMap::new(),
             compile_commands: Vec::new(),
             commands_visited: HashMap::new(),
@@ -1066,12 +1069,16 @@ impl<'a> MakefileGenerator<'a> {
     }
 
     fn target_mut_progress(&mut self, target: &Target) -> &mut TargetProgress {
-        let name = target.name.clone();
-        if !self.progress.iter().any(|(n, _)| n == &name) {
-            self.progress
-                .push((name.clone(), TargetProgress::default()));
-        }
-        let pos = self.progress.iter().position(|(n, _)| n == &name).unwrap();
+        let pos = match self.progress_index.get(&target.name) {
+            Some(&pos) => pos,
+            None => {
+                let pos = self.progress.len();
+                self.progress
+                    .push((target.name.clone(), TargetProgress::default()));
+                self.progress_index.insert(target.name.clone(), pos);
+                pos
+            }
+        };
         &mut self.progress[pos].1
     }
 
@@ -4602,11 +4609,15 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         false
     }
 
+    fn progress_of(&self, name: &str) -> Option<&TargetProgress> {
+        self.progress_index
+            .get(name)
+            .map(|&index| &self.progress[index].1)
+    }
+
     fn progress_numbers(&self, name: &str) -> Vec<usize> {
-        self.progress
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, p)| p.marks.clone())
+        self.progress_of(name)
+            .map(|p| p.marks.clone())
             .unwrap_or_default()
     }
 
@@ -4618,12 +4629,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if !emitted.insert(target.name.clone()) {
             return 0;
         }
-        let mut count = self
-            .progress
-            .iter()
-            .find(|(n, _)| n == &target.name)
-            .map(|(_, p)| p.marks.len())
-            .unwrap_or(0);
+        let mut count = self.progress_of(&target.name).map_or(0, |p| p.marks.len());
         for depend in super::link::target_depends(self.ctx, target).iter() {
             if let Some(dep) = self.ctx.interp.ext.targets.get(&depend.key)
                 && is_in_build_system(dep)
@@ -4975,12 +4981,22 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 }
             }
         }
-        let rel = |t: &Target| {
+        let rel_of = |t: &Target| {
             format!(
                 "{}{}",
                 home_relative_output_path(self.ctx, t.makefile),
                 maybe_relative_cur(self.ctx, t.makefile, &gt::support_directory(self.ctx, t))
             )
+        };
+        // Each target's support directory relative to the top, computed once.
+        let rels: HashMap<usize, String> = targets
+            .iter()
+            .map(|t| (std::ptr::from_ref::<Target>(t) as usize, rel_of(t)))
+            .collect();
+        let rel = |t: &Target| {
+            rels.get(&(std::ptr::from_ref(t) as usize))
+                .cloned()
+                .unwrap_or_else(|| rel_of(t))
         };
         // `cmGlobalCommonGenerator::ComputeDirectoryTargets`: per directory,
         // non-global in-build-system targets with their explicit exclusion.
@@ -5648,7 +5664,8 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         for mf in self.ctx.interp.makefiles.iter() {
             for key in &mf.targets {
                 if let Some(t) = self.ctx.interp.ext.targets.get(key) {
-                    if !is_in_build_system(t) {
+                    // Only the root Makefile lists other directories' targets.
+                    if !is_in_build_system(t) || (dir != 0 && t.makefile != dir) {
                         continue;
                     }
                     let r = format!(
