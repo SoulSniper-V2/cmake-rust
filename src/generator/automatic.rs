@@ -145,11 +145,42 @@ fn apply(interp: &mut Interp, caches: &mut Caches, key: &str, changes: Changes) 
             &backtrace,
         );
     }
+    // cmSourceFile::SetProperty/AppendProperty keep INCLUDE_DIRECTORIES,
+    // COMPILE_OPTIONS and COMPILE_DEFINITIONS as entries carrying the
+    // makefile's backtrace: at generate time its file-scope frame.
+    let directory_frame = {
+        let makefile = &interp.makefiles[dir];
+        let file = makefile
+            .list_files
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("{}/CMakeLists.txt", makefile.source_dir));
+        vec![crate::messages::Frame::directory(
+            std::rc::Rc::from(file.as_str()),
+            dir,
+        )]
+    };
     for (path, name, value, append) in changes.source_props {
         let source = crate::commands::target::get_or_create_source(interp, dir, &path);
+        let entries = matches!(
+            name.as_str(),
+            "INCLUDE_DIRECTORIES" | "COMPILE_OPTIONS" | "COMPILE_DEFINITIONS"
+        );
         if append {
+            if entries && !value.is_empty() {
+                source
+                    .provenance
+                    .entry(name.clone())
+                    .or_default()
+                    .push((value.clone(), directory_frame.clone()));
+            }
             source.props.append(&name, &value, false);
         } else {
+            if entries {
+                source
+                    .provenance
+                    .insert(name.clone(), vec![(value.clone(), directory_frame.clone())]);
+            }
             source.props.set(&name, value);
         }
     }
