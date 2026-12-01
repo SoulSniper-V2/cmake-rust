@@ -448,7 +448,6 @@ pub(crate) fn fortran_module_dir(ctx: &GenCtx, target: &Target) -> Option<String
 
 fn target_flags(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
     let mut flags = flags_blob(inputs, filter_arch);
-    append_directory_define_flags(&mut flags, inputs);
     append_compile_options_tail(&mut flags, inputs);
     flags
 }
@@ -639,8 +638,12 @@ fn target_flags_prefix(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
 
 /// `cmLocalGenerator::GetTargetCompileFlags`: the `compileFlags` blob
 /// (everything before `AddCompileOptions`'s per-entry appends).
+/// The File API reports this blob as the first compile command fragment,
+/// so it includes `cmMakefile::GetDefineFlags`.
 fn flags_blob(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
-    target_flags_prefix(inputs, filter_arch)
+    let mut flags = target_flags_prefix(inputs, filter_arch);
+    append_directory_define_flags(&mut flags, inputs);
+    flags
 }
 
 /// The `AddCompileOptions` tail: COMPILE_FLAGS/regex-filtered options plus
