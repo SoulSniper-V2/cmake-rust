@@ -21,6 +21,10 @@ CMakeLists.txt (and sources). Optional files in the case directory:
                compared.
   ctest.txt    if present, run the oracle's ctest in both trees and compare
                the pass/fail summary; its lines are extra ctest arguments
+  requires-swift.txt
+               skip the case on both sides unless --swift-compiler or a
+               swiftc on PATH is available; the compiler's directory is put
+               first in the identical oracle/candidate environments
   generated-files.txt
                optional build-tree-relative files produced during generation
                (typically file(GENERATE) outputs) whose bytes are compared
@@ -73,6 +77,7 @@ def normalize(text, work, binary):
     # Configure-log compiler output mentions gcc/nvcc temporary files.
     text = re.sub(r"/tmp/cc[A-Za-z0-9]{6}\.", "/tmp/cc<TMP>.", text)
     text = re.sub(r"tmpxft_[0-9a-f]+", "tmpxft_<TMP>", text)
+    text = re.sub(r"/tmp/TemporaryDirectory\.[A-Za-z0-9]+", "/tmp/TemporaryDirectory.<RAND>", text)
     return text
 
 
@@ -258,8 +263,11 @@ def run_side(binary, case, work):
     args_file = case / "args.txt"
     if args_file.exists():
         args = [line for line in args_file.read_text().splitlines() if line.strip()]
+    path = "/usr/bin:/bin"
+    if (case / "requires-swift.txt").exists() and getattr(run_side, "swift_compiler", None):
+        path = f"{Path(getattr(run_side, 'swift_compiler')).parent}:{path}"
     env = {
-        "PATH": "/usr/bin:/bin",
+        "PATH": path,
         "HOME": str(work),
         "LANG": "C",
         "LC_ALL": "C",
@@ -345,6 +353,8 @@ def run_side(binary, case, work):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--candidate", type=Path, default=ROOT / "target/release/cmake")
+    parser.add_argument("--swift-compiler", type=Path,
+                        help="swiftc used by requires-swift.txt cases (default: search PATH)")
     parser.add_argument("--generator", default=None,
                         help="generator for cases without generator.txt (default: Ninja)")
     parser.add_argument("-j", type=int, default=4)
@@ -364,6 +374,8 @@ def main():
         (share / sub).symlink_to(Path(DATA_ROOT) / sub)
     args.candidate = stage / "cmake"
     run_side.generator = args.generator
+    swift_compiler = args.swift_compiler or (Path(shutil.which("swiftc")) if shutil.which("swiftc") else None)
+    run_side.swift_compiler = swift_compiler.resolve() if swift_compiler else None
     roots = [Path(c) for c in args.cases] or [ROOT / "tests/projects"]
     cases = []
     for root in roots:
@@ -378,6 +390,12 @@ def main():
     for case in cases:
         if not any(case != other and case.is_relative_to(other) for other in cases):
             tops.append(case)
+
+    skipped = [case for case in tops if (case / "requires-swift.txt").exists() and not run_side.swift_compiler]
+    for case in skipped:
+        name = case.relative_to(ROOT) if case.is_relative_to(ROOT) else case
+        print(f"SKIP {name} (no swiftc)")
+    tops = [case for case in tops if case not in skipped]
 
     def one(case):
         # Equal-length prefixes keep path-derived output comparable; no dots,
@@ -409,7 +427,8 @@ def main():
                                                 "oracle", "candidate", lineterm="", n=1)
                     for line in list(diff)[:40]:
                         print("    " + line)
-    print(f"{len(tops) - failures}/{len(tops)} passed")
+    suffix = f", {len(skipped)} skipped" if skipped else ""
+    print(f"{len(tops) - failures}/{len(tops)} passed{suffix}")
     return 1 if failures else 0
 
 

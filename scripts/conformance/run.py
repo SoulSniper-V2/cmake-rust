@@ -288,6 +288,18 @@ def invocation(test, context, binary, suite_build, logs, ctest, cpack):
     injected = ("-DRunCMake_BINARY_DIR=", "-DCMAKE_COMMAND=", "-DCMAKE_CTEST_COMMAND=",
                 "-DCMAKE_CPACK_COMMAND=")
     options = [arg for arg in original[1:] if not arg.startswith(injected)]
+    rewritten = []
+    for arg in options:
+        if arg.startswith("-DRunCMake_GENERATOR="):
+            arg = f"-DRunCMake_GENERATOR={context['primary_generator']}"
+        elif arg.startswith("-DRunCMake_GENERATOR_IS_MULTI_CONFIG="):
+            arg = f"-DRunCMake_GENERATOR_IS_MULTI_CONFIG={1 if context['multi_config'] else 0}"
+        elif arg == "-DCMake_TEST_Swift=" and context.get("swift_compiler"):
+            arg = "-DCMake_TEST_Swift=ON"
+        elif arg.startswith("-DCMAKE_Swift_COMPILER_VERSION=") and context.get("swift_version"):
+            arg = f"-DCMAKE_Swift_COMPILER_VERSION={context['swift_version']}"
+        rewritten.append(arg)
+    options = rewritten
     driver = Path(options[-1])
     # Use the original driver and flags; only redirect its work and select the tool under test.
     trace_sources = (context["run_cmake"], context["run_ctest"], driver, *context["verdict_helpers"])
@@ -314,8 +326,11 @@ def run_once(test, context, side, repeat, directory):
         cwd, suite_build = work / cwd_rel, work / build_rel
         cwd.mkdir(parents=True)
         suite_build.mkdir(parents=True, exist_ok=True)
+        tool_path = HOST_PATH
+        if context.get("swift_compiler"):
+            tool_path = f"{context['swift_compiler'].parent}:{tool_path}"
         env = {
-            **LOG_ENV, "PATH": f"{binary.parent}:{HOST_PATH}",
+            **LOG_ENV, "PATH": f"{binary.parent}:{tool_path}",
             "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
         }
         cpack = context["cpack"] if side == "candidate" else context["independent_cpack"]
@@ -556,6 +571,10 @@ def prepare(args):
     if not configured or configured[0] not in ("Ninja", "Unix Makefiles"):
         raise SystemExit("Oracle build cache must have CMAKE_GENERATOR:INTERNAL=Ninja or Unix Makefiles")
     PRIMARY = configured[0]
+    if args.primary_generator:
+        if args.primary_generator not in {"Ninja", "Ninja Multi-Config"}:
+            raise SystemExit("--primary-generator currently supports only Ninja and Ninja Multi-Config")
+        PRIMARY = args.primary_generator
     if "BUILD_TESTING:BOOL=ON" not in cache_text.splitlines():
         raise SystemExit("Oracle build cache is missing BUILD_TESTING:BOOL=ON")
     homes = [line.split("=", 1)[1] for line in cache_text.splitlines()
@@ -617,6 +636,16 @@ def prepare(args):
             path = Path(value)
             if path.resolve().is_relative_to(build):
                 helpers[value] = sha256(path) if path.is_file() else "directory" if path.is_dir() else "missing"
+    swift_compiler = args.swift_compiler.absolute() if args.swift_compiler else None
+    swift_version = None
+    if swift_compiler:
+        if not os.access(swift_compiler, os.X_OK):
+            raise SystemExit(f"Swift compiler is not executable: {swift_compiler}")
+        version_out = checked([swift_compiler, "--version"], env=inventory_env, timeout=15)
+        match = re.search(r"^Swift version ([0-9]+(?:\.[0-9]+)+)", version_out, re.MULTILINE)
+        if not match:
+            raise SystemExit(f"Could not parse Swift compiler version from: {version_out.splitlines()[0]}")
+        swift_version = match[1]
     oracle_info = {"path": str(oracle), "sha256": oracle_digest, "version": oracle_version,
                    "commit": revision, "source": str(source), "build": str(build),
                    "config_sha256": sha256(build / "CMakeCache.txt")}
@@ -625,6 +654,9 @@ def prepare(args):
         "baseline_sha256": sha256(BASELINE_PATH), "host": host, "tools": tools, "helpers": helpers,
         "oracle": oracle_info, "environment": inventory_env, "timeout": args.timeout,
         "inventory_sha256": hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest(),
+        "primary_generator": PRIMARY,
+        "swift_compiler": {"path": str(swift_compiler), "sha256": sha256(swift_compiler), "version": swift_version}
+        if swift_compiler else None,
     }
     key = hashlib.sha256(json.dumps(cache_context, sort_keys=True).encode()).hexdigest()
     out = args.out.resolve()
@@ -661,6 +693,8 @@ def prepare(args):
         "cpack": cpack, "independent_cpack": independent_cpack, "strace": strace,
         "cache": args.oracle_cache.resolve() / key if args.oracle_cache else None,
         "generators": generator_names, "run_cmake": run_cmake_dir / "RunCMake.cmake",
+        "primary_generator": PRIMARY, "multi_config": PRIMARY == "Ninja Multi-Config",
+        "swift_compiler": swift_compiler, "swift_version": swift_version,
         "run_ctest": run_cmake_dir / "RunCTest.cmake",
         "verdict_helpers": verdict_helpers,
     }
@@ -723,6 +757,10 @@ def main():
     parser.add_argument("--timeout", type=int, default=240, help="seconds per suite, per side and repetition")
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--no-audit", action="store_true")
+    parser.add_argument("--primary-generator", choices=["Ninja", "Ninja Multi-Config"],
+                        help="rewrite the registered RunCMake lane to this Ninja generator")
+    parser.add_argument("--swift-compiler", type=Path,
+                        help="Swift compiler executable; enables registered CMake_TEST_Swift suite options")
     parser.add_argument("--score-generator", action="append", metavar="NAME",
                         help="also score cases that select this non-default generator (repeatable), "
                              "e.g. 'Ninja Multi-Config'")

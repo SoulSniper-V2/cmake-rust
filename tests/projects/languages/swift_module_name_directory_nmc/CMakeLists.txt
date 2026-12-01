@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.28)
+cmake_policy(SET CMP0157 NEW)
+project(SwiftModuleDir LANGUAGES Swift)
+add_library(L STATIC L.swift)
+set_target_properties(L PROPERTIES Swift_MODULE_NAME CustomModule Swift_MODULE_DIRECTORY "${CMAKE_BINARY_DIR}/modules")
+add_executable(app main.swift)
+target_link_libraries(app PRIVATE L)

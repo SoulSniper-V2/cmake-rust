@@ -1,0 +1,2 @@
+import CustomModule
+print(answer())

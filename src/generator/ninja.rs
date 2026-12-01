@@ -6,6 +6,7 @@
 mod fortran;
 pub(crate) mod modules;
 
+use crate::commands::string::json::{Json, write_json_ostream};
 use crate::messages::MessageType;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -576,6 +577,9 @@ pub struct NinjaGenerator<'a> {
     /// `cmGlobalNinjaGenerator::AssumedSourceDependencies` (std::map:
     /// sorted by absolute source path).
     assumed_source_dependencies: BTreeMap<String, BTreeSet<String>>,
+    /// `cmNinjaTargetGenerator::Configs[config].SwiftOutputMap` for the
+    /// target currently being generated.
+    swift_output_map: BTreeMap<Vec<u8>, Json>,
     /// `cmNinjaTargetGenerator::Configs[config].ScanningInfo` for the
     /// target currently being generated (std::map: sorted by language).
     /// Accumulates across the `fileConfig` loop of one `Generate(config)`.
@@ -661,6 +665,7 @@ impl<'a> NinjaGenerator<'a> {
             tidy_fixes_dirs: BTreeSet::new(),
             tidy_fixes_files: BTreeSet::new(),
             assumed_source_dependencies: BTreeMap::new(),
+            swift_output_map: BTreeMap::new(),
             scanning_info: BTreeMap::new(),
             mac_content_folders: BTreeSet::new(),
             extra_files: Vec::new(),
@@ -2940,6 +2945,332 @@ impl<'a> NinjaGenerator<'a> {
         gt::support_directory(&self.ctx, target) + &self.ctx.config_directory(&self.config)
     }
 
+    /// `cmNinjaTargetGenerator::EmitSwiftDependencyInfo`.
+    fn emit_swift_dependency_info(&mut self, target: &Target, source: &gt::SourceInfo) {
+        let source_path = self.ninja_abs_path(&source.path);
+        let object = self.ninja_path(&format!(
+            "{}/{}",
+            self.object_dir(target),
+            source.object_name
+        ));
+        let source_props = crate::commands::target::find_known_source(
+            self.ctx.interp,
+            target.makefile,
+            &source.path,
+        )
+        .map(|index| {
+            self.ctx.interp.ext.sources[&target.makefile][index]
+                .props
+                .clone()
+        })
+        .unwrap_or_default();
+        let swift_deps = source_props
+            .get("Swift_DEPENDENCIES_FILE")
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{object}.swiftdeps"));
+        let swift_dia = source_props
+            .get("Swift_DIAGNOSTICS_FILE")
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{object}.dia"));
+        let object_dir = util::filename_path(&object);
+        // The misspelling is intentional: this is the upstream variable name
+        // read by cmNinjaTargetGenerator in CMake 4.1.
+        let make_deps = if util::is_on(
+            &self
+                .ctx
+                .var_safe(target.makefile, "CMAKE_Swift_DEPFLE_EXTNSION_REPLACE"),
+        ) {
+            let name = util::filename_name(&object);
+            let stem = name.rsplit_once('.').map(|(stem, _)| stem).unwrap_or(&name);
+            self.shell(&format!("{object_dir}/{stem}.d"))
+        } else {
+            self.shell(&format!("{object}.d"))
+        };
+        let mut entry = BTreeMap::new();
+        entry.insert(b"object".to_vec(), Json::Str(object.into_bytes()));
+        entry.insert(b"dependencies".to_vec(), Json::Str(make_deps.into_bytes()));
+        entry.insert(
+            b"swift-dependencies".to_vec(),
+            Json::Str(swift_deps.into_bytes()),
+        );
+        entry.insert(b"diagnostics".to_vec(), Json::Str(swift_dia.into_bytes()));
+        self.swift_output_map.insert(
+            crate::bytes::encode(&source_path).into_owned(),
+            Json::Object(entry),
+        );
+    }
+
+    /// `cmNinjaTargetGenerator::GenerateSwiftOutputFileMap`.
+    fn generate_swift_output_file_map(&mut self, target: &Target, flags_text: &mut String) {
+        if self.swift_output_map.is_empty() {
+            return;
+        }
+        let config = self.config.clone();
+        let support = gt::support_directory(&self.ctx, target);
+        let target_swift_deps = target
+            .props
+            .get("Swift_DEPENDENCIES_FILE")
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                self.ninja_path(&format!("{support}/{config}/{}.swiftdeps", target.name))
+            });
+        let map_path = format!("{support}/{config}/output-file-map.json");
+        let mut deps = BTreeMap::new();
+        deps.insert(
+            b"swift-dependencies".to_vec(),
+            Json::Str(crate::bytes::encode(&target_swift_deps).into_owned()),
+        );
+        self.swift_output_map.insert(Vec::new(), Json::Object(deps));
+        if let Some(parent) = std::path::Path::new(&map_path).parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let text = write_json_ostream(&Json::Object(self.swift_output_map.clone()));
+        let _ = crate::fsutil::write_generated(std::path::Path::new(&map_path), &text);
+        flags::append(flags_text, "-output-file-map");
+        flags::append(flags_text, &self.shell(&self.ninja_path(&map_path)));
+    }
+
+    /// `cmNinjaTargetGenerator::WriteSwiftObjectBuildStatement`: one module
+    /// compile edge for all Swift sources, returning its object outputs.
+    fn write_swift_object_build_statement(
+        &mut self,
+        out: &mut String,
+        target: &'a Target,
+        sources: &[&gt::SourceInfo],
+        first_for_config: bool,
+        order_target: &str,
+    ) -> Vec<String> {
+        if sources.is_empty() {
+            return Vec::new();
+        }
+        let Some(compile_mode) = gt::swift_compile_mode(&self.ctx, target) else {
+            return Vec::new();
+        };
+        let config = self.config.clone();
+        let object_dir = self.ninja_path(&self.object_dir(target));
+        let module_name = gt::swift_module_name(target);
+        let module_file = self.ninja_path(&gt::swift_module_path(&self.ctx, target, &config));
+        let mut build = Build::new(&self.compiler_rule_name("Swift", target, false));
+        build.variables.insert("restat".into(), "1".into());
+        build.variables.insert(
+            "description".into(),
+            format!(
+                "Building Swift Module '{module_name}' with {} source{}",
+                sources.len(),
+                if sources.len() == 1 { "" } else { "s" }
+            ),
+        );
+        let num_threads = self
+            .ctx
+            .var(target.makefile, "CMAKE_Swift_NUM_THREADS")
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0);
+        let single_output = num_threads == 0 && compile_mode == gt::SwiftCompileMode::Wholemodule;
+        let mut flags_text = String::new();
+        if target.kind != TargetKind::Executable {
+            flags::append(&mut flags_text, "-parse-as-library");
+        }
+        if target.kind == TargetKind::StaticLibrary {
+            flags::append(&mut flags_text, "-static");
+        }
+        if gt::swift_importable(target) {
+            flags::append(
+                &mut flags_text,
+                &format!(
+                    "-emit-module -emit-module-path {}",
+                    self.shell(&module_file)
+                ),
+            );
+            build.outputs.push(module_file.clone());
+        }
+        flags::append(&mut flags_text, &format!("-module-name {module_name}"));
+        if target.kind != TargetKind::Executable {
+            let base =
+                gt::full_name_components(&self.ctx, target, &config, ArtifactType::Runtime).base;
+            flags::append(&mut flags_text, &format!("-module-link-name {base}"));
+        }
+        let compile = flags::compile_target_vars(&self.ctx, target, &config, "Swift");
+        flags::append(&mut flags_text, &compile.flags);
+        build.variables.insert(
+            "DEFINES".into(),
+            flags::target_compile_defines(&self.ctx, target, &config, "Swift"),
+        );
+        build
+            .variables
+            .insert("INCLUDES".into(), compile.includes.clone());
+        build.variables.insert("CONFIG".into(), config.clone());
+        let extension = self
+            .ctx
+            .interp
+            .langs
+            .output_extension
+            .get("Swift")
+            .cloned()
+            .unwrap_or_else(|| ".o".into());
+        let target_object = format!("{object_dir}/{module_name}{extension}");
+        build.rsp_file = format!("{target_object}.swift.rsp");
+        let mut objects = Vec::new();
+        if single_output {
+            flags::append(&mut flags_text, &format!("-o {target_object}"));
+            build.outputs.push(target_object.clone());
+            objects.push(target_object.clone());
+        }
+        for source in sources {
+            let source_path = self.ninja_abs_path(&source.path);
+            build.explicit_deps.push(source_path);
+            if !single_output {
+                let object = self.ninja_path(&format!(
+                    "{}/{}",
+                    self.object_dir(target),
+                    source.object_name
+                ));
+                self.ensure_parent_directory_exists(&object);
+                build.outputs.push(object.clone());
+                objects.push(object);
+                self.emit_swift_dependency_info(target, source);
+            }
+        }
+        if !single_output {
+            self.generate_swift_output_file_map(target, &mut flags_text);
+        }
+        build.variables.insert("FLAGS".into(), flags_text.clone());
+        if first_for_config {
+            self.export_swift_object_compile_command(
+                target,
+                sources,
+                &target_object,
+                &flags_text,
+                &compile,
+                single_output,
+            );
+        }
+        let depends = link::target_depends(&self.ctx, target);
+        for dep in depends.iter() {
+            let Some(dependency) = self.ctx.interp.ext.targets.get(&dep.key) else {
+                continue;
+            };
+            if !gt::sources(&self.ctx, dependency, &config)
+                .iter()
+                .any(|source| source.language == "Swift")
+            {
+                continue;
+            }
+            if gt::swift_importable(dependency) {
+                build
+                    .implicit_deps
+                    .push(self.ninja_path(&gt::swift_module_path(&self.ctx, dependency, &config)));
+            }
+        }
+        build.order_only_deps.push(order_target.to_owned());
+        write_build(
+            out,
+            &build,
+            if self.force_response_file(target) {
+                -1
+            } else {
+                0
+            },
+        );
+        objects
+    }
+
+    /// CMP0157 OLD has no Swift compile step; upstream still records the
+    /// object in compile_commands.json with the literal no-op command `:`.
+    fn export_swift_noop_compile_command(
+        &mut self,
+        target: &Target,
+        source: &gt::SourceInfo,
+        object: &str,
+    ) {
+        if !target
+            .props
+            .get("EXPORT_COMPILE_COMMANDS")
+            .is_some_and(util::is_on)
+        {
+            return;
+        }
+        let escape = |text: &str| {
+            text.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "\\n")
+                .replace('\t', "\\t")
+        };
+        self.compile_commands.push(format!(
+            "{{\n  \"directory\": \"{}\",\n  \"command\": \":\",\n  \"file\": \"{}\",\n  \"output\": \"{}\"\n}}",
+            escape(&self.home_binary),
+            escape(&util::collapse_full_path(&source.path, &self.home_binary)),
+            escape(&util::collapse_full_path(object, &self.home_binary)),
+        ));
+    }
+
+    /// `cmNinjaTargetGenerator::ExportSwiftObjectCompileCommand`.
+    fn export_swift_object_compile_command(
+        &mut self,
+        target: &Target,
+        sources: &[&gt::SourceInfo],
+        module_object: &str,
+        flags_text: &str,
+        compile: &flags::CompileVars,
+        single_output: bool,
+    ) {
+        if !target
+            .props
+            .get("EXPORT_COMPILE_COMMANDS")
+            .is_some_and(util::is_on)
+        {
+            return;
+        }
+        let source_list = sources
+            .iter()
+            .map(|source| self.shell(&self.ninja_abs_path(&source.path)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let template = self
+            .ctx
+            .var_safe(target.makefile, "CMAKE_Swift_COMPILE_OBJECT");
+        let mut commands = util::expand_list(&template, false);
+        for source in sources {
+            let object = if single_output {
+                module_object.to_owned()
+            } else {
+                self.ninja_path(&format!(
+                    "{}/{}",
+                    self.object_dir(target),
+                    source.object_name
+                ))
+            };
+            let vars: Vec<(&str, String)> = vec![
+                ("LANGUAGE", "Swift".into()),
+                ("SOURCE", source_list.clone()),
+                ("OBJECT", self.shell(&object)),
+                ("FLAGS", flags_text.into()),
+                (
+                    "DEFINES",
+                    flags::target_compile_defines(&self.ctx, target, &self.config, "Swift"),
+                ),
+                ("INCLUDES", compile.includes.clone()),
+            ];
+            for command in &mut commands {
+                *command = flags::expand_rule(&self.ctx, target, command, &vars);
+            }
+            let command_line = self.build_command_line(&commands);
+            let escape = |text: &str| {
+                text.replace('\\', "\\\\")
+                    .replace('"', "\\\"")
+                    .replace('\n', "\\n")
+                    .replace('\t', "\\t")
+            };
+            let object_output = util::collapse_full_path(&object, &self.home_binary);
+            self.compile_commands.push(format!(
+                "{{\n  \"directory\": \"{}\",\n  \"command\": \"{}\",\n  \"file\": \"{}\",\n  \"output\": \"{}\"\n}}",
+                escape(&self.home_binary),
+                escape(&command_line),
+                escape(&util::collapse_full_path(&source.path, &self.home_binary)),
+                escape(&object_output),
+            ));
+        }
+    }
+
     /// `cmNinjaTargetGenerator::LanguageCompilerRule`.
     fn compiler_rule_name(&self, language: &str, target: &Target, scanned: bool) -> String {
         format!(
@@ -2998,18 +3329,6 @@ impl<'a> NinjaGenerator<'a> {
         let name = self.compiler_rule_name(language, target, scanned);
         if self.has_rule(&name) {
             return;
-        }
-        // Swift needs generator paths (module and library builds) that are
-        // not ported; say so instead of writing a rule with unexpanded
-        // placeholders.
-        if language == "Swift" {
-            self.ctx.error(
-                target.backtrace.clone(),
-                format!(
-                    "The target \"{}\" has {language} sources, but cmake-rust does not implement {language} compilation in the Ninja generators.",
-                    target.name
-                ),
-            );
         }
         let makefile = target.makefile;
         let mut rule = Rule {
@@ -3278,6 +3597,7 @@ impl<'a> NinjaGenerator<'a> {
         // cmNinjaTargetGenerator::Configs[config] state for this target.
         self.mac_content_folders.clear();
         self.extra_files.clear();
+        self.swift_output_map.clear();
         let link_language = gt::linker_language(&self.ctx, target, &config);
         if link_language.is_empty() {
             // cmSystemTools::Error marks the generation failed.
@@ -3500,8 +3820,21 @@ impl<'a> NinjaGenerator<'a> {
                     .is_none_or(|extension| !object.ends_with(extension))
             })
             .collect();
+        let split_swift = gt::is_split_swift_build(&self.ctx, target);
+        let swift_sources: Vec<&gt::SourceInfo> = if split_swift {
+            sources
+                .iter()
+                .filter(|source| {
+                    source.kind == SourceKind::ObjectSource && source.language == "Swift"
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         for source in sources.iter() {
-            if source.kind != SourceKind::ObjectSource {
+            if source.kind != SourceKind::ObjectSource
+                || (split_swift && source.language == "Swift")
+            {
                 continue;
             }
             let object = self.ninja_path(&format!("{object_dir}/{}", source.object_name));
@@ -3661,6 +3994,8 @@ impl<'a> NinjaGenerator<'a> {
                         &object,
                         &build.variables,
                     );
+                } else if source.language == "Swift" {
+                    self.export_swift_noop_compile_command(target, source, &object);
                 } else {
                     self.export_object_compile_command(target, source, &object, &build.variables);
                 }
@@ -3731,7 +4066,13 @@ impl<'a> NinjaGenerator<'a> {
                 }
             }
             let limit = self.compile_command_limit(target, &source.language);
-            write_build(&mut out, &build, limit);
+            if source.language == "Swift" {
+                // With the unsplit driver model the link step compiles the
+                // objects; only their output-file-map entries exist here.
+                self.emit_swift_dependency_info(target, source);
+            } else {
+                write_build(&mut out, &build, limit);
+            }
             if let Some(outputs) = source_props.get("OBJECT_OUTPUTS") {
                 let evaluated = self.ctx.genex(outputs, None, None);
                 if !evaluated.is_empty() {
@@ -3754,6 +4095,14 @@ impl<'a> NinjaGenerator<'a> {
                 objects.push(object);
             }
         }
+        let swift_objects = self.write_swift_object_build_statement(
+            &mut out,
+            target,
+            &swift_sources,
+            first_for_config,
+            &order_target,
+        );
+        objects.extend(swift_objects);
         // `GetCxxModuleSources`: BMI-only C++ module sources (CXX_MODULES
         // file-set members of a non-normal target) get a scan build and a
         // BMI compile in every file config.
@@ -4107,7 +4456,9 @@ impl<'a> NinjaGenerator<'a> {
                 ));
             }
             let launcher = rule_launcher(&self.ctx, target, "RULE_LAUNCH_LINK");
+            let unsplit_swift = language == "Swift" && !gt::is_split_swift_build(&self.ctx, target);
             let mut objects = "$in".to_owned();
+            let mut swift_sources = "$SWIFT_SOURCES".to_owned();
             let mut libraries = "$LINK_PATH $LINK_LIBRARIES";
             if use_rsp {
                 let flag = self
@@ -4119,7 +4470,11 @@ impl<'a> NinjaGenerator<'a> {
                     .unwrap_or_else(|| "@".to_owned());
                 if !flag.is_empty() {
                     rule.rspfile = "$RSP_FILE".into();
-                    objects = format!("{flag}$RSP_FILE");
+                    if unsplit_swift {
+                        swift_sources = format!("{flag}$RSP_FILE");
+                    } else {
+                        objects = format!("{flag}$RSP_FILE");
+                    }
                     rule.rspcontent = if self.is_gcc_on_windows() {
                         // ar.exe can't handle backslashes in rsp files
                         // (implicitly used by gcc).
@@ -4146,6 +4501,12 @@ impl<'a> NinjaGenerator<'a> {
                 ("TARGET_TYPE", target.kind.type_name().to_owned()),
                 ("LANGUAGE", language.to_owned()),
                 ("OBJECTS", objects),
+                ("SWIFT_LIBRARY_NAME", "$SWIFT_LIBRARY_NAME".into()),
+                ("SWIFT_MODULE", "$SWIFT_MODULE".into()),
+                ("SWIFT_MODULE_NAME", "$SWIFT_MODULE_NAME".into()),
+                ("SWIFT_SOURCES", swift_sources),
+                ("DEFINES", "$DEFINES".into()),
+                ("INCLUDES", "$INCLUDES".into()),
                 ("LINK_LIBRARIES", libraries.into()),
                 ("OBJECT_DIR", "$OBJECT_DIR".into()),
                 ("TARGET", "$TARGET_FILE".into()),
@@ -4883,7 +5244,76 @@ impl<'a> NinjaGenerator<'a> {
         // GetByproductsForCleanTarget(config) (firstForConfig: always,
         // without cross-config builds).
         let mut clean_outputs = Vec::new();
-        build.explicit_deps = objects.to_vec();
+        let unsplit_swift = language == "Swift" && !gt::is_split_swift_build(&self.ctx, target);
+        if unsplit_swift {
+            // cmNinjaNormalTargetGenerator::WriteLinkStatement: CMP0157 OLD
+            // uses the one-step Swift driver compile/link build.
+            let parts = gt::full_name_components(&self.ctx, target, &config, ArtifactType::Runtime);
+            build
+                .variables
+                .insert("SWIFT_LIBRARY_NAME".into(), parts.base);
+            build
+                .variables
+                .insert("SWIFT_MODULE_NAME".into(), gt::swift_module_name(target));
+            let module_file = self.ninja_path(&gt::swift_module_path(&self.ctx, target, &config));
+            build
+                .variables
+                .insert("SWIFT_MODULE".into(), self.shell(&module_file));
+            let mut swift_sources = String::new();
+            for source in gt::sources(&self.ctx, target, &config)
+                .iter()
+                .filter(|source| source.kind == SourceKind::ObjectSource)
+            {
+                let path = if source.language == "Swift" {
+                    self.ninja_abs_path(&source.path)
+                } else {
+                    self.ninja_path(&format!(
+                        "{}/{}",
+                        self.object_dir(target),
+                        source.object_name
+                    ))
+                };
+                swift_sources.push(' ');
+                swift_sources.push_str(&self.shell(&path));
+            }
+            build
+                .variables
+                .insert("SWIFT_SOURCES".into(), swift_sources);
+            let compile = flags::compile_target_vars(&self.ctx, target, &config, "Swift");
+            build.variables.insert(
+                "DEFINES".into(),
+                flags::target_compile_defines(&self.ctx, target, &config, "Swift"),
+            );
+            let mut compile_flags = compile.flags;
+            self.generate_swift_output_file_map(target, &mut compile_flags);
+            build.variables.insert("FLAGS".into(), compile_flags);
+            build.variables.insert("INCLUDES".into(), compile.includes);
+            for source in gt::sources(&self.ctx, target, &config)
+                .iter()
+                .filter(|source| source.kind == SourceKind::ObjectSource)
+            {
+                if source.language == "Swift" {
+                    let object = self.ninja_path(&format!(
+                        "{}/{}",
+                        self.object_dir(target),
+                        source.object_name
+                    ));
+                    build.outputs.push(object);
+                    build.explicit_deps.push(self.ninja_abs_path(&source.path));
+                } else {
+                    build.explicit_deps.push(self.ninja_path(&format!(
+                        "{}/{}",
+                        self.object_dir(target),
+                        source.object_name
+                    )));
+                }
+            }
+            if gt::swift_importable(target) {
+                build.outputs.push(module_file);
+            }
+        } else {
+            build.explicit_deps = objects.to_vec();
+        }
         // The extra per-instruction-set ISPC objects follow the objects.
         for extra in super::ispc::generated_objects(&self.ctx, target, &config) {
             let extra = self.ninja_path(&extra);
@@ -4897,7 +5327,7 @@ impl<'a> NinjaGenerator<'a> {
         }
         clean_outputs.push(target_real.clone());
         // Static libraries only need the diagnostics of their link items.
-        let _ = link::link_information(&self.ctx, target, &config, language);
+        let link_info = link::link_information(&self.ctx, target, &config, language);
         let link_vars = flags::link_flag_vars(&self.ctx, target, &config, language);
         let mut shared_symlinks: Vec<String> = Vec::new();
         let object_dir = self.ninja_path(&self.object_dir(target));
@@ -4939,6 +5369,23 @@ impl<'a> NinjaGenerator<'a> {
                 .map(|dep| self.ninja_path(dep))
                 .collect();
         }
+        // cmNinjaNormalTargetGenerator::WriteLinkStatement: Swift links
+        // also depend on the swiftmodules of linked Swift targets.
+        if language == "Swift"
+            && let Some(info) = &link_info
+        {
+            for item in &info.items {
+                let Some(key) = &item.target else { continue };
+                let Some(dependency) = self.ctx.interp.ext.targets.get(key) else {
+                    continue;
+                };
+                if gt::linker_language(&self.ctx, dependency, &config) == "Swift" {
+                    build.implicit_deps.push(
+                        self.ninja_path(&gt::swift_module_path(&self.ctx, dependency, &config)),
+                    );
+                }
+            }
+        }
         // cmCommonTargetGenerator::AppendOSXVerFlag: MACHO version flags.
         if matches!(
             target.kind,
@@ -4948,7 +5395,14 @@ impl<'a> NinjaGenerator<'a> {
             self.append_osx_ver_flag(&mut link_flags, language, "CURRENT", false, target);
         }
         if target.kind == TargetKind::Executable {
-            build.variables.insert("FLAGS".into(), link_vars.flags);
+            let flags = if unsplit_swift {
+                let mut flags = build.variables.get("FLAGS").cloned().unwrap_or_default();
+                flags::append(&mut flags, &link_vars.flags);
+                flags
+            } else {
+                link_vars.flags
+            };
+            build.variables.insert("FLAGS".into(), flags);
         } else {
             build.variables.insert(
                 "LANGUAGE_COMPILE_FLAGS".into(),

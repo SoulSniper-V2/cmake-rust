@@ -475,6 +475,21 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
         interp.set_fatal();
         return;
     }
+    // cmGlobalNinjaGenerator::CheckLanguages: Ninja rejects multiple
+    // CMAKE_OSX_ARCHITECTURES values for Swift.
+    if unique.contains("Swift")
+        && interp.langs.ninja_version.is_some()
+        && interp
+            .get_def("CMAKE_OSX_ARCHITECTURES")
+            .is_some_and(|value| value.contains(';'))
+    {
+        interp.issue(
+            MessageType::FatalError,
+            "multiple values for CMAKE_OSX_ARCHITECTURES not supported with Swift",
+        );
+        interp.set_fatal();
+        return;
+    }
     if interp
         .get_def("CMAKE_SYSTEM_SPECIFIC_INITIALIZE_LOADED")
         .is_none()

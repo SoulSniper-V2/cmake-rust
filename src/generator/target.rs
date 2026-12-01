@@ -895,6 +895,106 @@ pub fn object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
     }
 }
 
+/// `cmSwiftCompileMode` values selected by
+/// `cmLocalGenerator::GetSwiftCompileMode`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SwiftCompileMode {
+    Wholemodule,
+    Singlefile,
+    Incremental,
+    Unknown,
+}
+
+/// `cmLocalGenerator::IsSplitSwiftBuild`: the compiler-abstraction split
+/// build model exists only when CMakeSwiftInformation.cmake set a default
+/// compilation mode (CMP0157 NEW when the language was enabled).
+pub fn is_split_swift_build(ctx: &GenCtx, target: &Target) -> bool {
+    !ctx.var_safe(target.makefile, "CMAKE_Swift_COMPILATION_MODE_DEFAULT")
+        .is_empty()
+}
+
+/// `cmLocalGenerator::GetSwiftCompileMode`: `None` when CMP0157 was not NEW
+/// at Swift enablement.
+pub fn swift_compile_mode(ctx: &GenCtx, target: &Target) -> Option<SwiftCompileMode> {
+    let default = ctx.var_safe(target.makefile, "CMAKE_Swift_COMPILATION_MODE_DEFAULT");
+    if default.is_empty() {
+        return None;
+    }
+    let raw = target
+        .props
+        .get("Swift_COMPILATION_MODE")
+        .unwrap_or(&default);
+    match ctx.genex(raw, Some(target), None).as_str() {
+        "wholemodule" => Some(SwiftCompileMode::Wholemodule),
+        "singlefile" => Some(SwiftCompileMode::Singlefile),
+        "incremental" => Some(SwiftCompileMode::Incremental),
+        _ => Some(SwiftCompileMode::Unknown),
+    }
+}
+
+/// `cmGeneratorTarget::GetSwiftModuleName`.
+pub fn swift_module_name(target: &Target) -> String {
+    target
+        .props
+        .get("Swift_MODULE_NAME")
+        .filter(|name| !name.is_empty())
+        .unwrap_or(&target.name)
+        .to_owned()
+}
+
+/// `cmGeneratorTarget::GetSwiftModuleFileName`.
+pub fn swift_module_file_name(ctx: &GenCtx, target: &Target) -> String {
+    let mut filename = target
+        .props
+        .get("Swift_MODULE")
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{}.swiftmodule", swift_module_name(target)));
+    if target_policy(ctx, target, 195) == PolicyStatus::New
+        && let Some(triple) = ctx.var(target.makefile, "CMAKE_Swift_MODULE_TRIPLE")
+    {
+        filename.push('/');
+        filename.push_str(&triple);
+        filename.push_str(".swiftmodule");
+    }
+    filename
+}
+
+/// `cmGeneratorTarget::GetSwiftModuleDirectory`.
+pub fn swift_module_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    // Like the *_OUTPUT_DIRECTORY properties, except that multi-config
+    // generators append the configuration unless a generator expression was
+    // used (cmGeneratorTarget.cxx:6023).
+    let mut append_config = true;
+    let mut directory = String::new();
+    if let Some(value) = target.props.get("Swift_MODULE_DIRECTORY") {
+        directory = ctx.genex(value, Some(target), None);
+        append_config = *value == directory;
+    }
+    if directory.is_empty() {
+        directory = ctx.interp.makefiles[target.makefile].binary_dir.clone();
+    }
+    if append_config {
+        append_directory_for_config(ctx, "/", config, &mut directory);
+    }
+    directory
+}
+
+/// `cmGeneratorTarget::GetSwiftModulePath`.
+pub fn swift_module_path(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    format!(
+        "{}/{}",
+        swift_module_directory(ctx, target, config),
+        swift_module_file_name(ctx, target)
+    )
+}
+
+/// The importability test of
+/// `cmNinjaTargetGenerator::WriteSwiftObjectBuildStatement`.
+pub fn swift_importable(target: &Target) -> bool {
+    target.kind != TargetKind::Executable || target.is_executable_with_exports()
+}
+
 /// The object directory embedded in `cmGeneratorTarget::ObjectDirectory` when
 /// `$<TARGET_OBJECTS>` is evaluated for buildsystem generation.  Visual
 /// Studio keeps its buildsystem configuration placeholder; generators without

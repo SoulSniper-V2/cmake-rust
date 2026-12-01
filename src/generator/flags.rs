@@ -15,7 +15,8 @@ pub(crate) use compile::{
 pub(crate) use compile::{FlagCls, classified_flags_for_source};
 pub use compile::{
     compile_target_vars, compile_target_vars_for_arch, compile_vars_with_source_props,
-    source_define_flags, source_include_flags, source_rule_flags, visual_studio_compile_flags,
+    source_define_flags, source_include_flags, source_rule_flags, target_compile_defines,
+    visual_studio_compile_flags,
 };
 pub(super) use compile::{fortran_module_dir, fortran_preprocess, fortran_source_include};
 pub use link::{
@@ -232,7 +233,7 @@ impl Flags<'_, '_> {
                 }
             };
         let items = if property == "INCLUDE_DIRECTORIES" {
-            self.add_ispc_include_directories(items)
+            self.add_swift_include_directories(self.add_ispc_include_directories(items))
         } else {
             items
         };
@@ -264,6 +265,33 @@ impl Flags<'_, '_> {
             .usage
             .borrow_mut()
             .insert(memo, std::rc::Rc::new(items.clone()));
+        items
+    }
+
+    /// The Swift part of `cmGeneratorTarget::GetIncludeDirectories`:
+    /// directly linked Swift targets contribute their module directories
+    /// after the ordinary include entries.
+    fn add_swift_include_directories(
+        &self,
+        items: Vec<crate::genex::UsageItem>,
+    ) -> Vec<crate::genex::UsageItem> {
+        if self.lang != "Swift" {
+            return items;
+        }
+        let mut items = items;
+        for (link, dirs) in
+            super::link::swift_dependency_module_dirs(self.ctx, self.target, self.config)
+        {
+            for dir in dirs {
+                items.push(crate::genex::UsageItem {
+                    value: dir,
+                    link_item: Some(link.clone()),
+                    backtrace: None,
+                    system: false,
+                    raw: false,
+                });
+            }
+        }
         items
     }
 
@@ -448,6 +476,20 @@ impl Flags<'_, '_> {
         let msvc_abi = compiler_id == "MSVC" || simulate_id == "MSVC";
         let watcom_abi = compiler_id == "OpenWatcom" || simulate_id == "OpenWatcom";
 
+        if self.lang == "Swift" {
+            // cmLocalGenerator::AddLanguageFlags: the version flag is added
+            // for both compile and link steps with compilers new enough.
+            if let Some(version) = self.prop("Swift_LANGUAGE_VERSION") {
+                let compiler_version = self.var("CMAKE_Swift_COMPILER_VERSION").unwrap_or_default();
+                if crate::util::version_compare(
+                    crate::util::CompareOp::GreaterEqual,
+                    &compiler_version,
+                    "4.2",
+                ) {
+                    append(flags, &format!("-swift-version {version}"));
+                }
+            }
+        }
         if self.lang == "CUDA" {
             self.add_cuda_architecture_flags(flags, linking);
             self.add_cuda_toolkit_flags(flags);

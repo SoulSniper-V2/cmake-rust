@@ -321,6 +321,64 @@ pub(crate) fn ispc_dependency_include_dirs(
     result
 }
 
+/// The Swift module directories that
+/// `AddLangSpecificImplicitIncludeDirectories` adds to a Swift consumer:
+/// each directly linked target using Swift contributes its evaluated module
+/// directory, followed by the raw `Swift_MODULE_DIRECTORY`/binary-directory
+/// fallbacks of Swift targets in its compile interface.
+pub(crate) fn swift_dependency_module_dirs(
+    ctx: &GenCtx,
+    head: &Target,
+    config: &str,
+) -> Vec<(String, Vec<String>)> {
+    let query = Query {
+        compile_usage: true,
+        ..Query::new(ctx, config, "")
+    };
+    let compiles_swift = |target: &Target| {
+        let configs = if ctx.multi_config {
+            ctx.configs.clone()
+        } else {
+            vec![ctx.config.clone()]
+        };
+        configs.iter().any(|config| {
+            target::sources(&ctx.for_config(config), target, config)
+                .iter()
+                .any(|source| source.language == "Swift")
+        })
+    };
+    let mut result = Vec::new();
+    for item in implementation(&query, head) {
+        let Some(dependency) = item.target else {
+            continue;
+        };
+        if !target_graph::in_build_system(dependency) || !compiles_swift(dependency) {
+            continue;
+        }
+        let mut dirs = vec![target::swift_module_directory(ctx, dependency, config)];
+        for lib in interface(&query, dependency, head).libraries {
+            if let Some(inner) = lib.target
+                && compiles_swift(inner)
+            {
+                // AddLangSpecificInterfaceIncludeDirectories uses the raw
+                // property here, not GetSwiftModuleDirectory's evaluated and
+                // configuration-suffixed form (cmGeneratorTarget_IncludeDirectories.cxx:79).
+                let value = inner
+                    .props
+                    .get("Swift_MODULE_DIRECTORY")
+                    .unwrap_or_default();
+                dirs.push(if value.is_empty() {
+                    ctx.interp.makefiles[inner.makefile].binary_dir.clone()
+                } else {
+                    value.to_owned()
+                });
+            }
+        }
+        result.push((item.text.to_string(), dirs));
+    }
+    result
+}
+
 /// The targets of `GetLinkImplementationLibraries(config, UseTo::Link)`.
 pub(super) fn implementation_library_targets<'i>(
     ctx: &GenCtx<'i>,

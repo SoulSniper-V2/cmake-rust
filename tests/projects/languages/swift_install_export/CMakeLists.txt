@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.28)
+cmake_policy(SET CMP0157 NEW)
+project(SwiftInstall LANGUAGES Swift)
+add_library(L SHARED L.swift)
+install(TARGETS L EXPORT LTargets LIBRARY DESTINATION lib ARCHIVE DESTINATION lib RUNTIME DESTINATION bin)
+install(EXPORT LTargets NAMESPACE SwiftInstall:: DESTINATION lib/cmake/SwiftInstall)
+export(EXPORT LTargets FILE "${CMAKE_BINARY_DIR}/SwiftInstallTargets.cmake")

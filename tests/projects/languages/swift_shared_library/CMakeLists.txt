@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.28)
+cmake_policy(SET CMP0157 NEW)
+project(SwiftShared LANGUAGES Swift)
+add_library(L SHARED L.swift)
+add_executable(app main.swift)
+target_link_libraries(app PRIVATE L)

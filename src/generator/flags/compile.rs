@@ -7,7 +7,10 @@ use super::{
     shell_with_make_vars, unix_command_line,
 };
 use crate::cache::convert_to_unix_slashes as unix_slashes;
-use crate::generator::{ctx::GenCtx, target::SourceInfo};
+use crate::generator::{
+    ctx::GenCtx,
+    target::{SourceInfo, SwiftCompileMode},
+};
 use crate::policy::PolicyStatus;
 use crate::props::Props;
 use crate::state::{Target, TargetKind};
@@ -71,6 +74,20 @@ pub fn compile_target_vars_for_arch(
             .to_owned(),
         includes: includes(&inputs, &dummy, &Props::default()),
     }
+}
+
+/// `cmLocalGenerator::GetDefines` for a target-wide Swift compile: unlike
+/// per-source `ComputeDefines`, this does not inject `CMAKE_INTDIR`.
+pub fn target_compile_defines(ctx: &GenCtx, target: &Target, config: &str, lang: &str) -> String {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang,
+    };
+    defines_impl(&inputs, &Props::default(), false)
+        .trim_matches(cmake_space)
+        .to_owned()
 }
 
 #[derive(Clone, Debug, Default)]
@@ -523,6 +540,44 @@ fn target_flags_prefix(inputs: &Flags<'_, '_>, filter_arch: &str) -> String {
             }
         }
     }
+    if inputs.lang == "Swift"
+        && let Some(mode) = crate::generator::target::swift_compile_mode(inputs.ctx, inputs.target)
+    {
+        // cmLocalGenerator::GetTargetCompileFlags: compile mode selection
+        // exists only with CMP0157 NEW.
+        let flag = match mode {
+            SwiftCompileMode::Wholemodule => Some(
+                inputs
+                    .ctx
+                    .var(inputs.target.makefile, "CMAKE_Swift_COMPILE_OPTIONS_WMO")
+                    .unwrap_or_else(|| "-wmo".to_owned()),
+            ),
+            SwiftCompileMode::Incremental => Some(
+                inputs
+                    .ctx
+                    .var(
+                        inputs.target.makefile,
+                        "CMAKE_Swift_COMPILE_OPTIONS_INCREMENTAL",
+                    )
+                    .unwrap_or_else(|| "-incremental".to_owned()),
+            ),
+            SwiftCompileMode::Singlefile => None,
+            SwiftCompileMode::Unknown => {
+                inputs.ctx.message(
+                    crate::messages::MessageType::AuthorWarning,
+                    inputs.ctx.dir_backtrace(inputs.target.makefile),
+                    format!(
+                        "Unknown Swift_COMPILATION_MODE on target '{}'",
+                        inputs.target.name
+                    ),
+                );
+                None
+            }
+        };
+        if let Some(flag) = flag {
+            append(&mut flags, &flag);
+        }
+    }
     if inputs.pic() == Some(true) {
         let pie = if inputs.target.kind == TargetKind::Executable {
             inputs
@@ -709,13 +764,17 @@ fn render_defines(inputs: &Flags<'_, '_>, groups: &[Vec<String>]) -> String {
 }
 
 fn defines(inputs: &Flags<'_, '_>, properties: &Props) -> String {
+    defines_impl(inputs, properties, true)
+}
+
+fn defines_impl(inputs: &Flags<'_, '_>, properties: &Props, intdir: bool) -> String {
     let direct = target_define_names(inputs);
     // CMP0043's OLD behavior was removed. Target and directory per-config
     // definitions are ignored, but Ninja still reads per-config source defs.
     // cmNinjaTargetGenerator::ComputeDefines: multi-config generators
     // define CMAKE_INTDIR in the source-level set.
     let mut source: Vec<String> = Vec::new();
-    if inputs.ctx.multi_config {
+    if intdir && inputs.ctx.multi_config {
         source.push(format!("CMAKE_INTDIR=\"{}\"", inputs.config));
     }
     source.extend(

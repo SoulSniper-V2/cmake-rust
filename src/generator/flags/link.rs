@@ -29,6 +29,8 @@ pub fn link_flag_vars(ctx: &GenCtx, target: &Target, config: &str, language: &st
     };
     let mut result = LinkFlagVars::default();
     let mut flags = String::new();
+    let unsplit_swift =
+        language == "Swift" && !crate::generator::target::is_split_swift_build(ctx, target);
     let upper_config = config.to_ascii_uppercase();
     let kind = match target.kind {
         TargetKind::Executable => "EXE",
@@ -39,7 +41,12 @@ pub fn link_flag_vars(ctx: &GenCtx, target: &Target, config: &str, language: &st
     };
     let config_var = format!("CMAKE_{kind}_LINKER_FLAGS");
     if target.kind == TargetKind::StaticLibrary {
-        append(&mut flags, &inputs.config_flags(&config_var));
+        // cmLocalGenerator::GetStaticLibraryFlags: upstream adds the static
+        // linker variables only for a non-Swift link language while the
+        // unsplit Swift build model is active.
+        if language != "Swift" && !crate::generator::target::is_split_swift_build(ctx, target) {
+            append(&mut flags, &inputs.config_flags(&config_var));
+        }
         for name in [
             "STATIC_LIBRARY_FLAGS".to_owned(),
             format!("STATIC_LIBRARY_FLAGS_{upper_config}"),
@@ -58,7 +65,14 @@ pub fn link_flag_vars(ctx: &GenCtx, target: &Target, config: &str, language: &st
         );
     } else {
         append_link_variable(&inputs, &mut flags, &creation_flags(&inputs));
-        append_link_variable(&inputs, &mut flags, &inputs.config_flags(&config_var));
+        // cmLocalGenerator::GetTargetFlags: shared/module linker variables
+        // are not used by the unsplit Swift driver link; executables never
+        // use CMAKE_EXE_LINKER_FLAGS for a Swift link.
+        let skip_config_variable =
+            unsplit_swift || (language == "Swift" && target.kind == TargetKind::Executable);
+        if !skip_config_variable {
+            append_link_variable(&inputs, &mut flags, &inputs.config_flags(&config_var));
+        }
         let mut raw = String::new();
         if target.kind == TargetKind::Executable {
             let exe = if is_on_opt(inputs.prop("WIN32_EXECUTABLE")) {
