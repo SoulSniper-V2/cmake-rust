@@ -1,0 +1,5 @@
+get_directory_property(y DIRECTORY .. DEFINITION Y)
+get_directory_property(x DIRECTORY ../.. DEFINITION X)
+set(Y 9 PARENT_SCOPE)
+get_directory_property(y2 DIRECTORY .. DEFINITION Y)
+message(STATUS "deeper: Y=${y} after=${y2} topX=${x}")

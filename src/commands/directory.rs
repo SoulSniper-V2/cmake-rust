@@ -120,8 +120,9 @@ fn configure_subdirectory(
     // cmMakefile::AddSubDirectory registers the child makefile before the
     // CMakeLists.txt existence check, so failed directories still count
     // toward CMAKE_NUMBER_OF_MAKEFILES.
-    let index = interp.create_subdirectory(source, binary, exclude);
+    let index = interp.create_subdirectory_with(source, binary, exclude, false);
     if !Path::new(&interp.project_list_file(source)).is_file() {
+        interp.snapshot_new_subdirectory(index);
         return report(
             interp,
             &format!("The source directory\n  {source}\ndoes not contain a CMakeLists.txt file."),

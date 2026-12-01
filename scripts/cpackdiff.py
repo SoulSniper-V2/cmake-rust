@@ -278,9 +278,29 @@ def package_signature(path, tmp):
     if name.endswith((".json", ".txt", ".md5", ".sha1", ".sha224", ".sha256", ".sha384", ".sha512")):
         return norm(path.read_text(errors="replace"), path.parent)
     try:
-        return {"bytes-sha256": sha(path.read_bytes()), "size": path.stat().st_size}
+        data = path.read_bytes()
     except Exception as exc:
         return str(exc)
+    # An archive with a custom extension (CPACK_ARCHIVE_FILE_EXTENSION):
+    # identify the compression by its magic and compare the tar listing,
+    # whose timestamps are normalized, rather than bytes that embed the
+    # packaging time.
+    for magic, kind, inflate in (
+        (b"\x1f\x8b", "gzip", gzip.decompress),
+        (b"BZh", "bzip2", bz2.decompress),
+        (b"\xfd7zXZ\x00", "xz", lzma.decompress),
+    ):
+        if data.startswith(magic):
+            try:
+                inner = inflate(data)
+            except Exception:
+                break
+            if inner[257:262] == b"ustar":
+                return {"compression": kind, "tar": parse_tar(inner)}
+            break
+    if data.startswith(b"PK\x03\x04"):
+        return {"compression": "zip", "zip": zip_signature(path)}
+    return {"bytes-sha256": sha(data), "size": len(data)}
 
 
 def configure_fixture(case, seed):

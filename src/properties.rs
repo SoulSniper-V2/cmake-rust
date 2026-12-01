@@ -131,11 +131,10 @@ pub fn directory_definition(interp: &Interp, index: usize, name: &str) -> Option
         return interp.get_def(name).map(str::to_owned);
     }
     interp
-        .dir_final_vars
-        .get(index)
-        .and_then(|defs| defs.get(name))
-        .and_then(|value| value.map(str::to_owned))
-        .or_else(|| interp.cache.value(name).map(str::to_owned))
+        .directory_binding(index, name)
+        .flatten()
+        .or_else(|| interp.cache.value(name))
+        .map(str::to_owned)
 }
 
 /// LISTFILE_STACK: the execution list files of the call-stack snapshots,
@@ -365,17 +364,8 @@ fn directory(interp: &Interp, index: usize, name: &str, chain: bool) -> Option<S
         }
         "VARIABLES" if index == interp.mf_index() => interp.definition_names().join(";"),
         "VARIABLES" => {
-            let mut names: Vec<_> = interp
-                .dir_final_vars
-                .get(index)
-                .into_iter()
-                .flat_map(|defs| {
-                    defs.iter()
-                        .filter(|(_, value)| value.is_some())
-                        .map(|(name, _)| name.to_owned())
-                })
-                .chain(interp.cache.entries.keys().cloned())
-                .collect();
+            let mut names = interp.directory_binding_names(index);
+            names.extend(interp.cache.entries.keys().cloned());
             names.sort_unstable();
             names.join(";")
         }

@@ -1,0 +1,7 @@
+get_directory_property(a DIRECTORY .. DEFINITION X)
+get_directory_property(f DIRECTORY .. DEFINITION F)
+set(X 2 PARENT_SCOPE)
+get_directory_property(b DIRECTORY .. DEFINITION X)
+set(Y 5)
+add_subdirectory(deeper)
+message(STATUS "sub: parent X before=${a} after=${b} F=${f}")

@@ -46,6 +46,17 @@ impl DirVars {
         DirVars(map)
     }
 
+    /// Binds `name` unless it is already bound (outer scopes visited after
+    /// inner ones).
+    pub fn insert_new(&mut self, interner: &mut Interner, name: &str, value: Option<&str>) {
+        if !self.0.contains_key(name) {
+            self.0.insert(
+                interner.intern(name),
+                value.map(|value| interner.intern(value)),
+            );
+        }
+    }
+
     pub fn get(&self, name: &str) -> Option<Option<&str>> {
         self.0.get(name).map(Option::as_deref)
     }

@@ -335,6 +335,10 @@ pub struct Interp {
     /// captured when the directory finishes configuring, for generation.
     pub dir_final_vars: Vec<crate::dirvars::DirVars>,
     pub dir_vars_interner: crate::dirvars::Interner,
+    /// Directories paused at an `add_subdirectory` call, with the length of
+    /// the scope stack that holds their live bindings (`cmMakefile`
+    /// definitions keep changing, e.g. through a child's `PARENT_SCOPE`).
+    paused_scope_depths: HashMap<usize, usize>,
     /// The messenger's top source for path relativization; an inner
     /// try_compile project inherits the outer project's root because the
     /// `cmake` instance is shared (`cmMessenger::TopSource`).
@@ -418,6 +422,7 @@ impl Interp {
             recursion_depth_base: 0,
             dir_final_vars: Vec::new(),
             dir_vars_interner: Default::default(),
+            paused_scope_depths: HashMap::default(),
             top_source_root: None,
             warn_uninitialized: false,
             check_system_vars: false,
@@ -667,13 +672,56 @@ impl Interp {
 
     /// Snapshot of all visible normal-variable bindings.
     pub fn flatten_scopes(&mut self) -> crate::dirvars::DirVars {
-        let mut out: HashMap<&str, Option<&str>> = HashMap::default();
-        for scope in &self.scopes {
+        let mut out = crate::dirvars::DirVars::default();
+        // Innermost binding wins.
+        for scope in self.scopes.iter().rev() {
             for (name, value) in &scope.vars {
-                out.insert(name, value.as_deref());
+                out.insert_new(&mut self.dir_vars_interner, name, value.as_deref());
             }
         }
-        crate::dirvars::DirVars::snapshot(&mut self.dir_vars_interner, out)
+        out
+    }
+
+    /// Directory `index`'s binding of `name` (`None` inside means unset):
+    /// a paused directory's live scopes, otherwise its recorded state.
+    pub fn directory_binding(&self, index: usize, name: &str) -> Option<Option<&str>> {
+        if let Some(&depth) = self.paused_scope_depths.get(&index) {
+            return self.scopes[..depth.min(self.scopes.len())]
+                .iter()
+                .rev()
+                .find_map(|scope| scope.vars.get(name))
+                .map(Option::as_deref);
+        }
+        self.dir_final_vars
+            .get(index)
+            .and_then(|vars| vars.get(name))
+    }
+
+    /// Names directory `index` binds to a value (see
+    /// [`Interp::directory_binding`]), in no particular order.
+    pub fn directory_binding_names(&self, index: usize) -> Vec<String> {
+        if let Some(&depth) = self.paused_scope_depths.get(&index) {
+            let mut seen: HashMap<&str, bool> = HashMap::default();
+            for scope in self.scopes[..depth.min(self.scopes.len())].iter().rev() {
+                for (name, value) in &scope.vars {
+                    seen.entry(name.as_str()).or_insert(value.is_some());
+                }
+            }
+            return seen
+                .into_iter()
+                .filter(|(_, defined)| *defined)
+                .map(|(name, _)| name.to_owned())
+                .collect();
+        }
+        self.dir_final_vars
+            .get(index)
+            .into_iter()
+            .flat_map(|vars| {
+                vars.iter()
+                    .filter(|(_, value)| value.is_some())
+                    .map(|(name, _)| name.to_owned())
+            })
+            .collect()
     }
 
     /// Records the final variable state of the current directory.
@@ -889,6 +937,19 @@ impl Interp {
         binary: &str,
         exclude_from_all: bool,
     ) -> usize {
+        self.create_subdirectory_with(source, binary, exclude_from_all, true)
+    }
+
+    /// [`Interp::create_subdirectory`]; without `snapshot` the caller
+    /// configures the child at once (which records its own state) or calls
+    /// [`Interp::snapshot_new_subdirectory`] before anything else runs.
+    pub fn create_subdirectory_with(
+        &mut self,
+        source: &str,
+        binary: &str,
+        exclude_from_all: bool,
+        snapshot: bool,
+    ) -> usize {
         let parent = self.mf_index();
         let index = self.makefiles.len();
         let mut props = Props::default();
@@ -937,40 +998,58 @@ impl Interp {
                 self.makefiles[index].props.set(key, value);
             }
         }
-        let mut definitions: HashMap<String, Option<String>> = self
-            .normal_definition_names()
-            .into_iter()
-            .filter_map(|name| {
-                self.get_normal_def(&name)
-                    .map(|value| (name, Some(value.to_owned())))
-            })
-            .collect();
-        for (name, value) in [
-            ("CMAKE_SOURCE_DIR", self.makefiles[0].source_dir.clone()),
-            ("CMAKE_BINARY_DIR", self.makefiles[0].binary_dir.clone()),
-            ("CMAKE_CURRENT_SOURCE_DIR", source.to_owned()),
-            ("CMAKE_CURRENT_BINARY_DIR", binary.to_owned()),
-        ] {
-            definitions.insert(name.to_owned(), Some(value));
-        }
         if self.dir_final_vars.len() <= index {
             self.dir_final_vars.resize(index + 1, Default::default());
         }
-        self.dir_final_vars[index] = crate::dirvars::DirVars::snapshot(
-            &mut self.dir_vars_interner,
-            definitions
-                .iter()
-                .map(|(name, value)| (name.as_str(), value.as_deref())),
-        );
+        if snapshot {
+            self.snapshot_new_subdirectory(index);
+        }
         let _ = std::fs::create_dir_all(binary);
         index
+    }
+
+    /// The state a newly created child directory starts with: the closure
+    /// of the current directory's bindings plus its source and binary
+    /// directories.
+    pub fn snapshot_new_subdirectory(&mut self, index: usize) {
+        let mut vars = crate::dirvars::DirVars::default();
+        let source = self.makefiles[index].source_dir.clone();
+        let binary = self.makefiles[index].binary_dir.clone();
+        for (name, value) in [
+            ("CMAKE_SOURCE_DIR", self.makefiles[0].source_dir.as_str()),
+            ("CMAKE_BINARY_DIR", self.makefiles[0].binary_dir.as_str()),
+            ("CMAKE_CURRENT_SOURCE_DIR", source.as_str()),
+            ("CMAKE_CURRENT_BINARY_DIR", binary.as_str()),
+        ] {
+            vars.insert_new(&mut self.dir_vars_interner, name, Some(value));
+        }
+        // Innermost binding wins; unset bindings are not part of the closure.
+        let mut hidden: HashMap<&str, ()> = HashMap::default();
+        for scope in self.scopes.iter().rev() {
+            for (name, value) in &scope.vars {
+                match value {
+                    Some(value) if !hidden.contains_key(name.as_str()) => {
+                        vars.insert_new(&mut self.dir_vars_interner, name, Some(value));
+                    }
+                    Some(_) => {}
+                    None => {
+                        if vars.get(name).is_none() {
+                            hidden.insert(name, ());
+                        }
+                    }
+                }
+            }
+        }
+        self.dir_final_vars[index] = vars;
     }
 
     /// `cmMakefile::ConfigureSubDirectory`: InitializeFromParent, then run
     /// the child's CMakeLists.txt.
     pub fn configure_subdirectory(&mut self, index: usize, system: bool) -> bool {
         let parent = self.mf_index();
-        self.save_directory_definitions(parent);
+        // The parent's bindings stay live in the scope stack while the child
+        // configures.
+        let parent_depth = self.scopes.len();
         let flattened = self.effective_policies();
         // Directory properties inherited at configure (InitializeFromParent).
         let parent_props = self.makefiles[parent].props.clone();
@@ -1006,6 +1085,7 @@ impl Interp {
         if self.debug.output {
             self.system_message(&format!("   Entering             {source}"));
         }
+        self.paused_scope_depths.insert(parent, parent_depth);
         self.mf_stack.push(index);
         // cmMakefile::InitializeFromParent copies RecursionDepth; the new
         // makefile's ExecutionStatusStack starts empty.
@@ -1025,6 +1105,7 @@ impl Interp {
         self.pop_scope();
         self.trace_frame_base.pop();
         self.mf_stack.pop();
+        self.paused_scope_depths.remove(&parent);
         if self.debug.output {
             let parent_source = self.mf().source_dir.clone();
             self.system_message(&format!("   Returning to         {parent_source}"));
@@ -3617,7 +3698,9 @@ impl Interp {
         inner_scopes: &[u64],
     ) -> bool {
         let parent = self.mf_index();
-        self.save_directory_definitions(parent);
+        // The parent's bindings stay live in the scope stack while the child
+        // configures.
+        let parent_depth = self.scopes.len();
         let flattened = self.effective_policies();
         // Directory properties inherited at configure (InitializeFromParent).
         let parent_props = self.makefiles[parent].props.clone();
@@ -3653,6 +3736,7 @@ impl Interp {
         if self.debug.output {
             self.system_message(&format!("   Entering             {source}"));
         }
+        self.paused_scope_depths.insert(parent, parent_depth);
         self.mf_stack.push(index);
         // cmMakefile::InitializeFromParent copies RecursionDepth; the new
         // makefile's ExecutionStatusStack starts empty.
@@ -3673,6 +3757,7 @@ impl Interp {
         self.pop_scope();
         self.trace_frame_base.pop();
         self.mf_stack.pop();
+        self.paused_scope_depths.remove(&parent);
         if self.debug.output {
             let parent_source = self.mf().source_dir.clone();
             self.system_message(&format!("   Returning to         {parent_source}"));

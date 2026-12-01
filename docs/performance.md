@@ -805,4 +805,14 @@ times in an existing build tree.  The candidate is `c2c4ae6`; medians:
 | Unix Makefiles peak RSS | 592 MiB | 521 MiB |
 
 The earlier 1.63x no-change reconfigure gap (LLVM + clang, Ninja) is closed.
-The Ninja reconfigure's configure step remains about 0.6 s slower.
+The Ninja reconfigure's configure step was about 0.6 s slower.  Stack
+sampling showed it was snapshotting directory variables: every
+`add_subdirectory` flattened the paused parent's 1600 bindings, and every
+new child got a creation snapshot that its own configure replaced.  A paused
+directory is now queried through the live scope stack, which also follows
+upstream: `get_directory_property(DIRECTORY <ancestor> DEFINITION ...)` sees
+`PARENT_SCOPE` changes the child makes
+(`basic/paused_parent_definitions`).  A child configured at once is no
+longer snapshotted at creation.  The Ninja reconfigure's configure step is
+now 3.7 s, the oracle's, and a fresh Ninja configure fell from 14.7 s to
+14.0 s in a single paired run.  The LLVM trees are unchanged.
