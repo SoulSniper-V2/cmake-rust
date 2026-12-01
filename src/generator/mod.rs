@@ -573,9 +573,9 @@ fn expand_output_genex(
     let ctx = ctx::GenCtx::new(interp);
     let binary = &interp.makefiles[dir].binary_dir;
     let mut paths: Vec<String> = Vec::new();
-    // GetGeneratorConfigs(IncludeEmptyConfig): every configuration's paths,
-    // deduplicated in first-seen order.
-    for config in &ctx.configs {
+    // GetGeneratorConfigs(IncludeEmptyConfig) of the command's directory:
+    // every configuration's paths, deduplicated in first-seen order.
+    for config in &ctx.for_directory(dir).configs {
         let view = ctx.for_config(config);
         // cmLocalGenerator::ExpandCustomCommandOutputPaths evaluates the
         // whole output as one generator expression (no OUTPUT_CONFIG

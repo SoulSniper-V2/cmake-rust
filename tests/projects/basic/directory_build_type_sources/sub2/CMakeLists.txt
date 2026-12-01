@@ -1,0 +1,6 @@
+set(CMAKE_BUILD_TYPE RelWithDebInfo)
+add_executable(e2 ../main.c)
+target_link_libraries(e2 PRIVATE f $<$<CONFIG:RelWithDebInfo>:top>)
+target_compile_options(e2 PRIVATE $<$<CONFIG:RelWithDebInfo>:-DRWD>)
+set_property(TARGET e2 PROPERTY INTERPROCEDURAL_OPTIMIZATION_RELWITHDEBINFO ON)
+set_property(TARGET e2 PROPERTY C_STANDARD 99)

@@ -951,7 +951,9 @@ impl<'a, 'b> Exporter<'a, 'b> {
             }
         }
         if tgt.kind != TargetKind::InterfaceLibrary && tgt.kind != TargetKind::ObjectLibrary {
-            for config in &self.ctx.configs {
+            // PopulateCompatibleInterfaceProperties: the configurations
+            // of the target's own directory.
+            for config in &self.ctx.for_directory(tgt.makefile).configs {
                 let ctx = self.ctx.for_config(config);
                 let language = target::linker_language(&ctx, tgt, config);
                 let Some(info) = super::link::link_information(&ctx, tgt, config, &language) else {
@@ -1990,7 +1992,9 @@ fn file_set_dirs_files(
     set_name: &str,
     record: &Record<'_>,
 ) -> (String, String) {
-    let configs = export_configs(ex.ctx);
+    // GetFileSetDirectories and GetFileSetFiles evaluate the file set in
+    // the configurations of the target's own directory.
+    let configs = export_configs(&ex.ctx.for_directory(tgt.makefile));
     let multi = configs.len() != 1;
     let kind = &file_set.kind;
     let module_error = |what: &str| {
@@ -2463,6 +2467,9 @@ fn check_export_file_sets(ctx: &GenCtx, dir: usize, set: &ExportSet) -> bool {
 }
 
 fn write_build_export(ctx: &GenCtx, file: &str, export: &BuildExport) -> std::io::Result<()> {
+    // cmExportCommand adds the configurations of the directory calling
+    // export() (cmMakefile::GetGeneratorConfigs).
+    let ctx = &*ctx.for_directory(export.makefile);
     if let Some(package) = &export.package_info {
         return super::package_info::write_build(ctx, file, export, package);
     }

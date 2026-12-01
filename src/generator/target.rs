@@ -132,7 +132,13 @@ pub(super) fn clear_sources_cache(ctx: &GenCtx, target: &Target) {
         key.strip_prefix(&usage_prefix)
             .is_none_or(|rest| rest.starts_with("SYSTEM_INCLUDE_CACHE\0"))
     });
-    for config in &ctx.configs {
+    // The target's own directory may use another single configuration.
+    let mut configs = ctx.configs.clone();
+    let local = ctx.directory_config(target.makefile);
+    if !configs.contains(&local) {
+        configs.push(local);
+    }
+    for config in &configs {
         let sources = memo_key("sources", target, config);
         ctx.sources.borrow_mut().remove(&sources);
         // The diagnostic epoch is cleared with KindedSourcesMap too;
@@ -2358,7 +2364,13 @@ fn collect_sources(
         Vec::new()
     } else {
         let link_query = super::link::Query::with_usage(ctx, config, "", false);
-        super::link::implementation(&link_query, target)
+        let items = super::link::implementation(&link_query, target);
+        // AddObjectEntries: the entries carry the link implementation's
+        // HadContextSensitiveCondition.
+        if super::link::implementation_context_sensitive(&link_query, target) {
+            context_dependent = true;
+        }
+        items
     };
 
     // AddInterfaceEntries(INTERFACE_SOURCES) over the compile closure.
@@ -2596,6 +2608,10 @@ pub fn sources(ctx: &GenCtx, target: &Target, config: &str) -> std::rc::Rc<Vec<S
     if let Some(cached) = ctx.sources.borrow().get(&key) {
         return cached.clone();
     }
+    if config != ctx.config {
+        // The SOURCES and link closure are evaluated in `config`.
+        return sources(&ctx.for_config(config), target, config);
+    }
     // GetKindedSources: an uninitialized entry means the SOURCES depend on
     // themselves (e.g. $<TARGET_OBJECTS:self>).
     let pending = format!("{key}:pending");
@@ -2698,7 +2714,8 @@ pub fn check_targets_for_missing_sources(ctx: &GenCtx) -> bool {
             {
                 continue;
             }
-            sources(ctx, target, &ctx.config);
+            let local = ctx.for_directory(makefile);
+            sources(&local, target, &local.config);
         }
     }
     let mut missing = Vec::new();
@@ -2710,7 +2727,17 @@ pub fn check_targets_for_missing_sources(ctx: &GenCtx) -> bool {
             if !can_compile_sources(target) || is_on_opt(target.props.get("ghs_integrity_app")) {
                 continue;
             }
-            if sources(ctx, target, &ctx.config).is_empty() {
+            // GetAllConfigSources: the sources of every configuration of
+            // the target's own directory.
+            let local = ctx.for_directory(makefile);
+            let empty = |config: &String| {
+                if *config == local.config {
+                    sources(&local, target, config).is_empty()
+                } else {
+                    sources(&local.for_config(config), target, config).is_empty()
+                }
+            };
+            if local.configs.iter().all(empty) {
                 missing.push(target);
             }
         }
@@ -2956,7 +2983,18 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
     // Expose the first-pass language to a LINK_LANGUAGE expression during the
     // second pass. Most targets require only the first pass.
     ctx.memo.borrow_mut().insert(key.clone(), String::new());
-    let compute = || {
+    // The mutable cmGeneratorTarget::LinkerLanguage member seeds every
+    // first pass: once a configuration chose a language, later
+    // configurations keep it instead of choosing again.  It is never
+    // cleared.
+    let member_key = format!("linker-language-member\0{}", ctx.target_key(target));
+    let member = ctx
+        .memo
+        .borrow()
+        .get(&member_key)
+        .cloned()
+        .unwrap_or_default();
+    let compute = |second_pass: bool| {
         let closure = super::link::link_language_targets(ctx, target, config);
         let sources = sources(ctx, target, config);
         // cmTargetCollectLinkLanguages reports the sensitivity recorded by
@@ -2964,12 +3002,15 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
         // raw substring scan is not sufficient: the condition can be hidden
         // inside nested generator expressions or imported interface entries.
         let sensitive = super::link::link_closure_language_sensitive(ctx, target, config);
-        (
-            select_linker_language(ctx, target, config, &sources, &closure),
-            sensitive,
-        )
+        let language = if second_pass || member.is_empty() {
+            select_linker_language(ctx, target, config, &sources, &closure)
+        } else {
+            member.clone()
+        };
+        (language, sensitive)
     };
-    let (language, sensitive) = compute();
+    let (language, sensitive) = compute(false);
+    ctx.memo.borrow_mut().insert(member_key, language.clone());
     ctx.memo.borrow_mut().insert(key, language.clone());
     if sensitive {
         let pass_key = super::ctx::second_pass_key(&ctx.target_key(target));
@@ -2980,7 +3021,7 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
         // deliberately reset the memoized entries so LINK_LANGUAGE-sensitive
         // expressions evaluate again with the first-pass language available.
         super::link::second_pass_link_closure(ctx, target, config);
-        let (second, _) = compute();
+        let (second, _) = compute(true);
         ctx.memo.borrow_mut().remove(&pass_key);
         if second != language {
             // cmSystemTools::Error: a bare, unwrapped diagnostic.

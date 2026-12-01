@@ -1427,6 +1427,20 @@ pub(crate) fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<It
     implementation_impl(query, head, false)
 }
 
+/// `cmLinkImplementationLibraries::HadContextSensitiveCondition` of the
+/// implementation memoized by [`implementation`] for `query`.
+pub(crate) fn implementation_context_sensitive(query: &Query<'_, '_>, head: &Target) -> bool {
+    let key = (
+        query.ctx.target_key_rc(head),
+        GenCtx::link_config_key(query.config),
+        query.compile_usage,
+    );
+    matches!(
+        query.ctx.link_caches.borrow().implementations.get(&key),
+        Some(LinkCacheSlot::Done(stored)) if stored.had_context_sensitive
+    )
+}
+
 /// `GetLinkImplementation(..., secondPass = true)`: reset this target's
 /// memoized entry before recomputing it.
 fn implementation_second_pass<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {

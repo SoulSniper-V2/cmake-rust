@@ -2298,13 +2298,15 @@ impl<'a> NinjaGenerator<'a> {
                 self.out_at(&Stream::Common).push_str(&divider);
                 let dir_target = self.ninja_path(&format!("{}/{kind}", makefile.binary_dir));
                 let comment = format!("Folder: {}", makefile.binary_dir);
-                for config in &configs {
+                // The directory's local generator's GetConfigNames.
+                let directory = self.ctx.for_directory(index).into_owned();
+                for config in &directory.configs {
                     let mut build = Build::new("phony");
                     build.comment = comment.clone();
                     build
                         .outputs
                         .push(self.ctx.build_alias(&dir_target, config));
-                    let view = self.ctx.for_config(config);
+                    let view = directory.for_config(config);
                     for (target, excluded) in &dir_targets[index] {
                         if excluded_in(excluded, config) {
                             continue;

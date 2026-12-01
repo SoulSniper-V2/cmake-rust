@@ -1262,7 +1262,8 @@ impl<'a> GenCtx<'a> {
                             | TargetKind::ObjectLibrary
                     )
                 {
-                    self.report_unknown_linker_language(target);
+                    self.for_directory(dir)
+                        .report_unknown_linker_language(target);
                 }
             }
         }

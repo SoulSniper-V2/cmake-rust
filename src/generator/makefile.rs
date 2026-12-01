@@ -5279,7 +5279,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
     fn write_directory_clean_script(&self, dir: usize) -> Option<String> {
         let mf = &self.ctx.interp.makefiles[dir];
         let value = mf.props.get("ADDITIONAL_CLEAN_FILES")?;
-        let evaluated = self.ctx.genex_full(value, dir, None, None, true, &[]);
+        // Evaluated in the directory's own configuration (GetConfigName).
+        let evaluated = self
+            .ctx
+            .for_directory(dir)
+            .genex_full(value, dir, None, None, true, &[]);
         let files = util::expand_list(&evaluated, false);
         if files.is_empty() {
             return None;

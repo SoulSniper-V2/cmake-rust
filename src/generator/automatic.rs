@@ -92,7 +92,11 @@ pub fn add_automatic_sources(interp: &mut Interp, caches: &mut Caches) -> bool {
         compute: impl FnOnce(&GenCtx, &Target) -> Changes,
     ) -> bool {
         let (changes, diagnostics) = with_shared_caches(interp, caches, |ctx| {
-            let changes = compute(ctx, &ctx.interp.ext.targets[key]);
+            // cmLocalGenerator::AddUnityBuild and AddPchDependencies read
+            // the configurations of the target's own directory.
+            let target = &ctx.interp.ext.targets[key];
+            let ctx = ctx.for_directory(target.makefile);
+            let changes = compute(&ctx, target);
             (changes, ctx.errors.take())
         });
         let changed = !diagnostics.is_empty() || !changes.is_empty();
@@ -101,7 +105,10 @@ pub fn add_automatic_sources(interp: &mut Interp, caches: &mut Caches) -> bool {
         changed
     }
     fn pch_step(interp: &mut Interp, caches: &mut Caches, key: &str) -> bool {
-        let configs = with_shared_caches(interp, caches, |ctx| ctx.configs.clone());
+        let configs = with_shared_caches(interp, caches, |ctx| {
+            let target = &ctx.interp.ext.targets[key];
+            ctx.for_directory(target.makefile).configs.clone()
+        });
         let mut virtual_sources = Vec::new();
         let mut changed = false;
         for config in &configs {

@@ -35,7 +35,10 @@ pub(super) fn add_targets(interp: &mut Interp) -> bool {
             {
                 continue;
             }
-            if let Some(headers) = verification_sources(&ctx, target) {
+            // The file sets are evaluated in the configurations of the
+            // target's own directory.
+            if let Some(headers) = verification_sources(&ctx.for_directory(target.makefile), target)
+            {
                 if !headers.is_empty() {
                     plans.push((key.clone(), headers));
                 }
@@ -126,7 +129,8 @@ pub(super) fn add_targets(interp: &mut Interp) -> bool {
             .targets
             .get_mut(AGGREGATE)
             .unwrap()
-            .add_dependency(&name, &[]);
+            // cmTarget::AddUtility: not a codegen dependency.
+            .add_utility_dependency(&name, &[]);
     }
     true
 }
