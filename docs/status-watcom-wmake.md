@@ -28,3 +28,11 @@ All commands used the pinned Kitware CMake 4.1.0 oracle and Open Watcom v2 at `/
 - The new fixtures intentionally include one oracle-faithful negative build case: WMake cannot represent some makefile target names containing spaces. The candidate reproduces the oracle's generated files and the resulting WMake failure rather than inventing a different behavior.
 - No Windows-host Watcom behavior was added beyond the existing flavor abstractions; this branch's evidence is for the Linux host required by the task.
 - No full 333-suite RunCMake run was performed; the measured lane covers the Makefile-generation suites relevant to this change.
+
+## Integration on main (2026-12-01)
+
+Rebased onto main with the Swift and DEPRECATION-frequency work and
+re-measured with the pinned oracle: Watcom WMake projdiff 14/14, RunCMake
+Watcom lane 262/262 in the same 7 suites (`conformance/watcom-u3`), and the
+standard lanes 6287/6287 Ninja (`full-u3`) and 5567/5567 Unix Makefiles
+(`make-u3`).

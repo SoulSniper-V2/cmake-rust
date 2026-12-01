@@ -71,3 +71,11 @@ Known upstream nondeterminism, not a remaining cmake-rust gap:
   diverge from the oracle, so it is intentionally not done.
 
 Remaining scoped gaps: none.
+
+## Integration on main (2026-12-01)
+
+Re-measured after rebasing onto main with Swift 6.4.3: projdiff 573/573 with
+`--swift-compiler` (561 + 12 Swift cases), RunCMake.Swift 26/26 Ninja
+(`conformance/swift-u3`) and 29/29 Ninja Multi-Config (`swiftnmc-u3`).  The
+oracle failed one case in each lane (the nondeterministic
+`IncrementalSwift-second`), which the harness excludes rather than scores.
