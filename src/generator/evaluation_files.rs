@@ -114,8 +114,11 @@ pub fn create_outputs(interp: &mut Interp) {
         let languages = interp.langs.enabled.clone();
         // CreateEvaluationFileOutputs: per directory, configuration, file.
         for config in &ctx.configs {
-            let view = ctx.for_config(config);
+            let top = ctx.for_config(config);
             for file in &interp.ext.evaluation_files {
+                // Single-config: the directory's own CMAKE_BUILD_TYPE.
+                let directory = top.for_directory(file.dir);
+                let view = &*directory;
                 let dir_backtrace = ctx.dir_backtrace(file.dir);
                 let target = if file.target.is_empty() {
                     None
@@ -248,8 +251,9 @@ pub fn generate(ctx: &GenCtx) {
             // GetGeneratorConfigs(IncludeEmptyConfig): the build type, or
             // every multi-config configuration.
             for config in &ctx.configs {
-                let view = ctx.for_config(config);
-                let ctx = &view;
+                let top = ctx.for_config(config);
+                let view = top.for_directory(file.dir);
+                let ctx = &*view;
                 if !file.condition.is_empty() {
                     let result = ctx.genex_full(
                         &file.condition,

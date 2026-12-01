@@ -1110,10 +1110,13 @@ pub struct MakefileGenerator<'a> {
     /// and `IncludesByLanguage`: per target, configuration, language and
     /// architecture.
     target_vars: std::cell::RefCell<TargetVarsCache>,
+    /// Single-config directories whose `CMAKE_BUILD_TYPE` differs from the
+    /// top directory's, with the context their local generator uses.
+    directory_views: &'a [(usize, GenCtx<'a>)],
 }
 
 impl<'a> MakefileGenerator<'a> {
-    pub fn new(ctx: &'a GenCtx<'a>) -> Self {
+    pub fn new(ctx: &'a GenCtx<'a>, directory_views: &'a [(usize, GenCtx<'a>)]) -> Self {
         if let Some(flavor) = ctx
             .interp
             .get_def("CMAKE_GENERATOR")
@@ -1140,6 +1143,7 @@ impl<'a> MakefileGenerator<'a> {
             target_order: None,
             progress_graph: std::cell::RefCell::new(None),
             target_vars: std::cell::RefCell::default(),
+            directory_views,
         }
     }
 
@@ -1262,6 +1266,17 @@ impl<'a> MakefileGenerator<'a> {
     }
 
     fn generate_directory(&mut self, dir: usize) {
+        // cmLocalCommonGenerator::ConfigNames: the directory's own
+        // configuration.
+        let top = self.ctx;
+        if let Some((_, view)) = self.directory_views.iter().find(|(index, _)| *index == dir) {
+            self.ctx = view;
+        }
+        self.generate_directory_targets(dir);
+        self.ctx = top;
+    }
+
+    fn generate_directory_targets(&mut self, dir: usize) {
         self.write_directory_information(dir);
         let keys = self.ctx.interp.makefiles[dir].targets.clone();
         for key in self.dependency_ordered_keys(&keys) {

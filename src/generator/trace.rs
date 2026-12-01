@@ -48,7 +48,9 @@ pub fn trace_dependencies(interp: &mut Interp, mut caches: Caches) -> Caches {
                     continue;
                 }
                 let ctx = GenCtx::with_caches(interp, std::mem::take(&mut caches));
-                let traced = Tracer::new(&ctx, &key).run();
+                // cmTargetTraceDependencies reads the target's makefile's
+                // generator configurations.
+                let traced = Tracer::new(&ctx.for_directory(target.makefile), &key).run();
                 // Compute-phase diagnostics (cmLocalGenerator::IssueMessage,
                 // genex eval errors) are reported as they happen — here, at
                 // the end of this target's trace.

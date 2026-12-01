@@ -94,7 +94,13 @@ fn compute_all(ctx: &GenCtx) -> (HashMap<usize, Rc<Vec<TargetDepend>>>, bool) {
         .iter()
         .map(|ctx| Query::new(ctx, &ctx.config, ""))
         .collect();
-    let graph = compute(&queries);
+    // Single-config directories with their own CMAKE_BUILD_TYPE.
+    let views = ctx.directory_views();
+    let directory_queries: Vec<(usize, Query)> = views
+        .iter()
+        .map(|(dir, ctx)| (*dir, Query::new(ctx, &ctx.config, "")))
+        .collect();
+    let graph = compute_with(&queries, &directory_queries);
     // Target pointers to their `ext.targets` keys (which can be the
     // scoped `[dir]name` form for imported/duplicate targets).
     let keys: HashMap<usize, &str> = ctx
@@ -131,7 +137,31 @@ fn compute_all(ctx: &GenCtx) -> (HashMap<usize, Rc<Vec<TargetDepend>>>, bool) {
 }
 
 /// `cmComputeTargetDepends::Compute`, with one query per configuration.
+#[cfg(test)]
 pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
+    compute_with(queries, &[])
+}
+
+/// `target->Makefile->GetGeneratorConfigs(IncludeEmptyConfig)`: the queries
+/// of `target`'s directory (its own build type in single-config
+/// directories listed in `directories`).
+fn target_queries<'q, 'c, 'i>(
+    queries: &'q [Query<'c, 'i>],
+    directories: &'q [(usize, Query<'c, 'i>)],
+    target: &Target,
+) -> &'q [Query<'c, 'i>] {
+    directories
+        .iter()
+        .find(|(dir, _)| *dir == target.makefile)
+        .map_or(queries, |(_, query)| std::slice::from_ref(query))
+}
+
+/// [`compute`] with per-directory queries for single-config directories
+/// whose build type differs from the top directory's.
+fn compute_with<'i>(
+    queries: &[Query<'_, 'i>],
+    directories: &[(usize, Query<'_, 'i>)],
+) -> DepGraph<'i> {
     let query = &queries[0];
     let mut targets = query.ctx.targets_in_order();
     targets.retain(|target| in_build_system(target));
@@ -149,7 +179,10 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
         let mut emitted = HashSet::default();
         emitted.insert(std::ptr::from_ref(*target) as usize);
         let mut utility_followed = HashSet::default();
-        for (config, query) in queries.iter().enumerate() {
+        for (config, query) in target_queries(queries, directories, target)
+            .iter()
+            .enumerate()
+        {
             let language = query.generator.language(query.ctx, target, query.config);
             let query = Query {
                 language: &language,
@@ -232,6 +265,7 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
         for index in 0..count {
             collect_side_effects(
                 queries,
+                directories,
                 &targets,
                 &initial,
                 index,
@@ -269,7 +303,8 @@ pub(crate) fn compute<'i>(queries: &[Query<'_, 'i>]) -> DepGraph<'i> {
                         });
                     }
                 }
-                for lang in compile_languages(queries, target) {
+                for lang in compile_languages(target_queries(queries, directories, target), target)
+                {
                     if let Some(set) = lang_side[edge.to].get(&lang) {
                         for &dep in set {
                             if emitted.insert(dep) {
@@ -869,6 +904,7 @@ fn compile_languages(queries: &[Query<'_, '_>], target: &Target) -> BTreeSet<Str
 #[allow(clippy::too_many_arguments, reason = "mirrors the C++ accumulation")]
 fn collect_side_effects(
     queries: &[Query<'_, '_>],
+    directories: &[(usize, Query<'_, '_>)],
     targets: &[&Target],
     initial: &[Vec<Edge>],
     index: usize,
@@ -881,17 +917,25 @@ fn collect_side_effects(
         return;
     }
     visited[index] = true;
-    if has_custom_command_side_effect(queries, targets[index]) {
+    let target_queries = target_queries(queries, directories, targets[index]);
+    if has_custom_command_side_effect(target_queries, targets[index]) {
         cc_side[index].insert(index);
     }
-    for language in compile_languages(queries, targets[index]) {
+    for language in compile_languages(target_queries, targets[index]) {
         if !NO_SIDE_EFFECT.contains(&language.as_str()) && language != "HIP" {
             lang_side[index].entry(language).or_default().insert(index);
         }
     }
     for edge in &initial[index] {
         collect_side_effects(
-            queries, targets, initial, edge.to, visited, cc_side, lang_side,
+            queries,
+            directories,
+            targets,
+            initial,
+            edge.to,
+            visited,
+            cc_side,
+            lang_side,
         );
         let transitive_cc: Vec<usize> = cc_side[edge.to].iter().copied().collect();
         cc_side[index].extend(transitive_cc);

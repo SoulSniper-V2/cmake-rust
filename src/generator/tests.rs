@@ -20,6 +20,7 @@ pub fn write_test_files(ctx: &GenCtx) -> std::io::Result<()> {
 
 /// `cmLocalGenerator::GenerateTestFiles` for one directory.
 pub fn write_test_file(ctx: &GenCtx, index: usize) -> std::io::Result<()> {
+    let ctx = &*ctx.for_directory(index);
     if is_on_opt(ctx.var(index, "CMAKE_TESTING_ENABLED").as_deref()) {
         let script = test_script(ctx, index);
         // cmGeneratedFileStream without SetCopyIfDifferent.

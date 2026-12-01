@@ -468,6 +468,41 @@ impl<'a> GenCtx<'a> {
         ctx
     }
 
+    /// `cmLocalCommonGenerator::ConfigNames`: multi-config generators use
+    /// the top directory's configurations, single-config generators read
+    /// each directory's own `CMAKE_BUILD_TYPE` (`GetDefaultConfiguration`).
+    pub fn directory_config(&self, makefile: usize) -> String {
+        if self.multi_config {
+            return self.config.clone();
+        }
+        self.var(makefile, "CMAKE_BUILD_TYPE").unwrap_or_default()
+    }
+
+    /// [`GenCtx::for_directory`] views of the directories whose build
+    /// configuration differs from the top directory's.
+    pub fn directory_views(&self) -> Vec<(usize, GenCtx<'a>)> {
+        (0..self.interp.makefiles.len())
+            .filter_map(|dir| match self.for_directory(dir) {
+                std::borrow::Cow::Owned(view) => Some((dir, view)),
+                std::borrow::Cow::Borrowed(_) => None,
+            })
+            .collect()
+    }
+
+    /// The context a directory's local generator works in: this one,
+    /// unless a single-config directory's `CMAKE_BUILD_TYPE` differs from
+    /// the top directory's.  The view shares every cache.
+    pub fn for_directory(&self, makefile: usize) -> std::borrow::Cow<'_, GenCtx<'a>> {
+        let config = self.directory_config(makefile);
+        if config == self.config {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut ctx = self.clone();
+        ctx.configs = vec![config.clone()];
+        ctx.config = config;
+        std::borrow::Cow::Owned(ctx)
+    }
+
     /// `cmGlobalNinjaGenerator::BuildAlias`: `name:config` for a nonempty
     /// config, otherwise `name`.
     pub fn build_alias(&self, alias: &str, config: &str) -> String {
@@ -1241,7 +1276,8 @@ impl<'a> GenCtx<'a> {
         ) {
             // cmGlobalGenerator::Generate runs every local generator even
             // after an earlier error (for example from an evaluation file).
-            let mut makefile = super::makefile::MakefileGenerator::new(self);
+            let views = self.directory_views();
+            let mut makefile = super::makefile::MakefileGenerator::new(self, &views);
             makefile.generate_with(
                 &mut |dir| {
                     report(super::install::write_install_script(self, dir));

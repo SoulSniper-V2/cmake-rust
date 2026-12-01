@@ -37,6 +37,7 @@ pub fn warn_skipped_install_rules(ctx: &GenCtx) {
 
 /// `cmLocalGenerator::GenerateInstallRules` for one directory.
 pub fn write_install_script(ctx: &GenCtx, index: usize) -> std::io::Result<()> {
+    let ctx = &*ctx.for_directory(index);
     if is_on_opt(ctx.var(index, "CMAKE_SKIP_INSTALL_RULES").as_deref()) {
         return Ok(());
     }

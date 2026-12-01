@@ -1384,8 +1384,24 @@ impl<'a> NinjaGenerator<'a> {
         let _ = write!(out, "ninja_required_version = {required}\n\n");
     }
 
-    /// `cmLocalNinjaGenerator::Generate`.
+    /// `cmLocalNinjaGenerator::Generate`, with the directory's own
+    /// configuration (`cmLocalCommonGenerator::ConfigNames`).
     fn generate_local(&mut self, makefile: usize) {
+        let std::borrow::Cow::Owned(view) = self.ctx.for_directory(makefile) else {
+            self.generate_local_in(makefile);
+            return;
+        };
+        let config = view.config.clone();
+        let saved_ctx = std::mem::replace(&mut self.ctx, std::rc::Rc::new(view));
+        let saved_config = std::mem::replace(&mut self.config, config.clone());
+        let saved_file_config = std::mem::replace(&mut self.file_config, config);
+        self.generate_local_in(makefile);
+        self.ctx = saved_ctx;
+        self.config = saved_config;
+        self.file_config = saved_file_config;
+    }
+
+    fn generate_local_in(&mut self, makefile: usize) {
         let interp = self.ctx.interp;
         let multi = self.ctx.multi_config;
         let configs = self.ctx.configs.clone();
