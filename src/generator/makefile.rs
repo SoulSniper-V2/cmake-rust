@@ -94,7 +94,6 @@ fn create_cd_commands(
     mut commands: Vec<String>,
     target_dir: &str,
     relative_dir: &str,
-    skip: usize,
 ) -> Vec<String> {
     if target_dir == relative_dir {
         return commands;
@@ -102,11 +101,11 @@ fn create_cd_commands(
     let cd = if flavor().mingw_make { "cd /d " } else { "cd " };
     if flavor().unix_cd {
         let prefix = format!("{cd}{} && ", shell_path(ctx, target_dir));
-        for command in commands.iter_mut().skip(skip) {
+        for command in &mut commands {
             *command = format!("{prefix}{command}");
         }
     } else {
-        commands.insert(skip, format!("{cd}{}", shell_path(ctx, target_dir)));
+        commands.insert(0, format!("{cd}{}", shell_path(ctx, target_dir)));
         commands.push(format!("{cd}{}", shell_path(ctx, relative_dir)));
     }
     commands
@@ -849,6 +848,8 @@ pub struct MakefileGenerator<'a> {
     tidy_fixes_dirs: BTreeSet<String>,
     tidy_fixes_files: BTreeSet<String>,
     rule_hashes: BTreeMap<String, String>,
+    /// `cmGlobalGenerator::TargetOrderIndex`, computed on first use.
+    target_order: Option<HashMap<String, usize>>,
 }
 
 impl<'a> MakefileGenerator<'a> {
@@ -875,6 +876,7 @@ impl<'a> MakefileGenerator<'a> {
             tidy_fixes_dirs: BTreeSet::new(),
             tidy_fixes_files: BTreeSet::new(),
             rule_hashes: BTreeMap::new(),
+            target_order: None,
         }
     }
 
@@ -932,39 +934,50 @@ impl<'a> MakefileGenerator<'a> {
         self.write_top_makefile();
     }
 
-    fn visit_target_order(
+    /// `cmGlobalGenerator::ComputeTargetOrder(gt, index)`: a post-order
+    /// index over direct dependencies, reserved before they are visited.
+    fn compute_target_order(
         &self,
         key: &str,
-        wanted: &HashSet<String>,
-        visiting: &mut HashSet<String>,
-        emitted: &mut HashSet<String>,
-        ordered: &mut Vec<String>,
+        order: &mut HashMap<String, Option<usize>>,
+        index: &mut usize,
     ) {
-        if emitted.contains(key) || !visiting.insert(key.to_owned()) {
+        if order.contains_key(key) {
             return;
         }
+        order.insert(key.to_owned(), None);
         if let Some(target) = self.ctx.interp.ext.targets.get(key) {
             for depend in super::link::target_depends(self.ctx, target).iter() {
-                self.visit_target_order(&depend.key, wanted, visiting, emitted, ordered);
+                self.compute_target_order(&depend.key, order, index);
             }
         }
-        visiting.remove(key);
-        emitted.insert(key.to_owned());
-        if wanted.contains(key) {
-            ordered.push(key.to_owned());
-        }
+        order.insert(key.to_owned(), Some(*index));
+        *index += 1;
     }
 
-    /// `cmGlobalGenerator::GetLocalGeneratorTargetsInOrder`: target creation
-    /// order, rearranged so direct dependencies are generated first.
-    fn dependency_ordered_keys(&self, keys: &[String]) -> Vec<String> {
-        let wanted: HashSet<String> = keys.iter().cloned().collect();
-        let mut visiting = HashSet::new();
-        let mut emitted = HashSet::new();
-        let mut ordered = Vec::new();
-        for key in keys {
-            self.visit_target_order(key, &wanted, &mut visiting, &mut emitted, &mut ordered);
+    /// `cmGlobalGenerator::GetLocalGeneratorTargetsInOrder`: the directory's
+    /// targets sorted by the global `TargetOrderIndex`, which
+    /// `ComputeTargetOrder` assigns walking every local generator's targets
+    /// in order, dependencies first.
+    fn dependency_ordered_keys(&mut self, keys: &[String]) -> Vec<String> {
+        if self.target_order.is_none() {
+            let mut order = HashMap::new();
+            let mut index = 0;
+            for makefile in &self.ctx.interp.makefiles {
+                for key in &makefile.targets {
+                    self.compute_target_order(key, &mut order, &mut index);
+                }
+            }
+            self.target_order = Some(
+                order
+                    .into_iter()
+                    .filter_map(|(key, index)| Some((key, index?)))
+                    .collect(),
+            );
         }
+        let order = self.target_order.as_ref().expect("computed target order");
+        let mut ordered = keys.to_vec();
+        ordered.sort_by_key(|key| order.get(key).copied().unwrap_or(usize::MAX));
         ordered
     }
 
@@ -1813,7 +1826,6 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             vec![command],
             &target_dir,
             &self.ctx.interp.home_binary,
-            0,
         ));
         write_make_rule(out, None, obj_rel_top, &depends, &commands, false);
 
@@ -2001,7 +2013,6 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     vec![command],
                     &target_dir,
                     &self.ctx.interp.home_binary,
-                    0,
                 )
                 .join(
                     "
@@ -2176,14 +2187,16 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             for output in &evaluated.outputs {
                 custom_outputs.push(output.clone());
             }
-            let mut depends: Vec<String> = evaluated
-                .depends
+            // cmLocalUnixMakefileGenerator3::AppendCustomDepend, plus the
+            // depfile timestamp (GenerateCustomRuleFile).
+            let mut real_depends = evaluated.depends.clone();
+            if !evaluated.full_depfile.is_empty() {
+                real_depends.push(format!("{support_rel_top}/compiler_depend.ts"));
+            }
+            let depends: Vec<String> = real_depends
                 .iter()
                 .map(|dep| self.top_rule_path(dep))
                 .collect();
-            if !evaluated.full_depfile.is_empty() {
-                depends.push(format!("{support_rel_top}/compiler_depend.ts"));
-            }
             let mut commands = Vec::new();
             let comment = evaluated.description(self.ctx, target.makefile, "");
             if !comment.is_empty() {
@@ -2204,31 +2217,72 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             if evaluated.outputs.is_empty() {
                 continue;
             }
+            // cmMakefileTargetGenerator::WriteMakeRule: outputs are checked
+            // for SYMBOLIC only when the generator needs the mark (Watcom).
+            let need_symbolic = flavor().watcom_wmake;
+            let output_symbolic = |output: &str| {
+                need_symbolic
+                    && crate::commands::target::find_source_index(
+                        self.ctx.interp,
+                        target.makefile,
+                        output,
+                    )
+                    .is_some_and(|index| {
+                        self.ctx.interp.ext.sources[&target.makefile][index]
+                            .props
+                            .get("SYMBOLIC")
+                            .is_some_and(is_on)
+                    })
+            };
             let first = self.top_rule_path(&evaluated.outputs[0]);
-            let hash_content = self.custom_command_hash_content(&evaluated, target);
-            let hash = format!(
-                "{:x}",
-                <md5::Md5 as md5::Digest>::digest(hash_content.as_bytes())
-            );
-            self.rule_hashes
-                .insert(maybe_relative_top(self.ctx, &evaluated.outputs[0]), hash);
-            write_make_rule(out, None, &first, &depends, &commands, false);
+            let mut symbolic = output_symbolic(&evaluated.outputs[0]);
+            write_make_rule(out, None, &first, &depends, &commands, symbolic);
             for output in evaluated.outputs.iter().skip(1) {
                 let extra = self.top_rule_path(output);
+                let extra_symbolic = output_symbolic(output);
+                symbolic = symbolic && extra_symbolic;
+                let touch = if extra_symbolic {
+                    Vec::new()
+                } else {
+                    vec![format!(
+                        "@$(CMAKE_COMMAND) -E touch_nocreate {}",
+                        shell_path(self.ctx, &extra)
+                    )]
+                };
                 write_make_rule(
                     out,
                     None,
                     &extra,
                     std::slice::from_ref(&first),
-                    &[format!(
-                        "@$(CMAKE_COMMAND) -E touch_nocreate {}",
-                        shell_path(self.ctx, &extra)
-                    )],
-                    false,
+                    &touch,
+                    extra_symbolic,
                 );
-                implicit
-                    .output_pairs
-                    .push((output.clone(), evaluated.outputs[0].clone()));
+                if !extra_symbolic {
+                    implicit
+                        .output_pairs
+                        .push((output.clone(), evaluated.outputs[0].clone()));
+                }
+            }
+            // Symbolic inputs are not expected to exist, so CMP0113 NEW adds
+            // dummy rules for them (GenerateCustomRuleFile).
+            if cmp0113_new {
+                for dep in &real_depends {
+                    if self
+                        .source_prop(target, dep, "SYMBOLIC")
+                        .is_some_and(|value| is_on(&value))
+                    {
+                        write_make_rule(out, None, &self.top_rule_path(dep), &[], &[], true);
+                    }
+                }
+            }
+            if !symbolic {
+                let hash_content = self.custom_command_hash_content(&evaluated, target);
+                let hash = format!(
+                    "{:x}",
+                    <md5::Md5 as md5::Digest>::digest(hash_content.as_bytes())
+                );
+                self.rule_hashes
+                    .insert(maybe_relative_top(self.ctx, &evaluated.outputs[0]), hash);
             }
             for (language, file) in &command_implicit_depends {
                 let obj = util::collapse_full_path(
@@ -2373,7 +2427,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
             lines.push(line);
         }
-        lines = create_cd_commands(self.ctx, lines, &working_directory, relative_dir, 0);
+        lines = create_cd_commands(self.ctx, lines, &working_directory, relative_dir);
         if evaluated.job_server_aware {
             for line in &mut lines {
                 *line = format!("+{line}");
@@ -2478,21 +2532,19 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             let spec = custom::spec_from_command(self.ctx, command);
             let evaluated =
                 custom::evaluate_spec_cfg(self.ctx, &spec, &self.ctx.config, &self.ctx.config);
+            // cmMakefileLibraryTargetGenerator::WriteObjectLibraryRules:
+            // AppendCustomCommands echoes the comment and changes into the
+            // working directory relative to the top binary directory.
+            if let Some(comment) = &evaluated.comment
+                && !comment.is_empty()
+            {
+                commands.push(format!("@{}", self.echo(comment, "--blue --bold", None)));
+            }
             commands.extend(self.custom_command_lines(
                 &evaluated,
                 target,
-                &self.ctx.interp.makefiles[dir].binary_dir,
-            ));
-        }
-        if dir != 0 && !commands.is_empty() {
-            let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
-            commands = create_cd_commands(
-                self.ctx,
-                commands,
-                &target_dir,
                 &self.ctx.interp.home_binary,
-                0,
-            );
+            ));
         }
         write_make_rule(out, None, &target.name, &depends, &commands, true);
         write_make_rule(
@@ -2734,7 +2786,6 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 vec![link_command],
                 &target_dir,
                 &self.ctx.interp.home_binary,
-                0,
             ));
         } else {
             commands.push(link_command);
@@ -2964,20 +3015,24 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 Some(progress),
             ),
         )];
+        // cmMakefile{Library,Executable}TargetGenerator: each group of rule
+        // commands gets its own CreateCDCommand(current binary dir, top
+        // binary dir); custom commands get theirs inside AppendCustomCommand.
+        let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
+        let home_binary = self.ctx.interp.home_binary.clone();
         if target.kind == TargetKind::StaticLibrary {
-            commands.push(format!(
-                "$(CMAKE_COMMAND) -P {}",
-                shell_path(
-                    self.ctx,
-                    &format!("{support_rel_cur}/cmake_clean_target.cmake")
-                )
+            commands.extend(create_cd_commands(
+                self.ctx,
+                vec![format!(
+                    "$(CMAKE_COMMAND) -P {}",
+                    shell_path(
+                        self.ctx,
+                        &format!("{support_rel_cur}/cmake_clean_target.cmake")
+                    )
+                )],
+                &target_dir,
+                &home_binary,
             ));
-            if dir != 0 && !flavor().unix_cd {
-                let target_dir = shell_path(self.ctx, &self.ctx.interp.makefiles[dir].binary_dir);
-                let home = shell_path(self.ctx, &self.ctx.interp.home_binary);
-                commands.push(format!("cd {home}"));
-                commands.push(format!("cd {target_dir}"));
-            }
         }
         for stage in [CustomCommandKind::PreBuild, CustomCommandKind::PreLink] {
             for command in target
@@ -2993,21 +3048,23 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 {
                     commands.push(format!("@{}", self.echo(comment, "--blue --bold", None)));
                 }
-                commands.extend(self.custom_command_lines(
-                    &evaluated,
-                    target,
-                    &self.ctx.interp.makefiles[dir].binary_dir,
-                ));
+                commands.extend(self.custom_command_lines(&evaluated, target, &home_binary));
             }
         }
-        if flavor().use_link_script {
-            commands.push(format!(
+        let link_group = if flavor().use_link_script {
+            vec![format!(
                 "$(CMAKE_COMMAND) -E cmake_link_script {} --verbose=$(VERBOSE)",
                 shell_path(self.ctx, &link_script)
-            ));
+            )]
         } else {
-            commands.extend(link_commands);
-        }
+            link_commands
+        };
+        commands.extend(create_cd_commands(
+            self.ctx,
+            link_group,
+            &target_dir,
+            &home_binary,
+        ));
         if names.output != names.real && !target.is_framework_on_apple() {
             let symlink_rule = if target.kind == TargetKind::Executable {
                 "cmake_symlink_executable"
@@ -3024,15 +3081,17 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 ),
             );
             let output = shell_path(self.ctx, &maybe_relative_cur(self.ctx, dir, &output_full));
-            if target.kind == TargetKind::Executable {
-                commands.push(format!(
-                    "$(CMAKE_COMMAND) -E {symlink_rule} {real} {output}"
-                ));
+            let symlink = if target.kind == TargetKind::Executable {
+                format!("$(CMAKE_COMMAND) -E {symlink_rule} {real} {output}")
             } else {
-                commands.push(format!(
-                    "$(CMAKE_COMMAND) -E {symlink_rule} {real} {so} {output}"
-                ));
-            }
+                format!("$(CMAKE_COMMAND) -E {symlink_rule} {real} {so} {output}")
+            };
+            commands.extend(create_cd_commands(
+                self.ctx,
+                vec![symlink],
+                &target_dir,
+                &home_binary,
+            ));
         }
         for command in target
             .custom_commands
@@ -3047,21 +3106,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             {
                 commands.push(format!("@{}", self.echo(comment, "--blue --bold", None)));
             }
-            commands.extend(self.custom_command_lines(
-                &evaluated,
-                target,
-                &self.ctx.interp.makefiles[dir].binary_dir,
-            ));
-        }
-        if dir != 0 {
-            let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
-            commands = create_cd_commands(
-                self.ctx,
-                commands,
-                &target_dir,
-                &self.ctx.interp.home_binary,
-                1,
-            );
+            commands.extend(self.custom_command_lines(&evaluated, target, &home_binary));
         }
         write_make_rule(out, None, &target_rel_top, &depends, &commands, false);
         if output_full != target_full {
@@ -3575,7 +3620,6 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 .binary_dir
                 .clone(),
             &self.ctx.interp.home_binary,
-            0,
         );
         write_make_rule(out, None, &clean, &[], &commands, true);
         let dep_target = format!("{support_rel_top}/depend");
@@ -4305,7 +4349,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 utility_commands.extend(self.custom_command_lines(
                     &evaluated,
                     target,
-                    &self.ctx.interp.makefiles[dir].binary_dir,
+                    &self.ctx.interp.home_binary,
                 ));
             }
         }
@@ -5477,7 +5521,6 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 commands,
                 &self.ctx.interp.home_binary,
                 &cur_binary,
-                0,
             )
         };
         let mut all_commands = vec![

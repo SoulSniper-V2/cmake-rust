@@ -20,6 +20,37 @@ runs.  No stable creation/name/link ordering can reproduce all observed oracle
 layouts; these cases remain documented as layout-sensitive rather than being
 hidden by a fixture-specific normalization.
 
+## LLVM Unix Makefiles sweep fixes (2026-12-01)
+
+A Unix Makefiles sweep of LLVM 20.1.8 (all projects, Debug, shared libs;
+46145 files) and the runtimes build (libunwind, libcxxabi, libcxx,
+compiler-rt; 3053 files) against the oracle found three generator gaps:
+
+- Link and utility rules now apply `CreateCDCommand` per command group as
+  `cmMakefile{Library,Executable,Utility}TargetGenerator` do: COMMENT echoes
+  stay unprefixed, each pre-build/pre-link/post-build command changes into
+  its working directory relative to the top binary directory, and no
+  command gets two `cd`s.  Previously a subdirectory target's post-build
+  comment became `cd <dir> && @cmake ...`, which fails at build time.
+  Fixture: `makefiles/subdir_target_commands`.
+- `GenerateCustomRuleFile` under CMP0113 NEW writes an empty `.PHONY` rule
+  for each SYMBOLIC dependency (ExternalProject `BUILD_ALWAYS` stamps), and
+  `WriteMakeRule` checks outputs for SYMBOLIC when the generator needs the
+  mark (Watcom), skipping the rule hash for symbolic rules.  Fixture:
+  `makefiles/symbolic_depends_cmp0113`.
+- Targets are generated in `GetLocalGeneratorTargetsInOrder` order: the
+  global `ComputeTargetOrder` post-order over all directories, not a
+  per-directory walk.  Fixture: `makefiles/global_target_order`.
+
+After the fixes the runtimes tree differs only in `CMakeRuleHashes.txt`.
+All 2455 differing hashes are for rules that invoke the (differently
+located) cmake binary, and all 70 matching ones are for rules that do not.
+The all-projects tree also differs in `Makefile2` and
+`compile_commands.json`.  Both follow upstream's pointer-ordered
+`cmTargetDependSet`: the compile database has the same 7458 entries, with
+13 moved, all from one target that also appears in the reordered
+`Makefile2` lines.
+
 ## Part 12 batch 1: generation order, try-compile fidelity, and self-configure parity
 
 Unix Makefiles generation now follows `cmGlobalGenerator::Generate`'s
