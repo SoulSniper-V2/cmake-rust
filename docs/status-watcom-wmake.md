@@ -35,5 +35,5 @@ Rebased onto main with the Swift and DEPRECATION-frequency work and
 re-measured with the pinned oracle: Watcom WMake projdiff 14/14, RunCMake
 Watcom lane 262/262 in the same 7 suites (`conformance/watcom-u3`), and the
 standard lanes 6287/6287 Ninja (`full-u3`) and 5567/5567 Unix Makefiles
-(`make-u3`).  The same counts were re-measured on `180c499` (`watcom-dv2`,
-`full-dv2`, `make-dv2`); the `u3` evidence trees have been pruned.
+(`make-u3`).  The same counts were re-measured on `6c1bd23` (`watcom-dv8`,
+`full-dv8`, `make-dv8`); older evidence trees have been pruned.
