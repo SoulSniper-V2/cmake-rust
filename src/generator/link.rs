@@ -330,7 +330,7 @@ pub(crate) fn swift_dependency_module_dirs(
     ctx: &GenCtx,
     head: &Target,
     config: &str,
-) -> Vec<(String, Vec<String>)> {
+) -> Vec<(String, Vec<String>, Vec<crate::messages::Frame>)> {
     let query = Query {
         compile_usage: true,
         ..Query::new(ctx, config, "")
@@ -374,7 +374,7 @@ pub(crate) fn swift_dependency_module_dirs(
                 });
             }
         }
-        result.push((item.text.to_string(), dirs));
+        result.push((item.text.to_string(), dirs, item.backtrace.to_vec()));
     }
     result
 }

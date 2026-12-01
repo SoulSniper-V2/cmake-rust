@@ -35,13 +35,14 @@ Current evidence:
   (`/tmp/swift-rc-related`). The two LinkerSelection failures are the
   pre-existing `$<LINK_LANGUAGE:...>`/LINKER_TYPE context rejection in
   CustomLinkerType, not a Swift generation mismatch.
+- `swift_fileapi` projdiff case: 1/1 passed, including the codemodel
+  backtrace of linked-target Swift module include directories.
 - `swift_unix_makefiles_unsupported` projdiff case: 1/1 passed; both sides
   emit the upstream `Swift language not supported by "Unix Makefiles"
   generator` error.
 
 Remaining validation:
 
-- Run the full standard gates and both complete projdiff lanes.
-- Verify the Unix Makefiles unsupported-Swift diagnostic explicitly.
+- Finish repeat-stability and final full-gate evidence on the last commit.
 - Decide whether the README known-gap entry can be removed only after the
   full evidence above is stable.

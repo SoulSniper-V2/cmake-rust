@@ -279,14 +279,15 @@ impl Flags<'_, '_> {
             return items;
         }
         let mut items = items;
-        for (link, dirs) in
+        for (link, dirs, backtrace) in
             super::link::swift_dependency_module_dirs(self.ctx, self.target, self.config)
         {
+            let backtrace = (!backtrace.is_empty()).then(|| self.ctx.intern_backtrace(backtrace));
             for dir in dirs {
                 items.push(crate::genex::UsageItem {
                     value: dir,
                     link_item: Some(link.clone()),
-                    backtrace: None,
+                    backtrace,
                     system: false,
                     raw: false,
                 });
