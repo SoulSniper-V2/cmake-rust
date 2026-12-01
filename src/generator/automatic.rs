@@ -6,7 +6,7 @@ use crate::util::relative_path;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use super::ctx::GenCtx;
+use super::ctx::{Caches, GenCtx, with_shared_caches};
 use super::module_support::ModuleSupport;
 use super::pch;
 use super::target as gt;
@@ -36,6 +36,18 @@ struct Changes {
     pch_pdb_copies: Vec<(String, String, String, Vec<&'static str>)>,
 }
 
+impl Changes {
+    fn is_empty(&self) -> bool {
+        self.add_sources.is_empty()
+            && self.source_props.is_empty()
+            && self.unity_batched.is_empty()
+            && self.target_appends.is_empty()
+            && self.errors.is_empty()
+            && self.pch_object_outputs.is_empty()
+            && self.pch_pdb_copies.is_empty()
+    }
+}
+
 /// `cmTarget::CanCompileSources`.
 fn can_compile_sources(target: &Target) -> bool {
     !target.imported
@@ -49,20 +61,14 @@ fn can_compile_sources(target: &Target) -> bool {
         )
 }
 
-pub fn add_automatic_sources(interp: &mut Interp) -> bool {
-    let any_unity = interp
-        .ext
-        .targets
-        .values()
-        .any(|t| can_compile_sources(t) && is_on_opt(t.props.get("UNITY_BUILD")));
-    let any_pch = interp.ext.targets.values().any(|t| {
-        t.props.contains("PRECOMPILE_HEADERS")
-            || t.props.contains("INTERFACE_PRECOMPILE_HEADERS")
-            || t.props.contains("PRECOMPILE_HEADERS_REUSE_FROM")
-    });
-    if !any_unity && !any_pch {
-        return false;
-    }
+/// `cmGlobalGenerator::AddAutomaticSources`.  Every target that can compile
+/// sources goes through `AddUnityBuild` and `AddPchDependencies`, whose
+/// `GetSourceFiles` calls compute (and diagnose) the sources whenever an
+/// earlier `AddSource` cleared them, even for targets without precompiled
+/// headers.  The caller ends the epoch with `ClearSourcesCache` and
+/// `ClearLinkInterfaceCache` on every target.  Returns whether any step
+/// changed a target or source, or issued a diagnostic.
+pub fn add_automatic_sources(interp: &mut Interp, caches: &mut Caches) -> bool {
     let mut keys = Vec::new();
     for mf in &interp.makefiles {
         for key in &mf.targets {
@@ -76,38 +82,54 @@ pub fn add_automatic_sources(interp: &mut Interp) -> bool {
             .props
             .contains("PRECOMPILE_HEADERS_REUSE_FROM")
     };
-    for key in &keys {
-        if any_unity && is_on_opt(interp.ext.targets[key].props.get("UNITY_BUILD")) {
-            let changes = {
-                let ctx = GenCtx::new(interp);
-                add_unity_build(&ctx, &ctx.interp.ext.targets[key])
-            };
-            apply(interp, key, changes);
+    // Each step computes with the targets' persistent generation caches and
+    // reports its diagnostics as it goes, like the cmGeneratorTarget calls
+    // made by cmLocalGenerator::AddUnityBuild and AddPchDependencies.
+    fn step(
+        interp: &mut Interp,
+        caches: &mut Caches,
+        key: &str,
+        compute: impl FnOnce(&GenCtx, &Target) -> Changes,
+    ) -> bool {
+        let (changes, diagnostics) = with_shared_caches(interp, caches, |ctx| {
+            let changes = compute(ctx, &ctx.interp.ext.targets[key]);
+            (changes, ctx.errors.take())
+        });
+        let changed = !diagnostics.is_empty() || !changes.is_empty();
+        super::issue_diagnostics(interp, diagnostics);
+        apply(interp, caches, key, changes);
+        changed
+    }
+    fn pch_step(interp: &mut Interp, caches: &mut Caches, key: &str) -> bool {
+        let configs = with_shared_caches(interp, caches, |ctx| ctx.configs.clone());
+        let mut virtual_sources = Vec::new();
+        let mut changed = false;
+        for config in &configs {
+            changed |= step(interp, caches, key, |ctx, target| {
+                add_pch_dependencies(ctx, target, config, &mut virtual_sources)
+            });
         }
-        if any_pch && !reuses(interp, key) {
-            let changes = {
-                let ctx = GenCtx::new(interp);
-                add_pch_dependencies(&ctx, &ctx.interp.ext.targets[key])
-            };
-            apply(interp, key, changes);
+        changed
+    }
+    let mut changed = false;
+    for key in &keys {
+        if is_on_opt(interp.ext.targets[key].props.get("UNITY_BUILD")) {
+            changed |= step(interp, caches, key, add_unity_build);
+        }
+        if !reuses(interp, key) {
+            changed |= pch_step(interp, caches, key);
         }
     }
     // Targets that reuse a PCH from an above-handled target.
-    if any_pch {
-        for key in &keys {
-            if reuses(interp, key) {
-                let changes = {
-                    let ctx = GenCtx::new(interp);
-                    add_pch_dependencies(&ctx, &ctx.interp.ext.targets[key])
-                };
-                apply(interp, key, changes);
-            }
+    for key in &keys {
+        if reuses(interp, key) {
+            changed |= pch_step(interp, caches, key);
         }
     }
-    true
+    changed
 }
 
-fn apply(interp: &mut Interp, key: &str, changes: Changes) {
+fn apply(interp: &mut Interp, caches: &mut Caches, key: &str, changes: Changes) {
     let dir = interp.ext.targets[key].makefile;
     for (backtrace, message) in changes.errors {
         interp.issue_at(
@@ -135,13 +157,21 @@ fn apply(interp: &mut Interp, key: &str, changes: Changes) {
         target.props.append(&name, &value, as_string);
     }
     target.unity_batched.extend(changes.unity_batched);
+    let sources_added = !changes.add_sources.is_empty();
     for (path, before) in changes.add_sources {
         // cmTarget::AddSource: only if no entry already names the file.
+        // The generator target's AddSource inserts unconditionally, so a
+        // source prepended again (by a later configuration) moves to the
+        // front, while a source appended again keeps its first position.
         let existing = target.props.get("SOURCES").unwrap_or_default();
         let present = expand_list(existing, false)
             .iter()
             .any(|entry| entry == &path || collapse_full_path(entry, "") == path);
-        if !present {
+        if present {
+            if before {
+                target.move_entry_to_front("SOURCES", &path);
+            }
+        } else {
             // Sources injected at generate time carry the makefile's
             // persistent file-scope frame (cmLocalGenerator::DirectoryBacktrace).
             let makefile = &interp.makefiles[target.makefile];
@@ -157,25 +187,33 @@ fn apply(interp: &mut Interp, key: &str, changes: Changes) {
             target.insert_entry("SOURCES", &path, &backtrace, before);
         }
     }
+    // cmGeneratorTarget::AddSource ends with ClearSourcesCache.
+    if sources_added {
+        with_shared_caches(interp, caches, |ctx| {
+            gt::clear_sources_cache(ctx, &ctx.interp.ext.targets[key]);
+        });
+    }
     for (config, language, reuse_name, extensions) in &changes.pch_pdb_copies {
         copy_pch_compile_pdb(interp, key, config, language, reuse_name, extensions);
     }
     if changes.pch_object_outputs.is_empty() {
         return;
     }
-    let outputs: Vec<(String, String)> = {
-        let ctx = GenCtx::new(interp);
-        let target = &ctx.interp.ext.targets[key];
-        changes
-            .pch_object_outputs
-            .iter()
-            .map(|(source, config, language, arch)| {
-                let ctx = ctx.for_config(config);
-                let pch_file = pch::pch_file(&ctx, target, config, language, arch);
-                (source.clone(), format!("$<$<CONFIG:{config}>:{pch_file}>"))
-            })
-            .collect()
-    };
+    let (outputs, diagnostics): (Vec<(String, String)>, _) =
+        with_shared_caches(interp, caches, |ctx| {
+            let target = &ctx.interp.ext.targets[key];
+            let outputs = changes
+                .pch_object_outputs
+                .iter()
+                .map(|(source, config, language, arch)| {
+                    let ctx = ctx.for_config(config);
+                    let pch_file = pch::pch_file(&ctx, target, config, language, arch);
+                    (source.clone(), format!("$<$<CONFIG:{config}>:{pch_file}>"))
+                })
+                .collect();
+            (outputs, ctx.errors.take())
+        });
+    super::issue_diagnostics(interp, diagnostics);
     for (path, value) in outputs {
         let source = crate::commands::target::get_or_create_source(interp, dir, &path);
         source.props.append("OBJECT_OUTPUTS", &value, false);
@@ -241,21 +279,28 @@ fn pch_object_sources(
     result
 }
 
-fn add_pch_dependencies(ctx: &GenCtx, target: &Target) -> Changes {
+/// One configuration of `cmLocalGenerator::AddPchDependencies`.  Its
+/// `AddSource` calls clear the target's sources cache before the next
+/// configuration's `GetSourceFiles`, so the caller applies each
+/// configuration's changes before computing the next.  `virtual_sources`
+/// carries the PCH sources added so far for `GetPchFile`'s object naming.
+fn add_pch_dependencies(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    virtual_sources: &mut Vec<gt::SourceInfo>,
+) -> Changes {
     let mut changes = Changes::default();
-    let mut virtual_sources = Vec::new();
-    for config in &ctx.configs {
-        let ctx = ctx.for_config(config);
-        let sources = pch_sources_with_virtual(&ctx, target, config, &virtual_sources);
-        add_pch_dependencies_for_config(
-            &ctx,
-            target,
-            config,
-            &sources,
-            &mut virtual_sources,
-            &mut changes,
-        );
-    }
+    let ctx = ctx.for_config(config);
+    let sources = pch_sources_with_virtual(&ctx, target, config, virtual_sources);
+    add_pch_dependencies_for_config(
+        &ctx,
+        target,
+        config,
+        &sources,
+        virtual_sources,
+        &mut changes,
+    );
     // cmGeneratorTarget::AddSource inserts its entries unconditionally: the
     // last prepended and the first appended one of each source takes effect.
     let mut seen = HashSet::new();

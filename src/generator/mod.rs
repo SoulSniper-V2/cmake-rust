@@ -252,16 +252,15 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     // generation report theirs.
     let epoch_diagnosed = autogen_probe_diagnosed || !module_diagnostics.is_empty();
     issue_diagnostics(interp, module_diagnostics);
-    // cmGlobalGenerator::AddAutomaticSources: unity builds and PCH.
-    let automatic_sources_changed = automatic::add_automatic_sources(interp);
+    // cmGlobalGenerator::AddAutomaticSources: unity builds and PCH.  It
+    // ends with ClearSourcesCache and ClearLinkInterfaceCache on every
+    // target, so generation evaluates (and diagnoses) sources and link
+    // interfaces afresh.  The epoch is kept only when recomputation could
+    // not differ: no step mutated a target and no cached computation of the
+    // epoch issued a diagnostic (see docs/performance.md).
+    let automatic_sources_changed =
+        automatic::add_automatic_sources(interp, &mut generation_caches);
     if automatic_sources_changed || module_targets_changed || epoch_diagnosed {
-        // AddAutomaticSources ends with ClearSourcesCache on every target, so
-        // the sources computed by synthetic-target discovery are evaluated (and
-        // diagnosed) afresh by generation.  This invalidation is also required
-        // whenever the intervening module-finalization step mutated targets or
-        // when cached computations (from the AUTOGEN probe on) emitted
-        // diagnostics: upstream recomputation would diagnose the same inputs
-        // again after the cache epoch ends.
         interp.ext.computed_sources.borrow_mut().clear();
         let target_keys: Vec<String> = interp.ext.targets.keys().cloned().collect();
         generation_caches.clear_target_caches(interp, &target_keys);
@@ -601,7 +600,7 @@ fn expand_output_genex(
 /// Without the experimental gate upstream fails generation silently
 /// (`return {};`), which is mirrored.
 /// Reports diagnostics a generation context collected.
-fn issue_diagnostics(interp: &mut Interp, diagnostics: Vec<ctx::Diagnostic>) {
+pub(super) fn issue_diagnostics(interp: &mut Interp, diagnostics: Vec<ctx::Diagnostic>) {
     for diagnostic in diagnostics {
         match diagnostic {
             ctx::Diagnostic::Message(kind, backtrace, message) => {

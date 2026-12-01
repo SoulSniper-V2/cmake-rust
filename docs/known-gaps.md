@@ -126,7 +126,8 @@ deprecated static library `dep`.
 | executable PRIVATE link | 7 / 7, order | 15 / 15, order | 7 / 7, order |
 | shared PRIVATE / static PRIVATE | 7 / 7, 8 / 8 | 15 / 15, 18 / 18 | 7 / 7, 8 / 8 |
 | `$<LINK_ONLY:>` / `$<COMPILE_ONLY:>` | 7 / 7, 3 / 3 | 15 / 15, 7 / 7 | 7 / 7, 3 / 3 |
-| unity build of the consumer | **9 / 7** | **19 / 15** | **9 / 7** |
+| unity build of the consumer | 9 / 9, order | 19 / 19, order | 9 / 9, order |
+| unity, PCH, PCH-reuse and plain consumers | 31 / 31, order | 75 / 75, order | 31 / 31, order |
 
 The fixes that closed the earlier differences: the AUTOGEN compile-language
 probe now computes with the persistent generation caches (its
@@ -135,11 +136,15 @@ computation runs target by target and then configuration by configuration
 like `cmLocalGenerator::ComputeTargetCompileFeatures`, its diagnostics are
 issued before `TraceDependencies` reports its own, and export generation
 computes `GetCustomTransitiveProperties(config, Interface)` from the
-memoized link interface closure for link and compile usage.  Fixtures:
-`link/deprecation_frequency`, `export/custom_transitive_interface`.
-
-The unity-build shape still misses two resolutions per configuration in the
-`AddAutomaticSources` epoch.
+memoized link interface closure for link and compile usage.
+`AddAutomaticSources` now runs for every target that can compile sources
+(not only when some target uses unity builds or precompiled headers) with
+the persistent caches: each `AddSource` clears that target's sources cache,
+`AddPchDependencies` applies each configuration's sources before computing
+the next configuration, and the epoch always ends by clearing every
+target's sources and link-interface caches.  Fixtures:
+`link/deprecation_frequency`, `link/deprecation_unity_pch`,
+`export/custom_transitive_interface`.
 
 More surgical oracle data points from earlier probing (single-config,
 deprecated target is a static library in all cases): executable PRIVATE 7,

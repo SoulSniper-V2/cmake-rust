@@ -765,6 +765,34 @@ impl Target {
         );
     }
 
+    /// Moves the entry of `prop` that is exactly `value` to the front, as a
+    /// generator-level `AddSource(value, true)` of an existing source does
+    /// (its new first entry wins when sources are collected).  False when
+    /// no such entry exists.
+    pub fn move_entry_to_front(&mut self, prop: &str, value: &str) -> bool {
+        let Some(entries) = self.provenance.get_mut(prop) else {
+            return false;
+        };
+        let joined = |entries: &[(String, Vec<Frame>)]| {
+            entries
+                .iter()
+                .map(|(value, _)| value.as_str())
+                .collect::<Vec<_>>()
+                .join(";")
+        };
+        if self.props.get(prop) != Some(joined(entries).as_str()) {
+            return false;
+        }
+        let Some(at) = entries.iter().position(|(entry, _)| entry == value) else {
+            return false;
+        };
+        let entry = entries.remove(at);
+        entries.insert(0, entry);
+        let value = joined(entries);
+        self.props.set(prop, value);
+        true
+    }
+
     pub fn add_utility_dependency(&mut self, name: &str, backtrace: &[Frame]) {
         self.add_utility_dependency_shared(name, &Rc::new(backtrace.to_vec()));
     }
