@@ -789,3 +789,20 @@ Three-run medians, oracle and candidate alternating on an idle host:
 Ninja generation is now at parity with the oracle, and Unix Makefiles
 generation is within about 3%.  Fresh-configure wall time and peak RSS are
 below the oracle's for both generators.
+
+### No-change reconfigure on LLVM (2026-12-01)
+
+The same LLVM all-projects configuration as above, with `cmake .` run three
+times in an existing build tree.  The candidate is `c2c4ae6`; medians:
+
+| measurement | oracle | candidate |
+|---|---:|---:|
+| Ninja reconfigure wall | 9.6 s | 9.5 s |
+| Ninja CMake-reported configuring / generating | 3.7 s / 5.3 s | 4.3 s / 5.1 s |
+| Ninja peak RSS | 819 MiB | 524 MiB |
+| Unix Makefiles reconfigure wall | 16.7 s | 16.7 s |
+| Unix Makefiles CMake-reported configuring / generating | 8.4 s / 7.9 s | 8.0 s / 8.0 s |
+| Unix Makefiles peak RSS | 592 MiB | 521 MiB |
+
+The earlier 1.63x no-change reconfigure gap (LLVM + clang, Ninja) is closed.
+The Ninja reconfigure's configure step remains about 0.6 s slower.
