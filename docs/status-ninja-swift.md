@@ -29,10 +29,18 @@ Current evidence:
   scenario produced the expected compile failure in both oracle and
   candidate, and the repeated suite passed. This needs repeat-stability
   evidence before the gap is called closed.
+- Related audited Ninja-lane suites with registered Swift options:
+  CompileWarningAsError 21/21, CheckCompilerFlag 8/8,
+  CheckSourceCompiles 9/9, LinkerSelection 4/6
+  (`/tmp/swift-rc-related`). The two LinkerSelection failures are the
+  pre-existing `$<LINK_LANGUAGE:...>`/LINKER_TYPE context rejection in
+  CustomLinkerType, not a Swift generation mismatch.
+- `swift_unix_makefiles_unsupported` projdiff case: 1/1 passed; both sides
+  emit the upstream `Swift language not supported by "Unix Makefiles"
+  generator` error.
 
 Remaining validation:
 
-- Score the other RunCMake suites whose registered options mention Swift.
 - Run the full standard gates and both complete projdiff lanes.
 - Verify the Unix Makefiles unsupported-Swift diagnostic explicitly.
 - Decide whether the README known-gap entry can be removed only after the
