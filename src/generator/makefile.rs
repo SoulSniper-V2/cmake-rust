@@ -217,8 +217,11 @@ fn response_path(ctx: &GenCtx<'_>, path: &str, use_watcom_quote: bool) -> String
     crate::outconv::escape_for_shell(&crate::cache::convert_to_unix_slashes(path), flags)
 }
 
-fn maybe_relative_top(ctx: &GenCtx<'_>, path: &str) -> String {
-    custom::maybe_relative_to(ctx, 0, &ctx.interp.home_binary, path)
+fn maybe_relative_top(ctx: &GenCtx<'_>, makefile: usize, path: &str) -> String {
+    // cmOutputConverter::MaybeRelativeToTopBinDir uses the relative-path
+    // tops of the current directory's local generator, with the top-level
+    // binary directory as the local path.
+    custom::maybe_relative_to(ctx, makefile, &ctx.interp.home_binary, path)
 }
 
 fn maybe_relative_cur(ctx: &GenCtx<'_>, dir: usize, path: &str) -> String {
@@ -1527,7 +1530,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let codegen = format!("{support_rel_top}/codegen");
         let codegen_depends: Vec<String> = codegen_outputs
             .iter()
-            .map(|output| self.top_rule_path(output))
+            .map(|output| self.top_rule_path(dir, output))
             .collect();
         write_make_rule(&mut build, None, &codegen, &codegen_depends, &[], true);
         let mut mac_content_folders = BTreeSet::new();
@@ -1739,7 +1742,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                             util::collapse_full_path(&format!("{binary}/{dir_value}"), "")
                         };
                         let support = gt::support_directory(self.ctx, target);
-                        let support_rel = maybe_relative_top(self.ctx, &support);
+                        let support_rel = maybe_relative_top(self.ctx, target.makefile, &support);
                         let safe = safe_object_file_name(&support_rel);
                         let fixes = util::collapse_full_path(
                             &format!("{dir}/{safe}/{}.yaml", source.object_name),
@@ -1816,12 +1819,12 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
         // cmMakefileTargetGenerator::WriteObjectDependRules: the source,
         // then its OBJECT_DEPENDS; PCH and ISPC headers follow.
-        depends.push(self.top_rule_path(&source.path));
+        depends.push(self.top_rule_path(dir, &source.path));
         if let Some(object_deps) = self.source_prop(target, &source.path, "OBJECT_DEPENDS") {
             depends.extend(
                 util::expand_list(&object_deps, false)
                     .iter()
-                    .map(|dep| self.top_rule_path(dep)),
+                    .map(|dep| self.top_rule_path(dir, dep)),
             );
         }
         let ispc_header = if source.language == "ISPC" {
@@ -1855,7 +1858,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     arch,
                 );
                 if !header.is_empty() {
-                    depends.push(self.top_rule_path(&header));
+                    depends.push(self.top_rule_path(dir, &header));
                     impl_depends.add(
                         &source.language,
                         &object_full,
@@ -1872,14 +1875,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         arch,
                     );
                     if !file.is_empty() {
-                        depends.push(self.top_rule_path(&file));
+                        depends.push(self.top_rule_path(dir, &file));
                     }
                 }
             }
         }
         if source.language != "ISPC" {
             for header in super::ispc::generated_headers(self.ctx, target, &self.ctx.config) {
-                depends.push(self.top_rule_path(&header));
+                depends.push(self.top_rule_path(dir, &header));
             }
         }
         let depinfo = if source_compiler_depends {
@@ -2384,13 +2387,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         Some((dir, index))
     }
 
-    fn top_rule_path(&self, path: &str) -> String {
-        if util::is_full_path(path)
-            && let Ok(rel) = Path::new(path).strip_prefix(&self.ctx.interp.home_binary)
-        {
-            return rel.to_string_lossy().replace('\\', "/");
-        }
-        path.to_owned()
+    fn top_rule_path(&self, dir: usize, path: &str) -> String {
+        // cmLocalUnixMakefileGenerator3::WriteMakeRule applies
+        // MaybeRelativeToTopBinDir to rule outputs and dependencies.
+        maybe_relative_top(self.ctx, dir, path)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2464,14 +2464,17 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
             let depends: Vec<String> = real_depends
                 .iter()
-                .map(|dep| self.top_rule_path(dep))
+                .map(|dep| self.top_rule_path(dir, dep))
                 .collect();
             let mut commands = Vec::new();
             let comment = evaluated.description(self.ctx, target.makefile, "");
             if !comment.is_empty() {
                 let progress = self.add_progress_file(
                     target,
-                    self.top_rule_path(evaluated.outputs.first().map(String::as_str).unwrap_or("")),
+                    self.top_rule_path(
+                        dir,
+                        evaluated.outputs.first().map(String::as_str).unwrap_or(""),
+                    ),
                 );
                 commands.push(format!(
                     "@{}",
@@ -2503,11 +2506,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                             .is_some_and(is_on)
                     })
             };
-            let first = self.top_rule_path(&evaluated.outputs[0]);
+            let first = self.top_rule_path(dir, &evaluated.outputs[0]);
             let mut symbolic = output_symbolic(&evaluated.outputs[0]);
             write_make_rule(out, None, &first, &depends, &commands, symbolic);
             for output in evaluated.outputs.iter().skip(1) {
-                let extra = self.top_rule_path(output);
+                let extra = self.top_rule_path(dir, output);
                 let extra_symbolic = output_symbolic(output);
                 symbolic = symbolic && extra_symbolic;
                 let touch = if extra_symbolic {
@@ -2540,7 +2543,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         .source_prop(target, dep, "SYMBOLIC")
                         .is_some_and(|value| is_on(&value))
                     {
-                        write_make_rule(out, None, &self.top_rule_path(dep), &[], &[], true);
+                        write_make_rule(out, None, &self.top_rule_path(dir, dep), &[], &[], true);
                     }
                 }
             }
@@ -2550,8 +2553,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     "{:x}",
                     <md5::Md5 as md5::Digest>::digest(hash_content.as_bytes())
                 );
-                self.rule_hashes
-                    .insert(maybe_relative_top(self.ctx, &evaluated.outputs[0]), hash);
+                self.rule_hashes.insert(
+                    maybe_relative_top(self.ctx, dir, &evaluated.outputs[0]),
+                    hash,
+                );
             }
             for (language, file) in &command_implicit_depends {
                 let obj = util::collapse_full_path(
@@ -2744,7 +2749,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 );
                 let output_full = format!("{}/{}", macdir, util::filename_name(&source.path));
                 clean_files.push(maybe_relative_cur(self.ctx, target.makefile, &output_full));
-                let output = maybe_relative_top(self.ctx, &output_full);
+                let output = maybe_relative_top(self.ctx, target.makefile, &output_full);
                 let echo_text = format!("Copying OS X content {output}");
                 let copy = if Path::new(&source.path).is_dir() {
                     "copy_directory"
@@ -2876,7 +2881,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         depends.extend(
             externals
                 .iter()
-                .map(|object| maybe_relative_top(self.ctx, object)),
+                .map(|object| maybe_relative_top(self.ctx, dir, object)),
         );
         depends.push(format!("{support_rel_top}/build.make"));
         if flags::link_dependency_file(self.ctx, target, language).is_some() {
@@ -2886,7 +2891,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             device_line
                 .depends
                 .iter()
-                .map(|path| maybe_relative_top(self.ctx, path)),
+                .map(|path| maybe_relative_top(self.ctx, dir, path)),
         );
         if let Some(mdi) = gt::module_definition_info(self.ctx, target, &config) {
             depends.extend(mdi.sources.iter().map(|source| (*source).to_owned()));
@@ -2895,13 +2900,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             gt::sources(self.ctx, target, &config)
                 .iter()
                 .filter(|source| source.kind == SourceKind::Manifest)
-                .map(|source| maybe_relative_top(self.ctx, &source.path)),
+                .map(|source| maybe_relative_top(self.ctx, dir, &source.path)),
         );
         depends.extend(
             device_line
                 .link_depends
                 .iter()
-                .map(|path| maybe_relative_top(self.ctx, path)),
+                .map(|path| maybe_relative_top(self.ctx, dir, path)),
         );
 
         let response_flag = makefile_device_response_flag(self.ctx, target);
@@ -3186,12 +3191,16 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let target_full = gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, true);
         let output_full = gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, false);
         let target_rel_cur = maybe_relative_cur(self.ctx, dir, &target_full);
-        let target_rel_top = maybe_relative_top(self.ctx, &target_full);
+        let target_rel_top = maybe_relative_top(self.ctx, dir, &target_full);
         let mut depends: Vec<String> = objects
             .iter()
             .map(|o| format!("{}{}", home_relative_output_path(self.ctx, dir), o))
             .collect();
-        depends.extend(externals.iter().map(|o| maybe_relative_top(self.ctx, o)));
+        depends.extend(
+            externals
+                .iter()
+                .map(|o| maybe_relative_top(self.ctx, dir, o)),
+        );
         depends.push(format!("{support_rel_top}/build.make"));
         let line = if target.kind == TargetKind::StaticLibrary {
             super::link::LinkLine::default()
@@ -3231,7 +3240,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             if flags::link_dependency_file(self.ctx, target, &language).is_some() {
                 depends.push(format!("{support_rel_top}/compiler_depend.ts"));
             }
-            depends.extend(line.depends.iter().map(|p| maybe_relative_top(self.ctx, p)));
+            depends.extend(
+                line.depends
+                    .iter()
+                    .map(|p| maybe_relative_top(self.ctx, dir, p)),
+            );
         }
         if let Some(device_object) = &device_link_object {
             depends.push(format!(
@@ -3247,19 +3260,19 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             gt::sources(self.ctx, target, &config)
                 .iter()
                 .filter(|source| source.kind == SourceKind::Manifest)
-                .map(|source| maybe_relative_top(self.ctx, &source.path)),
+                .map(|source| maybe_relative_top(self.ctx, dir, &source.path)),
         );
         if target.kind == TargetKind::StaticLibrary {
             depends.extend(
                 super::link::link_depends(self.ctx, target, &config, &language)
                     .iter()
-                    .map(|path| maybe_relative_top(self.ctx, path)),
+                    .map(|path| maybe_relative_top(self.ctx, dir, path)),
             );
         } else {
             depends.extend(
                 line.link_depends
                     .iter()
-                    .map(|path| maybe_relative_top(self.ctx, path)),
+                    .map(|path| maybe_relative_top(self.ctx, dir, path)),
             );
         }
         let libraries_text = makefile_link_libraries(&line);
@@ -3399,7 +3412,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     continue;
                 }
                 let full = format!("{directory}/{artifact}");
-                let rel = maybe_relative_top(self.ctx, &full);
+                let rel = maybe_relative_top(self.ctx, dir, &full);
                 // Libraries write their names as extra outputs of one
                 // WriteMakeRule (touch_nocreate, MaybeRelativeToTopBinDir);
                 // cmMakefileExecutableTargetGenerator writes the symlink name
@@ -3430,7 +3443,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 "build"
             }
         );
-        let output_driver = maybe_relative_top(self.ctx, &output_full);
+        let output_driver = maybe_relative_top(self.ctx, dir, &output_full);
         let mut driver_depends = vec![output_driver];
         let mut extra_files = extra_files.to_vec();
         extra_files.sort();
@@ -3883,6 +3896,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         custom_outputs: &[String],
         out: &mut String,
     ) {
+        let dir = target.makefile;
         let clean = format!("{support_rel_top}/clean");
         let command = format!(
             "$(CMAKE_COMMAND) -P {}",
@@ -3900,7 +3914,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let dep_target = format!("{support_rel_top}/depend");
         let mut depend_inputs: Vec<String> = custom_outputs
             .iter()
-            .map(|output| self.top_rule_path(output))
+            .map(|output| self.top_rule_path(dir, output))
             .collect();
         depend_inputs.sort();
         depend_inputs.dedup();
@@ -4123,7 +4137,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     let _ = writeln!(
                         out,
                         "  \"{}\"",
-                        escape_cmake(&maybe_relative_top(self.ctx, &include))
+                        escape_cmake(&maybe_relative_top(self.ctx, dir, &include))
                     );
                 }
                 out.push_str("  )\n");
@@ -4165,7 +4179,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 .var_safe(target.makefile, &format!("CMAKE_{lang}_DEPFILE_FORMAT"));
             let mut lang_rows = Vec::new();
             for (obj, srcs) in objects {
-                let obj_rel = maybe_relative_top(self.ctx, obj);
+                let obj_rel = maybe_relative_top(self.ctx, dir, obj);
                 for src in srcs {
                     lang_rows.push(format!(
                         "  \"{}\" \"{obj_rel}\" \"{}\" \"{obj_rel}.d\"",
@@ -4179,11 +4193,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if let Some(objects) = implicit.compiler.get("CUSTOM") {
             let mut custom_rows = Vec::new();
             for (obj, srcs) in objects {
-                let obj_rel = maybe_relative_top(self.ctx, obj);
+                let obj_rel = maybe_relative_top(self.ctx, dir, obj);
                 for src in srcs {
                     custom_rows.push(format!(
                         "  \"\" \"{obj_rel}\" \"custom\" \"{}\"",
-                        escape_cmake(&maybe_relative_top(self.ctx, src))
+                        escape_cmake(&maybe_relative_top(self.ctx, dir, src))
                     ));
                 }
             }
@@ -4196,9 +4210,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             } else {
                 format!("{}/{depfile}", self.ctx.interp.makefiles[dir].binary_dir)
             };
-            let dep_rel = maybe_relative_top(self.ctx, &dep_full);
+            let dep_rel = maybe_relative_top(self.ctx, dir, &dep_full);
             let output = maybe_relative_top(
                 self.ctx,
+                dir,
                 &gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, false),
             );
             let format = self.ctx.var_safe(
@@ -4468,7 +4483,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             target.kind,
             TargetKind::ObjectLibrary | TargetKind::InterfaceLibrary
         ) {
-            artifacts.push(format!("{directory}/{}", names.pdb));
+            // cmMakefileLibraryTargetGenerator::WriteLibraryRules and
+            // cmMakefileExecutableTargetGenerator::WriteExecutableRule clean
+            // the target PDB from GetPDBDirectory, not from the runtime or
+            // archive output directory.  This matters for static libraries
+            // because PDB_OUTPUT_DIRECTORY is independent of
+            // ARCHIVE_OUTPUT_DIRECTORY.
+            let pdb_directory = gt::pdb_directory(self.ctx, target, &config);
+            artifacts.push(format!("{pdb_directory}/{}", names.pdb));
             let runtime_path =
                 gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, false);
             artifacts.push(runtime_path.clone());
@@ -4597,7 +4619,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &format!("{support_rel_top}/codegen"),
             &codegen_outputs
                 .iter()
-                .map(|output| self.top_rule_path(output))
+                .map(|output| self.top_rule_path(dir, output))
                 .collect::<Vec<_>>(),
             &[],
             true,
@@ -4613,7 +4635,12 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 let spec = custom::spec_from_command(self.ctx, command);
                 let evaluated =
                     custom::evaluate_spec_cfg(self.ctx, &spec, &self.ctx.config, &self.ctx.config);
-                utility_depends.extend(evaluated.depends.iter().map(|dep| self.top_rule_path(dep)));
+                utility_depends.extend(
+                    evaluated
+                        .depends
+                        .iter()
+                        .map(|dep| self.top_rule_path(dir, dep)),
+                );
                 if let Some(comment) = &evaluated.comment
                     && !comment.is_empty()
                 {
@@ -4630,7 +4657,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         utility_depends.extend(
             custom_outputs
                 .iter()
-                .map(|output| self.top_rule_path(output)),
+                .map(|output| self.top_rule_path(dir, output)),
         );
         utility_depends.push(format!("{support_rel_top}/build.make"));
         write_make_rule(
@@ -5169,20 +5196,20 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         lfiles.sort();
         lfiles.dedup();
         for file in lfiles {
-            let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, &file));
+            let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, 0, &file));
         }
         out.push_str("  )\n\n# The corresponding makefile is:\nset(CMAKE_MAKEFILE_OUTPUTS\n  \"Makefile\"\n  \"CMakeFiles/cmake.check_cache\"\n  )\n\n# Byproducts of CMake generate step:\nset(CMAKE_MAKEFILE_PRODUCTS\n");
         for (dir, mf) in self.ctx.interp.makefiles.iter().enumerate() {
             for file in &mf.output_files {
-                let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, file));
+                let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, 0, file));
             }
             for (output_dir, file) in self.ctx.cmake_output_files.borrow().iter() {
                 if *output_dir == dir {
-                    let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, file));
+                    let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, 0, file));
                 }
             }
             let info = dir_support(self.ctx, dir);
-            let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, &info));
+            let _ = writeln!(out, "  \"{}\"", maybe_relative_top(self.ctx, 0, &info));
         }
         out.push_str(
             "  )\n\n# Dependency information for all targets:\nset(CMAKE_DEPEND_INFO_FILES\n",
@@ -5206,7 +5233,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     let _ = writeln!(
                         out,
                         "  \"{}\"",
-                        maybe_relative_top(self.ctx, &format!("{support}/DependInfo.cmake"))
+                        maybe_relative_top(
+                            self.ctx,
+                            target.makefile,
+                            &format!("{support}/DependInfo.cmake")
+                        )
                     );
                 }
             }
@@ -5236,14 +5267,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let mut out = String::from("file(REMOVE_RECURSE\n");
         for file in files {
             let collapsed = util::collapse_full_path(&file, &mf.binary_dir);
-            let relative = maybe_relative_top(self.ctx, &collapsed);
+            let relative = maybe_relative_top(self.ctx, 0, &collapsed);
             let _ = writeln!(out, "  \"{}\"", escape_cmake(&relative));
         }
         out.push_str(")\n");
         let _ = crate::fsutil::write_if_different(Path::new(&cleanfile), &out);
         Some(format!(
             "$(CMAKE_COMMAND) -P {}",
-            shell_path(self.ctx, &maybe_relative_top(self.ctx, &cleanfile))
+            shell_path(self.ctx, &maybe_relative_top(self.ctx, 0, &cleanfile))
         ))
     }
 
