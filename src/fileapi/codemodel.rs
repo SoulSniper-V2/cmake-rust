@@ -999,7 +999,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         }
     }
 
-    /// Per-source CompileData (`BuildCompileData`).
+    /// Per-source CompileData (`Target::BuildCompileData`).
     fn source_compile_data(
         &self,
         graph: &mut BtGraph,
@@ -1007,7 +1007,6 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         source: &gt::SourceInfo,
         lang: &str,
     ) -> CompileData {
-        let _ = graph;
         let mf = target.makefile;
         let mut data = CompileData {
             language: lang.to_owned(),
@@ -1016,25 +1015,22 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         let prop = |name: &str| gt::source_prop(self.ctx, mf, &source.path, name);
         if let Some(flags_raw) = prop("COMPILE_FLAGS") {
             let evaluated = self.ctx.genex(&flags_raw, Some(target), Some(lang));
-            if !evaluated.trim().is_empty() {
-                data.flags.push((evaluated, Vec::new()));
-            }
+            data.flags.push((evaluated, Vec::new()));
         }
-        // cmSourceFile::GetCompileOptions: one fragment per backtraced entry.
+        // cmSourceFile::GetCompileOptions: one fragment per backtraced entry,
+        // with cmLocalGenerator::AppendCompileOptions escaping each cmList item.
         for (options, bt) in gt::source_prop_entries(self.ctx, mf, &source.path, "COMPILE_OPTIONS")
         {
             let mut tmp = String::new();
             for option in expand_list(&self.ctx.genex(&options, Some(target), Some(lang)), false) {
-                for o in target_options_split(&option) {
-                    crate::generator::flags::append(&mut tmp, &o);
-                }
+                crate::generator::flags::append(&mut tmp, &flags::shell_flag(&option));
             }
-            if !tmp.is_empty() {
-                data.flags.push((tmp, bt));
-            }
+            graph.add(&bt);
+            data.flags.push((tmp, bt));
         }
-        // PCH options.
-        if !lang.is_empty() && !is_on_opt(prop("SKIP_PRECOMPILE_HEADERS").as_deref()) {
+        // Precompile-header compile options.  Upstream tests only whether
+        // SKIP_PRECOMPILE_HEADERS is set here, not whether it evaluates true.
+        if !lang.is_empty() && prop("SKIP_PRECOMPILE_HEADERS").is_none() {
             let mut pch_sources = std::collections::HashMap::new();
             for arch in pch::pch_archs(self.ctx, target, &self.config, lang) {
                 let pch_source = pch::pch_source(self.ctx, target, &self.config, lang, &arch);
@@ -1051,21 +1047,30 @@ impl<'a, 'i> Codemodel<'a, 'i> {
                 };
                 let evaluated = self.ctx.genex(&options, Some(target), Some(lang));
                 let mut tmp = String::new();
-                for o in expand_list(&evaluated, false) {
-                    crate::generator::flags::append(&mut tmp, &o);
+                for option in expand_list(&evaluated, false) {
+                    crate::generator::flags::append(&mut tmp, &flags::shell_flag(&option));
                 }
-                if !tmp.is_empty() {
-                    data.flags.push((tmp, Vec::new()));
-                }
+                data.flags.push((tmp, Vec::new()));
             }
         }
-        // cmSourceFile::GetIncludeDirectories: each backtraced entry
-        // expands to a list whose items share the entry backtrace.
+        // cmSourceFile::GetIncludeDirectories followed by
+        // cmLocalGenerator::AppendIncludeDirectories: each backtraced entry
+        // expands to a list, converts slashes, and de-duplicates only within
+        // that one entry.  Entries whose expansion is empty add no backtrace.
         let mut file_includes = Vec::new();
         for (includes, bt) in
             gt::source_prop_entries(self.ctx, mf, &source.path, "INCLUDE_DIRECTORIES")
         {
+            let mut unique = std::collections::HashSet::new();
             for dir in expand_list(&self.ctx.genex(&includes, Some(target), Some(lang)), false) {
+                let dir = if crate::util::is_off(&dir) {
+                    dir
+                } else {
+                    crate::cache::convert_to_unix_slashes(&dir)
+                };
+                if !unique.insert(dir.clone()) {
+                    continue;
+                }
                 let system =
                     flags::is_system_include_directory(self.ctx, target, &self.config, lang, &dir);
                 file_includes.push((dir, system, bt.clone()));
@@ -1074,26 +1079,45 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         let (includes, frameworks) = split_frameworks(target, file_includes, graph);
         data.includes = includes;
         data.frameworks = frameworks;
-        // cmSourceFile::GetCompileDefinitions likewise.
+        // cmSourceFile::GetCompileDefinitions followed by
+        // cmLocalGenerator::AppendDefines.  std::set<BT<std::string>> orders
+        // the surviving first value of each duplicate before ToJBT inserts
+        // its backtrace into the graph.
+        let mut file_defines = Vec::new();
         for (defines, bt) in
             gt::source_prop_entries(self.ctx, mf, &source.path, "COMPILE_DEFINITIONS")
         {
             for define in expand_list(&self.ctx.genex(&defines, Some(target), Some(lang)), false) {
+                if !flags::check_definition(&define) {
+                    continue;
+                }
                 let d = define.strip_prefix("-D").unwrap_or(&define).to_owned();
-                data.defines.push((d, bt.clone()));
+                file_defines.push((d, bt.clone()));
             }
         }
+        file_defines.sort_by(|a, b| a.0.cmp(&b.0));
+        file_defines.dedup_by(|a, b| a.0 == b.0);
+        for (define, bt) in file_defines {
+            graph.add(&bt);
+            data.defines.push((define, bt));
+        }
+        // COMPILE_DEFINITIONS_<CONFIG> is a separate std::set<std::string>
+        // appended after the backtraced file definitions, with no backtrace.
         let config_prop = format!("COMPILE_DEFINITIONS_{}", self.config.to_ascii_uppercase());
-        if !self.config.is_empty()
-            && let Some(defines) = prop(&config_prop)
-        {
+        let mut config_file_defines = BTreeSet::new();
+        if let Some(defines) = prop(&config_prop) {
             for define in expand_list(&self.ctx.genex(&defines, Some(target), Some(lang)), false) {
-                let d = define.strip_prefix("-D").unwrap_or(&define).to_owned();
-                data.defines.push((d, Vec::new()));
+                if !flags::check_definition(&define) {
+                    continue;
+                }
+                config_file_defines.insert(define.strip_prefix("-D").unwrap_or(&define).to_owned());
             }
         }
-        data.defines.sort_by(|a, b| a.0.cmp(&b.0));
-        data.defines.dedup_by(|a, b| a.0 == b.0);
+        data.defines.extend(
+            config_file_defines
+                .into_iter()
+                .map(|define| (define, Vec::new())),
+        );
         data
     }
 
@@ -1248,7 +1272,11 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             groups[pos].1.push(si);
             s.set("sourceGroupIndex", juint(pos as u64));
         }
-        if matches!(source.kind, gt::SourceKind::ObjectSource) && !source.language.is_empty() {
+        if matches!(
+            source.kind,
+            gt::SourceKind::ObjectSource | gt::SourceKind::CxxModuleSource
+        ) && !source.language.is_empty()
+        {
             let data = self.source_compile_data(graph, target, source, &source.language);
             let pos = compile_groups
                 .iter()
@@ -1688,7 +1716,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
 /// and its backtrace.
 type IncludeEntry = (String, bool, Vec<Frame>);
 
-#[derive(Clone, Default, PartialEq)]
+#[derive(Clone, Default)]
 struct CompileData {
     language: String,
     sysroot: String,
@@ -1698,6 +1726,80 @@ struct CompileData {
     frameworks: Vec<IncludeEntry>,
     pch: Vec<flags::BtFrag>,
     standard: Option<(String, Vec<Vec<Frame>>)>,
+}
+
+/// Whether two backtraces denote the same graph node.  `Frame`'s public
+/// equality is lexical, but upstream compile-group keys compare the
+/// `JBTIndex` produced from the identity of each `cmListFileBacktrace`;
+/// repeated executions of one source line are therefore distinct groups.
+fn same_backtrace_identity(a: &[Frame], b: &[Frame]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id)
+}
+
+fn same_frag(a: &flags::BtFrag, b: &flags::BtFrag) -> bool {
+    a.0 == b.0 && same_backtrace_identity(&a.1, &b.1)
+}
+
+fn same_include(a: &IncludeEntry, b: &IncludeEntry) -> bool {
+    a.0 == b.0 && a.1 == b.1 && same_backtrace_identity(&a.2, &b.2)
+}
+
+fn same_standard(
+    a: &Option<(String, Vec<Vec<Frame>>)>,
+    b: &Option<(String, Vec<Vec<Frame>>)>,
+) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some((av, abs)), Some((bv, bbs))) => {
+            av == bv
+                && abs.len() == bbs.len()
+                && abs
+                    .iter()
+                    .zip(bbs)
+                    .all(|(a, b)| same_backtrace_identity(a, b))
+        }
+        _ => false,
+    }
+}
+
+/// `CompileData::operator==`: values plus the backtrace graph indexes used
+/// as upstream compile-group keys (represented here by frame identity).
+impl PartialEq for CompileData {
+    fn eq(&self, other: &Self) -> bool {
+        self.language == other.language
+            && self.sysroot == other.sysroot
+            && self.flags.len() == other.flags.len()
+            && self
+                .flags
+                .iter()
+                .zip(&other.flags)
+                .all(|(a, b)| same_frag(a, b))
+            && self.defines.len() == other.defines.len()
+            && self
+                .defines
+                .iter()
+                .zip(&other.defines)
+                .all(|(a, b)| same_frag(a, b))
+            && self.includes.len() == other.includes.len()
+            && self
+                .includes
+                .iter()
+                .zip(&other.includes)
+                .all(|(a, b)| same_include(a, b))
+            && self.frameworks.len() == other.frameworks.len()
+            && self
+                .frameworks
+                .iter()
+                .zip(&other.frameworks)
+                .all(|(a, b)| same_include(a, b))
+            && self.pch.len() == other.pch.len()
+            && self
+                .pch
+                .iter()
+                .zip(&other.pch)
+                .all(|(a, b)| same_frag(a, b))
+            && same_standard(&self.standard, &other.standard)
+    }
 }
 
 /// `ProcessLanguage`/`BuildCompileData`: on Apple, include directories that
@@ -1888,14 +1990,6 @@ fn set_name(set: &str) -> &str {
 
 fn file_set_name(name: &str) -> &str {
     name
-}
-
-/// Split a `SHELL:`-prefixed or plain option into its fragment parts.
-fn target_options_split(option: &str) -> Vec<String> {
-    match option.strip_prefix("SHELL:") {
-        Some(shell) => crate::util::expand_list(shell, true),
-        None => vec![option.to_owned()],
-    }
 }
 
 /// Entry point: build the codemodel object for the current build tree.
