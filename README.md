@@ -50,6 +50,12 @@ A re-run on 2026-12-01 of the 57 locally checked-out projects (the first two lib
 
 All are fixed with regression tests (`de1daa3`). With `treediff.py --same-path` (both tools configure the same directory in turn), 168 of the 171 project × generator trees are byte-identical. The other three are libcbor's `_CMakeLTOTest` objects, whose GCC LTO section names carry a per-compile random suffix, plus, in Ninja Multi-Config, the order in which Ninja finished that check's two compiles in `CMakeConfigureLog.yaml`. The LTO differences appear identically when the oracle is compared with itself.
 
+The same 57 projects were also run under five extra generators: CodeBlocks - Ninja, CodeLite - Unix Makefiles, Eclipse CDT4 - Ninja, Kate - Ninja and Sublime Text 2 - Unix Makefiles. Against the `de1daa3` build, 277 of the 285 trees were identical. Two real differences were fixed with regression tests (`4d5ca62`):
+- CodeBlocks and Kate project files now list `file(GENERATE)` inputs registered during generation (SDL, tinyxml2).
+- CodeLite projects now use the top project's configuration name (argparse).
+
+The other five are libcbor's LTO objects again.
+
 The earlier sweeps found and fixed six bugs, each with a regression test. The only remaining byte differences are outside CMake's control: a Meson subbuild that cpr runs at configure time (timestamps, random directory names), and linker build IDs in libjpeg-turbo's installed executables, which embed the differing install prefix. The few remaining test failures were checked against the Kitware-configured build and are environmental (fixed ports, missing model files, Docker).
 
 About 134,000 lines of Rust. The only dependencies are small crates for hashing, compression, tar, regex and JSON; the CMake language, generator expressions, policies, the target model, link computation and the Ninja generator are all implemented here.
