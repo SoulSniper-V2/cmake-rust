@@ -335,6 +335,15 @@ fn add_build_target(
     }
     add_sources(interp, &key, sources);
     if kind != TargetKind::InterfaceLibrary {
+        add_global_link_information(interp, &key);
+    }
+    Ok(key)
+}
+
+/// `cmMakefile::AddGlobalLinkInformation`: the directory's LINK_LIBRARIES
+/// (from link_libraries()) become link libraries of a new target.
+pub(crate) fn add_global_link_information(interp: &mut Interp, key: &str) {
+    {
         let libs = expand_list(
             interp.mf().props.get("LINK_LIBRARIES").unwrap_or_default(),
             false,
@@ -346,8 +355,8 @@ fn add_build_target(
                 _ => ("general", library.as_str()),
             };
             let (direct, interface) = link_expressions(interp, lib, link_type);
-            record_link_dependency(interp, &key, lib, link_type);
-            let target = interp.ext.targets.get_mut(&key).unwrap();
+            record_link_dependency(interp, key, lib, link_type);
+            let target = interp.ext.targets.get_mut(key).unwrap();
             target.insert_entry("LINK_LIBRARIES", &direct, &interp.backtrace, false);
             target.insert_entry(
                 "INTERFACE_LINK_LIBRARIES",
@@ -357,7 +366,6 @@ fn add_build_target(
             );
         }
     }
-    Ok(key)
 }
 
 fn add_dependencies(interp: &mut Interp, args: &[String]) -> CmdResult {

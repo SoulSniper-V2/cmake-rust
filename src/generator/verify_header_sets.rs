@@ -7,7 +7,8 @@ use super::ctx::{Diagnostic, GenCtx};
 use super::target::{
     directory_backtrace, evaluate_file_set, source_language, source_prop, sources,
 };
-use crate::commands::target::{directory_entries, get_or_create_source, register_target};
+use crate::commands::target::{create_target, directory_entries, get_or_create_source};
+use crate::commands::targets::add_global_link_information;
 use crate::interp::Interp;
 use crate::policy::{PolicyStatus, index_of};
 use crate::state::{Target, TargetKind};
@@ -61,41 +62,46 @@ pub(super) fn add_targets(interp: &mut Interp) -> bool {
     for (key, headers) in plans {
         let original = &interp.ext.targets[&key];
         let dir = original.makefile;
-        let name = format!("{}_verify_interface_header_sets", original.name);
-        let mut verify = Target::new(&name, TargetKind::ObjectLibrary, dir);
-        verify
-            .backtrace
-            .clone_from(&interp.makefiles[dir].backtrace);
-        verify.policies.clone_from(&original.policies);
-        verify.platform = original.platform;
-        verify
-            .policies
-            .set(index_of("CMP0119").unwrap(), PolicyStatus::New);
-        let backtrace = verify.backtrace.clone();
-        verify.set_entry("LINK_LIBRARIES", Some(&original.name), &backtrace);
-        for prop in [
-            "AUTOMOC",
-            "AUTOUIC",
-            "AUTORCC",
-            "UNITY_BUILD",
-            "CXX_SCAN_FOR_MODULES",
-        ] {
-            verify.props.set(prop, "OFF".to_owned());
-        }
-        for prop in ["EXCLUDE_FROM_ALL", "DISABLE_PRECOMPILE_HEADERS"] {
-            verify.props.set(prop, "ON".to_owned());
-        }
-        for prop in [
-            "COMPILE_DEFINITIONS",
-            "COMPILE_OPTIONS",
-            "INCLUDE_DIRECTORIES",
-            "LINK_DIRECTORIES",
-            "LINK_OPTIONS",
-        ] {
-            for (value, trace) in directory_entries(interp, dir, prop) {
-                verify.insert_entry(prop, &value, &trace, false);
+        let original_name = original.name.clone();
+        let mut policies = original.policies.clone();
+        policies.set(index_of("CMP0119").unwrap(), PolicyStatus::New);
+        let name = format!("{original_name}_verify_interface_header_sets");
+        // cmMakefile::AddLibrary(..., excludeFromAll = true) in the target's
+        // directory, at generate time: the target's constructor initializes
+        // its properties from the directory's final variables.
+        let verify_key = interp.with_final_directory(dir, |interp| {
+            let key = create_target(interp, &name, TargetKind::ObjectLibrary, false, false);
+            let verify = interp.ext.targets.get_mut(&key).expect("verify target");
+            verify.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+            verify.policies = policies;
+            add_global_link_information(interp, &key);
+            let verify = interp.ext.targets.get_mut(&key).expect("verify target");
+            let backtrace = verify.backtrace.clone();
+            verify.insert_entry("LINK_LIBRARIES", &original_name, &backtrace, false);
+            for prop in [
+                "AUTOMOC",
+                "AUTORCC",
+                "AUTOUIC",
+                "UNITY_BUILD",
+                "CXX_SCAN_FOR_MODULES",
+            ] {
+                verify.props.set(prop, "OFF".to_owned());
             }
+            verify
+                .props
+                .set("DISABLE_PRECOMPILE_HEADERS", "ON".to_owned());
+            key
+        });
+        // FinalizeTargetConfiguration: the directory's compile definitions.
+        for (value, trace) in directory_entries(interp, dir, "COMPILE_DEFINITIONS") {
+            interp
+                .ext
+                .targets
+                .get_mut(&verify_key)
+                .expect("verify target")
+                .insert_entry("COMPILE_DEFINITIONS", &value, &trace, false);
         }
+        let backtrace = interp.ext.targets[&verify_key].backtrace.clone();
         for (header, language) in headers {
             let extension = if language == "C" { "c" } else { "cxx" };
             let file = format!(
@@ -109,20 +115,32 @@ pub(super) fn add_targets(interp: &mut Interp) -> bool {
                 interp.issue_at(
                     crate::messages::MessageType::FatalError,
                     &format!("Cannot write header verification source \"{file}\": {error}"),
-                    &verify.backtrace,
+                    &backtrace,
                 );
                 return false;
             }
             get_or_create_source(interp, dir, &file)
                 .props
                 .set("LANGUAGE", language);
-            verify.insert_entry("SOURCES", &file, &backtrace, false);
+            interp
+                .ext
+                .targets
+                .get_mut(&verify_key)
+                .expect("verify target")
+                .insert_entry("SOURCES", &file, &backtrace, false);
         }
-        register_target(interp, verify);
         if !interp.ext.targets.contains_key(AGGREGATE) {
-            let mut aggregate = Target::new(AGGREGATE, TargetKind::Utility, 0);
-            aggregate.props.set("EXCLUDE_FROM_ALL", "ON".to_owned());
-            register_target(interp, aggregate);
+            // cmMakefile::AddNewUtilityTarget on the top directory.
+            interp.with_final_directory(0, |interp| {
+                let key = create_target(interp, AGGREGATE, TargetKind::Utility, false, false);
+                interp
+                    .ext
+                    .targets
+                    .get_mut(&key)
+                    .expect("aggregate target")
+                    .props
+                    .set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+            });
         }
         interp
             .ext

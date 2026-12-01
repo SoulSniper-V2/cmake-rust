@@ -251,7 +251,12 @@ pub fn compile_vars_with_source_props(
         }
         .append_feature(&mut flags, "EXPLICIT_LANGUAGE");
     }
-    append(&mut flags, &target_flags(&inputs, &filter_arch));
+    // ComputeFlagsForObject: the explicit language flag, a space, then the
+    // target's flags as they are (possibly empty).
+    if !flags.is_empty() {
+        flags.push(' ');
+    }
+    flags.push_str(&target_flags(&inputs, &filter_arch));
     if inputs.lang == "Fortran" {
         let format = |value: &str| {
             value.split(';').rev().find_map(|f| match f {

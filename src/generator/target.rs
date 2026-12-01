@@ -2608,10 +2608,6 @@ pub fn sources(ctx: &GenCtx, target: &Target, config: &str) -> std::rc::Rc<Vec<S
     if let Some(cached) = ctx.sources.borrow().get(&key) {
         return cached.clone();
     }
-    if config != ctx.config {
-        // The SOURCES and link closure are evaluated in `config`.
-        return sources(&ctx.for_config(config), target, config);
-    }
     // GetKindedSources: an uninitialized entry means the SOURCES depend on
     // themselves (e.g. $<TARGET_OBJECTS:self>).
     let pending = format!("{key}:pending");

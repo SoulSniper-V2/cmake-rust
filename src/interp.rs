@@ -724,6 +724,38 @@ impl Interp {
             .collect()
     }
 
+    /// Runs `f` with directory `index` current, its recorded final variable
+    /// bindings as the only scope and its directory backtrace, as the
+    /// cmMakefile methods that create targets at generate time see them.
+    pub fn with_final_directory<R>(&mut self, index: usize, f: impl FnOnce(&mut Self) -> R) -> R {
+        let mut vars = HashMap::default();
+        if let Some(recorded) = self.dir_final_vars.get(index) {
+            for (name, value) in recorded.iter() {
+                vars.insert(name.to_owned(), value.map(str::to_owned));
+            }
+        }
+        let id = self.captured_scopes.next_id;
+        self.captured_scopes.next_id += 1;
+        let scopes = std::mem::replace(&mut self.scopes, vec![Scope { vars, id }]);
+        // After configuration a directory's backtrace is its file-scope
+        // frame alone.
+        let file = self.makefiles[index]
+            .list_files
+            .first()
+            .cloned()
+            .unwrap_or_else(|| format!("{}/CMakeLists.txt", self.makefiles[index].source_dir));
+        let backtrace = std::mem::replace(
+            &mut self.backtrace,
+            vec![Frame::directory(Rc::from(file.as_str()), index)],
+        );
+        self.mf_stack.push(index);
+        let result = f(self);
+        self.mf_stack.pop();
+        self.backtrace = backtrace;
+        self.scopes = scopes;
+        result
+    }
+
     /// Records the final variable state of the current directory.
     pub fn record_directory_vars(&mut self) {
         let index = self.mf_index();
