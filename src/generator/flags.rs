@@ -9,8 +9,9 @@ pub(in crate::generator) mod standard;
 pub(in crate::generator) use compile::CompileVars;
 #[allow(unused_imports, reason = "consumed by the file API codemodel")]
 pub(crate) use compile::{
-    BtFrag, compile_definitions, define_items, flag_fragments, include_directories, include_items,
-    include_items_stripped, interface_values, pch_items, standard_option,
+    BtFrag, check_definition, compile_definitions, define_items, flag_fragments,
+    include_directories, include_items, include_items_stripped, interface_values, pch_items,
+    standard_option,
 };
 pub(crate) use compile::{FlagCls, classified_flags_for_source};
 pub use compile::{
@@ -1186,7 +1187,7 @@ pub(super) fn shell_path_with_make_vars(text: &str) -> String {
 }
 
 /// `cmLocalGenerator::AppendFlagEscape`'s escaping.
-fn shell_flag(text: &str) -> String {
+pub(crate) fn shell_flag(text: &str) -> String {
     escape_for_shell(text, rule_shell_flags() | unescape_configuration())
 }
 

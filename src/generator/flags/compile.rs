@@ -824,7 +824,7 @@ fn definition_invalid_reason(definition: &str) -> Option<&'static str> {
     }
 }
 
-fn check_definition(definition: &str) -> bool {
+pub(crate) fn check_definition(definition: &str) -> bool {
     let Some(reason) = definition_invalid_reason(definition) else {
         return true;
     };
