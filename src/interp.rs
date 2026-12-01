@@ -1111,7 +1111,10 @@ impl Interp {
         // Freeze the parent's own backtrace (its stack still holds the
         // add_subdirectory frame) for diagnostics issued on its behalf
         // while the child configures (cmMakefile::Backtrace).
-        self.makefiles[parent].backtrace = self.backtrace.clone();
+        let parent_backtrace = std::mem::replace(
+            &mut self.makefiles[parent].backtrace,
+            self.backtrace.clone(),
+        );
         let source = self.makefiles[index].source_dir.clone();
         let binary = self.makefiles[index].binary_dir.clone();
         if self.debug.output {
@@ -1138,6 +1141,9 @@ impl Interp {
         self.trace_frame_base.pop();
         self.mf_stack.pop();
         self.paused_scope_depths.remove(&parent);
+        // Once add_subdirectory returns, the parent's backtrace is its own
+        // stack again (after configuration: its file-scope frame).
+        self.makefiles[parent].backtrace = parent_backtrace;
         if self.debug.output {
             let parent_source = self.mf().source_dir.clone();
             self.system_message(&format!("   Returning to         {parent_source}"));
@@ -3762,7 +3768,10 @@ impl Interp {
         // Freeze the parent's own backtrace (its stack still holds the
         // add_subdirectory frame) for diagnostics issued on its behalf
         // while the child configures (cmMakefile::Backtrace).
-        self.makefiles[parent].backtrace = self.backtrace.clone();
+        let parent_backtrace = std::mem::replace(
+            &mut self.makefiles[parent].backtrace,
+            self.backtrace.clone(),
+        );
         let source = self.makefiles[index].source_dir.clone();
         let binary = self.makefiles[index].binary_dir.clone();
         if self.debug.output {
@@ -3790,6 +3799,9 @@ impl Interp {
         self.trace_frame_base.pop();
         self.mf_stack.pop();
         self.paused_scope_depths.remove(&parent);
+        // Once add_subdirectory returns, the parent's backtrace is its own
+        // stack again (after configuration: its file-scope frame).
+        self.makefiles[parent].backtrace = parent_backtrace;
         if self.debug.output {
             let parent_source = self.mf().source_dir.clone();
             self.system_message(&format!("   Returning to         {parent_source}"));
