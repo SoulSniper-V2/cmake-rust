@@ -2230,11 +2230,16 @@ impl<'a> NinjaGenerator<'a> {
                 }
                 let mut excluded: Vec<String> = Vec::new();
                 if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
-                    for config in &configs {
-                        let value = if *config == self.ctx.config {
-                            self.ctx.genex(value, Some(target), None)
+                    // The local generator's ConfigNames: a single-config
+                    // directory's own CMAKE_BUILD_TYPE.
+                    let directory = self.ctx.for_directory(index);
+                    for config in &directory.configs {
+                        let value = if *config == directory.config {
+                            directory.genex(value, Some(target), None)
                         } else {
-                            self.ctx.for_config(config).genex(value, Some(target), None)
+                            directory
+                                .for_config(config)
+                                .genex(value, Some(target), None)
                         };
                         if util::is_on(&value) {
                             excluded.push(config.clone());
@@ -5971,12 +5976,13 @@ impl<'a> NinjaGenerator<'a> {
     fn write_labels(&self, target: &Target, directory: &str) -> std::io::Result<()> {
         let interp = self.ctx.interp;
         let mut seen = HashSet::default();
-        let sources = self
-            .ctx
+        // The target makefile's GetGeneratorConfigs(IncludeEmptyConfig).
+        let local = self.ctx.for_directory(target.makefile);
+        let sources = local
             .configs
             .iter()
             .flat_map(|config| {
-                gt::sources(&self.ctx, target, config)
+                gt::sources(&local, target, config)
                     .iter()
                     .cloned()
                     .collect::<Vec<_>>()

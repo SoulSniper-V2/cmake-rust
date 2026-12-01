@@ -4893,7 +4893,12 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             return true;
         }
         if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
-            let value = self.ctx.genex(value, Some(target), None);
+            // cmGlobalGenerator::IsExcluded expands the property in the
+            // root makefile's configurations.
+            let value = self
+                .ctx
+                .for_directory(root)
+                .genex(value, Some(target), None);
             return is_on(&value);
         }
         self.directory_is_excluded(root, target.makefile)
@@ -5000,12 +5005,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
     fn write_labels(&self, target: &Target, directory: &str) {
         let interp = self.ctx.interp;
         let mut seen = HashSet::new();
-        let sources = self
-            .ctx
+        // The target makefile's GetGeneratorConfigs(IncludeEmptyConfig).
+        let local = self.ctx.for_directory(target.makefile);
+        let sources = local
             .configs
             .iter()
             .flat_map(|config| {
-                gt::sources(self.ctx, target, config)
+                gt::sources(&local, target, config)
                     .iter()
                     .cloned()
                     .collect::<Vec<_>>()
@@ -5366,7 +5372,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 }
                 let mut excluded = false;
                 if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
-                    excluded = is_on(&self.ctx.genex(value, Some(target), None));
+                    // Evaluated in the local generator's configuration.
+                    let directory = self.ctx.for_directory(index);
+                    excluded = is_on(&directory.genex(value, Some(target), None));
                     if !excluded {
                         let mut parent = self.ctx.interp.makefiles[index].parent;
                         while let Some(dir) = parent {

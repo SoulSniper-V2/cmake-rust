@@ -1,0 +1,6 @@
+set(CMAKE_BUILD_TYPE Debug)
+add_executable(skipped_in_debug ../base.c)
+set_property(TARGET skipped_in_debug PROPERTY EXCLUDE_FROM_ALL "$<CONFIG:Debug>")
+add_executable(labelled ../base.c $<$<CONFIG:Debug>:debug_only.c>)
+set_property(TARGET labelled PROPERTY LABELS lab)
+set_property(SOURCE debug_only.c PROPERTY LABELS dbg)
