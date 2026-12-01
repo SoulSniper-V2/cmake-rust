@@ -55,6 +55,9 @@ pub(super) struct StoredLinkImplementation {
     pub had_head_sensitive: bool,
     pub had_context_sensitive: bool,
     pub had_link_language_sensitive: bool,
+    /// `cmOptionalLinkImplementation::CheckLinkLibraries`: set by any lookup
+    /// made outside a `CheckLinkLibrariesSuppressionRAII` scope.
+    pub check_link_libraries: bool,
 }
 
 /// The memoized result of `ComputeLinkInterfaceLibraries`.
@@ -66,6 +69,8 @@ pub(super) struct StoredLinkInterface {
     pub had_head_sensitive: bool,
     pub had_context_sensitive: bool,
     pub had_link_language_sensitive: bool,
+    /// `cmOptionalLinkInterface::CheckLinkLibraries`.
+    pub check_link_libraries: bool,
 }
 
 /// A cache entry whose computation has started.  Like upstream's
@@ -92,6 +97,9 @@ pub(super) struct LinkCaches {
     /// `LinkImplClosureForLinkMap` and `LinkImplClosureForUsageMap`, keyed
     /// `(target, upper-case config)`.
     pub implementation_closures: HashMap<LinkCacheKey, Vec<String>>,
+    /// `CheckLinkLibrariesSuppressionRAIICount`: while nonzero, lookups do
+    /// not enable `CheckLinkLibraries` verification of their entries.
+    pub check_suppression: u32,
 }
 
 impl LinkCaches {

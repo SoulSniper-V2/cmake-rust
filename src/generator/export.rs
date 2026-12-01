@@ -992,6 +992,9 @@ impl<'a, 'b> Exporter<'a, 'b> {
     ) {
         self.raw_property("TRANSITIVE_COMPILE_PROPERTIES", tgt, props);
         self.raw_property("TRANSITIVE_LINK_PROPERTIES", tgt, props);
+        // The link structures memoized here are not verified by
+        // CheckTargetLinkLibraries unless something else looks them up.
+        let _suppress = super::link::CheckLinkLibrariesSuppression::new(self.ctx);
         let mut iface_properties = BTreeSet::new();
         for config in export_configs(self.ctx) {
             iface_properties.extend(super::link::custom_transitive_interface_names(

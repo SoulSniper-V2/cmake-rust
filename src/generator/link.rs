@@ -488,8 +488,10 @@ pub(crate) fn check_link_libraries(ctx: &GenCtx<'_>) {
                 .iter()
                 .filter(|((owner, _, compile_usage), _)| owner == &target_key && !compile_usage)
                 .filter_map(|((_, config, _), slot)| match slot {
-                    LinkCacheSlot::Done(stored) => Some((config.to_string(), stored.clone())),
-                    LinkCacheSlot::Computing => None,
+                    LinkCacheSlot::Done(stored) if stored.check_link_libraries => {
+                        Some((config.to_string(), stored.clone()))
+                    }
+                    _ => None,
                 })
                 .collect();
             implementations.sort_by(|a, b| a.0.cmp(&b.0));
@@ -501,8 +503,10 @@ pub(crate) fn check_link_libraries(ctx: &GenCtx<'_>) {
                     let entries = heads
                         .values()
                         .filter_map(|slot| match slot {
-                            LinkCacheSlot::Done(stored) => Some(stored.clone()),
-                            LinkCacheSlot::Computing => None,
+                            LinkCacheSlot::Done(stored) if stored.check_link_libraries => {
+                                Some(stored.clone())
+                            }
+                            _ => None,
                         })
                         .collect();
                     (config.to_string(), entries)
@@ -1328,11 +1332,15 @@ fn implementation_impl<'i>(
             .implementations
             .remove(&key);
     }
+    let check = query.ctx.link_caches.borrow().check_suppression == 0;
     if !second_pass {
-        let caches = query.ctx.link_caches.borrow();
-        match caches.implementations.get(&key) {
+        let mut caches = query.ctx.link_caches.borrow_mut();
+        match caches.implementations.get_mut(&key) {
             Some(LinkCacheSlot::Done(stored)) => {
-                return materialize_items(query.ctx, &stored.libraries);
+                stored.check_link_libraries |= check;
+                let libraries = stored.libraries.clone();
+                drop(caches);
+                return materialize_items(query.ctx, &libraries);
             }
             Some(LinkCacheSlot::Computing) => return Vec::new(),
             None => {}
@@ -1350,6 +1358,7 @@ fn implementation_impl<'i>(
         had_head_sensitive: computed.sensitivity.head,
         had_context_sensitive: computed.sensitivity.context,
         had_link_language_sensitive: computed.sensitivity.link_language,
+        check_link_libraries: check,
     };
     query
         .ctx
@@ -1521,9 +1530,10 @@ fn interface_impl<'i>(
     let map_key = (owner_key, config_key, query.compile_usage);
     let requested_head_key = query.ctx.target_key_rc(head);
     let mut effective_head_key = requested_head_key.clone();
+    let check = query.ctx.link_caches.borrow().check_suppression == 0;
     {
-        let caches = query.ctx.link_caches.borrow();
-        if let Some(heads) = caches.interfaces.get(&map_key) {
+        let mut caches = query.ctx.link_caches.borrow_mut();
+        if let Some(heads) = caches.interfaces.get_mut(&map_key) {
             if let Some((first_head, first_slot)) = heads.iter().next() {
                 let head_sensitive = matches!(
                     first_slot,
@@ -1534,9 +1544,12 @@ fn interface_impl<'i>(
                 }
             }
             if !second_pass {
-                match heads.get(&effective_head_key) {
+                match heads.get_mut(&effective_head_key) {
                     Some(LinkCacheSlot::Done(stored)) => {
-                        return materialize_interface(query.ctx, stored);
+                        stored.check_link_libraries |= check;
+                        let stored = stored.clone();
+                        drop(caches);
+                        return materialize_interface(query.ctx, &stored);
                     }
                     Some(LinkCacheSlot::Computing) => return Interface::default(),
                     None => {}
@@ -1581,6 +1594,7 @@ fn interface_impl<'i>(
         had_head_sensitive: computed.sensitivity.head,
         had_context_sensitive: computed.sensitivity.context,
         had_link_language_sensitive: computed.sensitivity.link_language,
+        check_link_libraries: check,
     };
     query
         .ctx
@@ -1595,6 +1609,27 @@ fn interface_impl<'i>(
 
 pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interface<'i> {
     interface_impl(query, owner, head, false)
+}
+
+/// `cmGeneratorTarget::CheckLinkLibrariesSuppressionRAII`: lookups made
+/// while one is alive do not enable `CheckLinkLibraries` verification.
+pub(crate) struct CheckLinkLibrariesSuppression {
+    caches: Rc<std::cell::RefCell<super::ctx::LinkCaches>>,
+}
+
+impl CheckLinkLibrariesSuppression {
+    pub(crate) fn new(ctx: &GenCtx<'_>) -> Self {
+        ctx.link_caches.borrow_mut().check_suppression += 1;
+        Self {
+            caches: ctx.link_caches.clone(),
+        }
+    }
+}
+
+impl Drop for CheckLinkLibrariesSuppression {
+    fn drop(&mut self) {
+        self.caches.borrow_mut().check_suppression -= 1;
+    }
 }
 
 /// `cmGeneratorTarget::GetLinkInterfaceClosure(config, head, usage)`: the
