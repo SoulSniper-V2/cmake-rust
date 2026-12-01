@@ -262,7 +262,15 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
         automatic::add_automatic_sources(interp, &mut generation_caches);
     if automatic_sources_changed || module_targets_changed || epoch_diagnosed {
         interp.ext.computed_sources.borrow_mut().clear();
-        let target_keys: Vec<String> = interp.ext.targets.keys().cloned().collect();
+        // Every local generator's GeneratorTargets: imported targets keep
+        // their link interface caches.
+        let target_keys: Vec<String> = interp
+            .ext
+            .targets
+            .iter()
+            .filter(|(_, target)| !target.imported)
+            .map(|(key, _)| key.clone())
+            .collect();
         generation_caches.clear_target_caches(interp, &target_keys);
     }
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge

@@ -1742,11 +1742,20 @@ pub(crate) fn link_language_targets<'i>(
             return;
         }
         output.push(owner);
-        for dep in interface(query, owner, head)
-            .libraries
-            .iter()
-            .filter_map(|item| item.target)
+        // cmTargetCollectLinkLanguages::Visit calls GetLinkInterface: after
+        // ComputeLinkInterfaceLibraries, ComputeLinkInterface computes the
+        // link implementation of shared and static libraries (runtime
+        // SharedDeps and propagated languages).
+        let iface = interface(query, owner, head);
+        if !owner.imported
+            && matches!(
+                owner.kind,
+                TargetKind::StaticLibrary | TargetKind::SharedLibrary
+            )
         {
+            implementation(query, owner);
+        }
+        for dep in iface.libraries.iter().filter_map(|item| item.target) {
             visit(query, dep, head, visited, output);
         }
     }

@@ -2349,12 +2349,17 @@ fn collect_sources(
     // GetSourceFilePaths performs two real link-implementation lookups even
     // when no interface source or object library is present:
     // AddInterfaceEntries uses the compile-time implementation closure and
-    // AddObjectEntries uses the link-time implementation.  Both are the
-    // memoized cmGeneratorTarget computations, not raw property re-reads.
+    // AddObjectEntries (skipped for OBJECT libraries) uses the link-time
+    // implementation.  Both are the memoized cmGeneratorTarget
+    // computations, not raw property re-reads.
     let compile_impl_closure = super::link::implementation_closure(ctx, target, config, true);
     drop(compile_impl_closure);
-    let link_query = super::link::Query::with_usage(ctx, config, "", false);
-    let link_implementation = super::link::implementation(&link_query, target);
+    let link_implementation = if target.kind == TargetKind::ObjectLibrary {
+        Vec::new()
+    } else {
+        let link_query = super::link::Query::with_usage(ctx, config, "", false);
+        super::link::implementation(&link_query, target)
+    };
 
     // AddInterfaceEntries(INTERFACE_SOURCES) over the compile closure.
     let mut interface_entries = Vec::new();

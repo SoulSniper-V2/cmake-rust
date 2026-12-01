@@ -105,7 +105,11 @@ The remaining structure is still incomplete:
 - interface computation is still principally the libraries/direct-include/
   direct-exclude phase; pieces of `ComputeLinkInterface` such as propagated
   implementation languages, shared-library runtime dependencies and static
-  library multiplicity are not all represented in that memoized object
+  library multiplicity are not all represented in that memoized object.
+  Link-closure language collection does drive the implementation lookup
+  `ComputeLinkInterface` performs for static and shared libraries;
+  `cmComputeLinkDepends` still does not (no probe has shown that order
+  to be observable there, because language collection runs first)
 - export generation and some legacy callers still need audit for places where
   they read raw interface properties rather than driving the memoized
   interface computation
@@ -128,6 +132,27 @@ deprecated static library `dep`.
 | `$<LINK_ONLY:>` / `$<COMPILE_ONLY:>` | 7 / 7, 3 / 3 | 15 / 15, 7 / 7 | 7 / 7, 3 / 3 |
 | unity build of the consumer | 9 / 9, order | 19 / 19, order | 9 / 9, order |
 | unity, PCH, PCH-reuse and plain consumers | 31 / 31, order | 75 / 75, order | 31 / 31, order |
+| OBJECT library PRIVATE link | 6 / 6, order | 16 / 16, order | 6 / 6, order |
+| two executables over one public dependency | 18 / 18, order | 42 / 42, order | 18 / 18, order |
+| shared library with `LINK_INTERFACE_MULTIPLICITY` | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| genex reads of link properties, `file(GENERATE)` | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| `export(TARGETS)` with a CXX-linked consumer | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| interface library into a shared library | 4 / 4, order | 12 / 12, order | 4 / 4, order |
+| ALIAS / IMPORTED deprecated target | 7 / 7, order | 15 / 15, order | 7 / 7, order |
+| `$<LINK_LIBRARY:WHOLE_ARCHIVE,dep>` | 7 / 7, order | 15 / 15, order | 7 / 7, order |
+| directory `link_libraries(dep)` | 16 / 16, order | 36 / 36, order | 16 / 16, order |
+| MODULE library and OBJECT `INTERFACE` link | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| consumer and static dependency in a subdirectory | 18 / 18, order | 42 / 42, order | 18 / 18, order |
+| shared library chain with PRIVATE deprecated link | 7 / 7, order | 15 / 15, order | 7 / 7, order |
+| `$<$<CONFIG:Debug>:dep>` in a public link | 0 / 0 | 11 / 11, order | 0 / 0 |
+| cyclic static libraries | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| INTERFACE IMPORTED target linking `dep` | 2 / 2, order | 6 / 6, order | 2 / 2, order |
+| install(EXPORT) with a custom target reading `dep` | 7 / 7, order | 15 / 15, order | 7 / 7, order |
+| IMPORTED GLOBAL static library linking `dep`, two consumers | 2 / 2, order | 6 / 6, order | 2 / 2, order |
+| executable with `ENABLE_EXPORTS` linked by a MODULE | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| compile features on `dep` and its consumer | 11 / 11, order | 27 / 27, order | 11 / 11, order |
+| `CMAKE_LINK_LIBRARIES_ONLY_TARGETS` | 7 / 7, order | 15 / 15, order | 7 / 7, order |
+| deprecated shared library with `SOVERSION` beside `dep` | 22 / 22, order | 54 / 54, order | 22 / 22, order |
 
 The fixes that closed the earlier differences: the AUTOGEN compile-language
 probe now computes with the persistent generation caches (its
@@ -144,7 +169,16 @@ the persistent caches: each `AddSource` clears that target's sources cache,
 the next configuration, and the epoch always ends by clearing every
 target's sources and link-interface caches.  Fixtures:
 `link/deprecation_frequency`, `link/deprecation_unity_pch`,
-`export/custom_transitive_interface`.
+`export/custom_transitive_interface`.  `GetSourceFilePaths` skips
+`AddObjectEntries`, and with it the link-time implementation lookup, for
+OBJECT libraries (`link/deprecation_object_library`).  Link-closure
+language collection (`cmTargetCollectLinkLanguages`) computes each static or
+shared dependency's link implementation right after its interface libraries,
+as `GetLinkInterface` -> `ComputeLinkInterface` does
+(`link/deprecation_link_closure`; the warning order differs otherwise under
+Ninja Multi-Config).  The epoch ends by clearing only non-imported targets
+(each local generator's `GeneratorTargets`), so an imported target's link
+interface is resolved only once (`link/deprecation_imported_interface`).
 
 More surgical oracle data points from earlier probing (single-config,
 deprecated target is a static library in all cases): executable PRIVATE 7,
