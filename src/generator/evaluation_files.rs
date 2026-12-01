@@ -128,7 +128,7 @@ pub fn create_outputs(interp: &mut Interp) {
                 };
                 for language in &languages {
                     let (name, depends) = output_file_name(
-                        &view,
+                        view,
                         file,
                         target.as_deref(),
                         Some(language.as_str()),
