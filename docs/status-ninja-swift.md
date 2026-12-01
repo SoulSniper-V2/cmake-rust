@@ -35,6 +35,8 @@ Current evidence:
   (`/tmp/swift-rc-related`). The two LinkerSelection failures are the
   pre-existing `$<LINK_LANGUAGE:...>`/LINKER_TYPE context rejection in
   CustomLinkerType, not a Swift generation mismatch.
+- The Swift projdiff set is now 12/12 with the toolchain, including
+  output-file-map customization and single-output wholemodule mode.
 - `swift_fileapi` projdiff case: 1/1 passed, including the codemodel
   backtrace of linked-target Swift module include directories.
 - `swift_unix_makefiles_unsupported` projdiff case: 1/1 passed; both sides

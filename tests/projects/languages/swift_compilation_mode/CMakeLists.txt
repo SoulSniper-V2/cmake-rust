@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 cmake_policy(SET CMP0157 NEW)
+set(CMAKE_Swift_NUM_THREADS 0)
 project(SwiftModes LANGUAGES Swift)
 add_library(whole STATIC whole.swift)
 set_target_properties(whole PROPERTIES Swift_COMPILATION_MODE wholemodule)
