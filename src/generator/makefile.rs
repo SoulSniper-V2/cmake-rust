@@ -657,14 +657,14 @@ fn makefile_utf8_bom(ctx: &GenCtx<'_>) -> bool {
             .is_some_and(|major| major >= 9)
 }
 
-fn encoded_makefile_bytes(ctx: &GenCtx<'_>, text: &str) -> Vec<u8> {
+fn encoded_makefile_bytes<'t>(ctx: &GenCtx<'_>, text: &'t str) -> std::borrow::Cow<'t, [u8]> {
     let encoded = crate::bytes::encode(text);
     if makefile_utf8_bom(ctx) {
         let mut bytes = vec![0xEF, 0xBB, 0xBF];
         bytes.extend_from_slice(encoded.as_ref());
-        bytes
+        std::borrow::Cow::Owned(bytes)
     } else {
-        encoded.into_owned()
+        encoded
     }
 }
 
@@ -923,9 +923,10 @@ impl<'a> MakefileGenerator<'a> {
         after_locals();
         self.check_rule_hashes();
         if !self.compile_commands.is_empty() {
-            let content = format!("[\n{}\n]", self.compile_commands.join(",\n"));
+            let entries = std::mem::take(&mut self.compile_commands).join(",\n");
             let path = format!("{}/compile_commands.json", self.ctx.interp.home_binary);
-            let _ = crate::fsutil::write_generated(Path::new(&path), &content);
+            let _ =
+                crate::fsutil::write_generated_parts(Path::new(&path), &["[\n", &entries, "\n]"]);
         }
         for dir in &self.tidy_fixes_dirs {
             remove_unknown_tidy_fixes(Path::new(dir), &self.tidy_fixes_files);
@@ -5106,7 +5107,26 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 write_make_rule(&mut out, Some(&comment), &name, &deps, &commands, true);
             }
         }
+        // Makefile2 grows with the whole project (tens of MiB for LLVM), so
+        // completed rules are streamed to the generated file as they are
+        // produced instead of being held in one string.
+        let path = format!("{}/CMakeFiles/Makefile2", self.ctx.interp.home_binary);
+        let mut sink = if makefile_utf8_bom(self.ctx) {
+            None
+        } else {
+            crate::fsutil::GeneratedFileStream::create(Path::new(&path))
+        };
+        let mut flush = |out: &mut String, force: bool| {
+            if let Some(sink) = &mut sink
+                && (force || out.len() >= 1 << 20)
+            {
+                sink.write_text(out);
+                out.clear();
+            }
+        };
+        flush(&mut out, false);
         for t in &targets {
+            flush(&mut out, false);
             let r = rel(t);
             let _ = writeln!(
                 out,
@@ -5227,8 +5247,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 "# Special rule to run CMake to check the build system integrity.\n# No rule that depends on this can have commands that come from listfiles\n# because they might be regenerated.\ncmake_check_build_system:\n{check_commands}.PHONY : cmake_check_build_system\n\n"
             ));
         }
-        let path = format!("{}/CMakeFiles/Makefile2", self.ctx.interp.home_binary);
-        let _ = write_encoded_makefile_generated(self.ctx, Path::new(&path), &out);
+        flush(&mut out, true);
+        match sink {
+            Some(sink) => sink.finish(true),
+            None => {
+                let _ = write_encoded_makefile_generated(self.ctx, Path::new(&path), &out);
+            }
+        }
     }
 
     fn object_keeps_source_extension(&self, target: &Target, source: &gt::SourceInfo) -> bool {

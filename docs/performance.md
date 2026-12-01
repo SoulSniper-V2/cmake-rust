@@ -641,3 +641,14 @@ Generation remains about 1.7x the oracle, close to the Ninja generator's
 ratio on the same configuration (7.2 s vs 4.9 s).  Most of the rest is in
 per-target link rules, object rules and flag files, which share their
 computation with Ninja.  Peak RSS is 1.7x the oracle for this configuration.
+
+`Makefile2` is 64 MB for this configuration.  It was held in one string and
+then copied again by `encoded_makefile_bytes`, which always cloned even when
+encoding was a no-op.  `Makefile2` is now streamed to its generated file in
+1 MiB chunks through `GeneratedFileStream`; the NMake UTF-8 BOM case keeps
+the buffered write.  The encoder borrows unless it must change bytes, and
+`compile_commands.json` (13.5 MB) is written in parts without an extra
+copy.  Peak RSS drops from 1119 MiB to 972 MiB, and both files are
+byte-identical.  The remainder is configure state (728 MiB RSS when
+generation starts) and generation caches shared with Ninja, where the
+same configuration peaks at 985 MiB against the oracle's 874 MiB.
