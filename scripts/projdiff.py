@@ -429,6 +429,7 @@ def main():
                         print("    " + line)
     suffix = f", {len(skipped)} skipped" if skipped else ""
     print(f"{len(tops) - failures}/{len(tops)} passed{suffix}")
+    shutil.rmtree(stage.parent, ignore_errors=True)
     return 1 if failures else 0
 
 

@@ -43,6 +43,17 @@ suite workers by default and set `CMAKE_BUILD_PARALLEL_LEVEL=2`; change the
 worker count with `-j`. The default timeout is 240 seconds for each
 suite, executable, and repetition. Set it with `--timeout`.
 
+`--primary-generator "Ninja Multi-Config"` rewrites the registered lane's
+`RunCMake_GENERATOR` and `RunCMake_GENERATOR_IS_MULTI_CONFIG` values for both
+oracle and candidate. This is the multi-config counterpart of the registered
+Ninja lane; cases explicitly selecting a third generator remain in the
+other-generator bucket unless scored with `--score-generator`.
+`--swift-compiler /path/to/swiftc` places that compiler's directory first in
+the identical oracle/candidate `PATH` and fills registered empty
+`-DCMake_TEST_Swift=` and `-DCMAKE_Swift_COMPILER_VERSION=` suite options.
+Without the option those upstream registrations retain the reference build's
+empty values and skip their Swift cases exactly as recorded.
+
 `--oracle-cache` reuses oracle logs by suite and repetition. Its key covers the
 oracle SHA-256, checkout, build configuration, available registered helpers,
 inventory, harness and baseline hashes, tool versions and hashes, host, audit
