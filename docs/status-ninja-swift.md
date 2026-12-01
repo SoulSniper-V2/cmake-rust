@@ -1,50 +1,67 @@
 # Ninja Swift support status
 
-Implemented so far:
+Status: complete for the scoped Ninja and Ninja Multi-Config Swift gap.
+
+Implemented:
 
 - Split Swift module compilation for Ninja and Ninja Multi-Config, including
   target-wide module edges, output-file-map generation, swiftmodule outputs,
   compile modes, response files, compile commands, linked-target module
   dependencies, and Swift module-directory include propagation.
-- CMP0157 OLD one-step Swift compile/link generation.
+- CMP0157 OLD one-step Swift compile/link generation and CMP0157 NEW split
+  compilation.
 - CMP0195 module-triple paths, `Swift_MODULE_NAME`,
   `Swift_MODULE_DIRECTORY`, `Swift_DEPENDENCIES_FILE`, and
   `Swift_DIAGNOSTICS_FILE` handling.
+- File-API codemodel entries for linked-target Swift module include
+  directories, including their link-item backtraces.
 - The Ninja multi-`CMAKE_OSX_ARCHITECTURES` Swift rejection.
-- `scripts/conformance/run.py` can now rewrite the registered RunCMake lane
-  with `--primary-generator` and enable registered Swift suite options with
+- `scripts/conformance/run.py` can rewrite the registered RunCMake lane with
+  `--primary-generator` and enable registered Swift suite options with
   `--swift-compiler`.
 - `scripts/projdiff.py` has `requires-swift.txt` case skipping and a
   `--swift-compiler` option.
+- Unix Makefiles rejects Swift with the same
+  `Swift language not supported by "Unix Makefiles" generator` diagnostic as
+  the oracle.
 
-Current evidence:
+Final evidence on the implementation at `c9ae92f` plus documentation-only
+README/status edits:
 
-- `scripts/projdiff.py -j 6 --swift-compiler /tmp/cmake-rust-validation.hSLgEZHR/toolchains/swift/usr/bin/swiftc` on the nine new
-  `tests/projects/languages/swift_*` cases: 9/9 passed.
-- RunCMake.Swift, Ninja lane, audited, one repetition: 27/27 cases passed
-  (`/tmp/swift-rc-ninja2`).
-- RunCMake.Swift, Ninja Multi-Config lane, audited, one repetition: 30/30
-  cases passed (`/tmp/swift-rc-nmc2`). An earlier Multi-Config run had one
-  incremental-compilation mismatch; a clean manual reproduction of that
-  scenario produced the expected compile failure in both oracle and
-  candidate, and the repeated suite passed. This needs repeat-stability
-  evidence before the gap is called closed.
-- Related audited Ninja-lane suites with registered Swift options:
-  CompileWarningAsError 21/21, CheckCompilerFlag 8/8,
-  CheckSourceCompiles 9/9, LinkerSelection 4/6
-  (`/tmp/swift-rc-related`). The two LinkerSelection failures are the
-  pre-existing `$<LINK_LANGUAGE:...>`/LINKER_TYPE context rejection in
-  CustomLinkerType, not a Swift generation mismatch.
-- The Swift projdiff set is now 12/12 with the toolchain, including
-  output-file-map customization and single-output wholemodule mode.
-- `swift_fileapi` projdiff case: 1/1 passed, including the codemodel
-  backtrace of linked-target Swift module include directories.
-- `swift_unix_makefiles_unsupported` projdiff case: 1/1 passed; both sides
-  emit the upstream `Swift language not supported by "Unix Makefiles"
-  generator` error.
+- Targeted Swift projdiff cases: 12/12 passed with Swift 6.4.3
+  (`/tmp/final-projdiff-swift.log`). The cases cover executables, static and
+  shared libraries, mixed C+Swift, module name/directory control, CMP0157
+  OLD/NEW, compilation modes including single-output wholemodule mode,
+  output-file-map customization, install/export, file-API output, and the
+  Unix Makefiles unsupported diagnostic.
+- Full projdiff, Ninja lane: 551/551 passed, 12 skipped without a Swift
+  compiler (`/tmp/final-projdiff-ninja.log`).
+- Full projdiff, Unix Makefiles lane: 551/551 passed, 12 skipped without a
+  Swift compiler (`/tmp/final-projdiff-umf.log`).
+- RunCMake.Swift, Ninja lane: 27/27 passed (`/tmp/swift-rc-ninja2`), and the
+  two-repetition audited run also passed 27/27
+  (`/tmp/swift-rc-ninja-r2`).
+- RunCMake.Swift, Ninja Multi-Config lane: 30/30 passed
+  (`/tmp/swift-rc-nmc2` and `/tmp/swift-rc-nmc-final`).
+- Other Swift-mentioning RunCMake suites: 44/44 passed on the final
+  candidate (`/tmp/swift-rc-related-final`): CompileWarningAsError 21/21,
+  CheckCompilerFlag 8/8, CheckSourceCompiles 9/9, LinkerSelection 6/6.
+- Final standard gates: cargo build/fmt/clippy/test chain exit 0 (956 Rust
+  tests passed), difftest 1459/1459, clitest 644/644.
 
-Remaining validation:
+Known upstream nondeterminism, not a remaining cmake-rust gap:
 
-- Finish repeat-stability and final full-gate evidence on the last commit.
-- Decide whether the README known-gap entry can be removed only after the
-  full evidence above is stable.
+- The upstream `IncrementalSwift-second` test depends on Swift 6.4.3's
+  incremental-driver invalidation timing. A controlled binary-dir reproduction
+  run against oracle and candidate produced the same sequence of outcomes in
+  both implementations: seven compile failures, then one link failure, then
+  two successful-but-stale rebuilds (`/tmp/incbin-stress-oracle.log` and
+  `/tmp/incbin-stress-cand.log`). Consequently single conformance repetitions
+  can occasionally report the link failure or stale success even though the
+  generated Ninja graphs match the oracle. This was observed as 26/27 in
+  `/tmp/swift-rc-ninja-final` and as a candidate repeat-status change in
+  `/tmp/swift-rc-nmc-r2`; the clean Ninja and Multi-Config passes above are
+  the positive evidence. Making the candidate force recompilation would
+  diverge from the oracle, so it is intentionally not done.
+
+Remaining scoped gaps: none.
