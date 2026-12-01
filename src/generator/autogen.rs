@@ -1886,7 +1886,12 @@ impl Initializer {
         if self.depend_origin {
             let origin = &interp.ext.targets[&self.key];
             utilities.extend(origin.dependencies.keys().map(|name| name.to_string()));
-            utilities.extend(origin.traced_utilities.iter().map(|(name, _)| name.clone()));
+            utilities.extend(
+                origin
+                    .traced_utilities
+                    .iter()
+                    .map(|utility| utility.name.clone()),
+            );
         }
         for name in utilities {
             add_utility_dependency(interp, dir, &order_target, &name, &backtrace);

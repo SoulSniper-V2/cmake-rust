@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use crate::interp::Interp;
 use crate::messages::{Frame, MessageType};
-use crate::state::{Target, TargetKind};
+use crate::state::{BacktracedUtility, Target, TargetKind};
 
 /// One diagnostic produced during generation, in the order it was raised.
 #[derive(Clone, Debug)]
@@ -1098,7 +1098,8 @@ impl<'a> GenCtx<'a> {
     /// `EvaluateSplitConfigGenex` of cmCustomCommandGenerator.cxx (single
     /// config): evaluates `text` as `cge->Evaluate(lg, config, target)` per
     /// top-level expression and records the targets the expressions depend
-    /// on (`cge->GetTargets()`) with their cross flag into `utilities`.
+    /// on (`cge->GetTargets()`) with their cross flag and compiled
+    /// expression backtrace into `utilities`.
     /// `cmCustomCommandGenerator`'s split-config evaluation: `output_config`
     /// is where the evaluated paths will be consumed, `command_config` is
     /// the configuration of the ninja file holding the command.
@@ -1112,7 +1113,7 @@ impl<'a> GenCtx<'a> {
         output_config: &str,
         command_config: &str,
         backtrace: &[Frame],
-        utilities: Option<&mut Vec<(String, bool)>>,
+        utilities: Option<&mut Vec<BacktracedUtility>>,
     ) -> String {
         if !text.contains("$<") {
             return text.to_owned();
@@ -1151,9 +1152,13 @@ impl<'a> GenCtx<'a> {
                     .map_or(dependency.target.clone(), |target| target.name.clone());
                 if !utilities
                     .iter()
-                    .any(|(existing, cross)| *existing == name && *cross == dependency.cross)
+                    .any(|utility| utility.name == name && utility.cross == dependency.cross)
                 {
-                    utilities.push((name, dependency.cross));
+                    utilities.push(BacktracedUtility {
+                        name,
+                        cross: dependency.cross,
+                        backtrace: Rc::new(self.backtrace(dependency.backtrace)),
+                    });
                 }
             }
         }

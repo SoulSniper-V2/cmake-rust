@@ -432,7 +432,12 @@ impl<'c, 'i> Writer<'c, 'i> {
             .get("MANUALLY_ADDED_DEPENDENCIES")
             .map(|value| crate::util::expand_list(value, false))
             .unwrap_or_default();
-        utilities.extend(target.traced_utilities.iter().map(|(name, _)| name.clone()));
+        utilities.extend(
+            target
+                .traced_utilities
+                .iter()
+                .map(|utility| utility.name.clone()),
+        );
         for name in utilities {
             let found = ctx.target_at(target.makefile, &name);
             let item = Item {

@@ -46,6 +46,25 @@ impl TargetKind {
 /// `provenance` (for usage requirements and `--explain`).
 static NEXT_TARGET_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
 
+/// `BT<std::pair<std::string, bool>>`: a target-level utility dependency
+/// and the backtrace of the command that introduced it.  As upstream's `BT`
+/// ordering and equality use only the wrapped value, equality here ignores
+/// the incidental backtrace.
+#[derive(Clone, Debug)]
+pub struct BacktracedUtility {
+    pub name: String,
+    pub cross: bool,
+    pub backtrace: Rc<Vec<Frame>>,
+}
+
+impl PartialEq for BacktracedUtility {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name && self.cross == other.cross
+    }
+}
+
+impl Eq for BacktracedUtility {}
+
 #[derive(Debug)]
 pub struct Target {
     /// Process-unique identity used only for generation-time memoization.
@@ -72,8 +91,8 @@ pub struct Target {
     pub link_signatures: Vec<(bool, Frame)>,
     /// `cmTarget::GetHaveInstallRule` (set by install(TARGETS)).
     pub have_install_rule: bool,
-    /// `cmTarget::AddUtility` from dependency tracing (name, cross).
-    pub traced_utilities: Vec<(String, bool)>,
+    /// `cmTarget::AddUtility` entries from dependency tracing.
+    pub traced_utilities: Vec<BacktracedUtility>,
     /// `cmTarget::AddCodegenDependency`.
     pub codegen_dependencies: BTreeSet<String>,
     /// `cmGeneratorTarget::UnityBatchedSourceFiles`.
