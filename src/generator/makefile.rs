@@ -1015,6 +1015,81 @@ struct TargetProgress {
     marks: Vec<usize>,
 }
 
+/// Compile variables by (target, configuration, language, architecture).
+type TargetVarsCache = HashMap<(String, String, String, String), std::rc::Rc<flags::CompileVars>>;
+
+/// Targets by `Target::id` with their progress mark counts and direct
+/// in-build-system dependencies, for `CountProgressMarksInTarget`.
+struct ProgressGraph {
+    index: HashMap<usize, usize>,
+    marks: Vec<usize>,
+    depends: Vec<Vec<usize>>,
+    visited: Vec<u32>,
+    scope: u32,
+}
+
+impl ProgressGraph {
+    fn build(generator: &MakefileGenerator<'_>) -> Self {
+        let ctx = generator.ctx;
+        let targets: Vec<&Target> = ctx
+            .interp
+            .ext
+            .targets
+            .values()
+            .filter(|target| is_in_build_system(target))
+            .collect();
+        let index: HashMap<usize, usize> = targets
+            .iter()
+            .enumerate()
+            .map(|(at, target)| (target.id, at))
+            .collect();
+        let marks = targets
+            .iter()
+            .map(|target| {
+                generator
+                    .progress_of(&target.name)
+                    .map_or(0, |p| p.marks.len())
+            })
+            .collect();
+        let depends = targets
+            .iter()
+            .map(|target| {
+                super::link::target_depends(ctx, target)
+                    .iter()
+                    .filter_map(|depend| ctx.interp.ext.targets.get(&depend.key))
+                    .filter_map(|dep| index.get(&dep.id).copied())
+                    .collect()
+            })
+            .collect();
+        ProgressGraph {
+            visited: vec![0; targets.len()],
+            index,
+            marks,
+            depends,
+            scope: 0,
+        }
+    }
+
+    fn new_scope(&mut self) -> u32 {
+        self.scope += 1;
+        self.scope
+    }
+
+    fn count(&mut self, start: usize, stamp: u32) -> usize {
+        let mut count = 0;
+        let mut stack = vec![start];
+        while let Some(at) = stack.pop() {
+            if self.visited[at] == stamp {
+                continue;
+            }
+            self.visited[at] = stamp;
+            count += self.marks[at];
+            stack.extend(self.depends[at].iter().rev());
+        }
+        count
+    }
+}
+
 pub struct MakefileGenerator<'a> {
     ctx: &'a GenCtx<'a>,
     progress: Vec<(String, TargetProgress)>,
@@ -1028,6 +1103,13 @@ pub struct MakefileGenerator<'a> {
     rule_hashes: BTreeMap<String, String>,
     /// `cmGlobalGenerator::TargetOrderIndex`, computed on first use.
     target_order: Option<HashMap<String, usize>>,
+    /// The in-build-system target dependency graph with each target's
+    /// progress mark count, built once the marks are final.
+    progress_graph: std::cell::RefCell<Option<ProgressGraph>>,
+    /// `cmMakefileTargetGenerator::FlagsByLanguage`, `DefinesByLanguage`
+    /// and `IncludesByLanguage`: per target, configuration, language and
+    /// architecture.
+    target_vars: std::cell::RefCell<TargetVarsCache>,
 }
 
 impl<'a> MakefileGenerator<'a> {
@@ -1056,6 +1138,8 @@ impl<'a> MakefileGenerator<'a> {
             tidy_fixes_files: BTreeSet::new(),
             rule_hashes: BTreeMap::new(),
             target_order: None,
+            progress_graph: std::cell::RefCell::new(None),
+            target_vars: std::cell::RefCell::default(),
         }
     }
 
@@ -1717,9 +1801,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         out: &mut String,
     ) {
         let mut depends = vec![format!("{}/flags.make", self.support_rel(target, dir))];
-        let target_includes =
-            flags::compile_target_vars(self.ctx, target, &self.ctx.config, &source.language)
-                .includes;
+        let target_includes = self
+            .target_vars(target, &self.ctx.config, &source.language, "")
+            .includes
+            .clone();
         if let Some((_, include_rsp)) =
             makefile_include_response_path(self.ctx, target, &source.language, &target_includes)
         {
@@ -1972,15 +2057,15 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 .get("EXPORT_COMPILE_COMMANDS")
                 .is_some_and(is_on)
         {
-            let target_vars = flags::compile_target_vars(self.ctx, target, &self.ctx.config, lang);
+            let target_vars = self.target_vars(target, &self.ctx.config, lang, "");
             let mut exported = command.clone();
             let replacements = [
-                (format!("$({lang}_FLAGS)"), target_vars.flags_untrimmed),
-                (format!("$({lang}_DEFINES)"), target_vars.defines),
-                (format!("$({lang}_INCLUDES)"), target_vars.includes),
+                (format!("$({lang}_FLAGS)"), &target_vars.flags_untrimmed),
+                (format!("$({lang}_DEFINES)"), &target_vars.defines),
+                (format!("$({lang}_INCLUDES)"), &target_vars.includes),
             ];
             for (from, to) in replacements {
-                exported = exported.replace(&from, &to);
+                exported = exported.replace(&from, to);
             }
             for variable in ["CMAKE_START_TEMP_FILE", "CMAKE_END_TEMP_FILE"] {
                 if let Some(value) = self.ctx.var(target.makefile, variable)
@@ -3862,7 +3947,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             let _ = writeln!(out, "# compile {lang} with {compiler}");
         }
         for lang in &languages {
-            let vars = flags::compile_target_vars(self.ctx, target, &config, lang);
+            let vars = self.target_vars(target, &config, lang, "");
             let _ = writeln!(out, "{lang}_DEFINES = {}\n", vars.defines);
             let mut includes = vars.includes.clone();
             if let Some((full, rel_cur)) =
@@ -3881,8 +3966,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             let mut architectures = flags::apple_archs(self.ctx, target, &config, lang);
             architectures.push(String::new());
             for arch in architectures {
-                let vars =
-                    flags::compile_target_vars_for_arch(self.ctx, target, &config, lang, &arch);
+                let vars = self.target_vars(target, &config, lang, &arch);
                 let _ = writeln!(out, "{lang}_FLAGS{arch} = {}\n", vars.flags_untrimmed);
             }
         }
@@ -4691,6 +4775,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             text.push('\n');
             current += total_actions_for_target;
             self.progress[index].1.marks = marks;
+            *self.progress_graph.get_mut() = None;
             let _ = crate::fsutil::write_if_different(
                 Path::new(&format!("{support}/progress.make")),
                 &text,
@@ -4738,13 +4823,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         // then count their dependencies recursively without further
         // exclusion filtering.
         for (dir, targetset) in directory_targets_map.iter().enumerate() {
-            let mut emitted = std::collections::HashSet::new();
+            let emitted = self.new_progress_scope();
             let mut count = 0usize;
             for key in targetset {
                 if let Some(target) = self.ctx.interp.ext.targets.get(key)
                     && !self.target_is_excluded(dir, target)
                 {
-                    count += self.count_progress_marks_in_target(target, &mut emitted);
+                    count += self.count_progress_marks_in_target(target, Some(emitted));
                 }
             }
             let path = if dir == 0 {
@@ -4804,27 +4889,68 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             .unwrap_or_default()
     }
 
-    fn count_progress_marks_in_target(
-        &self,
-        target: &Target,
-        emitted: &mut std::collections::HashSet<String>,
-    ) -> usize {
-        if !emitted.insert(target.name.clone()) {
-            return 0;
+    /// `cmGlobalUnixMakefileGenerator3::CountProgressMarksInTarget`: the
+    /// marks of the target and of every in-build-system target reachable
+    /// through its direct dependencies, each counted once per `emitted`
+    /// scope (a [`ProgressGraph`] visit stamp).
+    fn count_progress_marks_in_target(&self, target: &Target, scope: Option<u32>) -> usize {
+        let mut graph = self.progress_graph.borrow_mut();
+        if graph.is_none() {
+            *graph = Some(ProgressGraph::build(self));
         }
+        let graph = graph.as_mut().expect("progress graph");
+        let stamp = scope.unwrap_or_else(|| graph.new_scope());
+        if let Some(&start) = graph.index.get(&target.id) {
+            return graph.count(start, stamp);
+        }
+        // A seed outside the build system still contributes its in-build
+        // dependencies.
         let mut count = self.progress_of(&target.name).map_or(0, |p| p.marks.len());
         for depend in super::link::target_depends(self.ctx, target).iter() {
             if let Some(dep) = self.ctx.interp.ext.targets.get(&depend.key)
-                && is_in_build_system(dep)
+                && let Some(&at) = graph.index.get(&dep.id)
             {
-                count += self.count_progress_marks_in_target(dep, emitted);
+                count += graph.count(at, stamp);
             }
         }
         count
     }
 
+    fn new_progress_scope(&self) -> u32 {
+        let mut graph = self.progress_graph.borrow_mut();
+        if graph.is_none() {
+            *graph = Some(ProgressGraph::build(self));
+        }
+        graph.as_mut().expect("progress graph").new_scope()
+    }
+
+    /// The target's memoized compile flags, defines and includes for one
+    /// language and architecture.
+    fn target_vars(
+        &self,
+        target: &Target,
+        config: &str,
+        lang: &str,
+        arch: &str,
+    ) -> std::rc::Rc<flags::CompileVars> {
+        let key = (
+            self.ctx.target_key(target),
+            config.to_owned(),
+            lang.to_owned(),
+            arch.to_owned(),
+        );
+        if let Some(vars) = self.target_vars.borrow().get(&key) {
+            return vars.clone();
+        }
+        let vars = std::rc::Rc::new(flags::compile_target_vars_for_arch(
+            self.ctx, target, config, lang, arch,
+        ));
+        self.target_vars.borrow_mut().insert(key, vars.clone());
+        vars
+    }
+
     fn progress_count_in_target(&self, target: &Target) -> usize {
-        self.count_progress_marks_in_target(target, &mut std::collections::HashSet::new())
+        self.count_progress_marks_in_target(target, None)
     }
 
     /// `cmGlobalGenerator::WriteSummary(target)`: Labels.txt/Labels.json in

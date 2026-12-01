@@ -27,6 +27,10 @@ pub struct UsageItem {
     pub raw: bool,
 }
 
+/// The link closure then the compile closure of a target (each in
+/// `processILibs` order).
+pub type TransitiveClosures = (Vec<String>, Vec<String>);
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LinkDependency {
     pub target: String,
@@ -103,14 +107,26 @@ impl Evaluator<'_, '_> {
         // when the target itself already names the property in the first list.
         // TRANSITIVE_LINK_PROPERTIES entries are added first and are never
         // replaced by compile ones.
-        let link_closure = self.closure(target, Usage::Link, interface)?;
-        let compile_closure = self.closure(target, Usage::Compile, interface)?;
+        // The map is memoized per target and configuration.
+        let config = self.ctx.config;
+        let closures = match self.host.transitive_closures(target, config, interface) {
+            Some(closures) => closures,
+            None => {
+                let link_closure = self.closure(target, Usage::Link, interface)?;
+                let compile_closure = self.closure(target, Usage::Compile, interface)?;
+                let closures = Rc::new((link_closure, compile_closure));
+                self.host
+                    .store_transitive_closures(target, config, interface, closures.clone());
+                closures
+            }
+        };
+        let (link_closure, compile_closure) = &*closures;
         for (variable, usage, closure) in [
-            ("TRANSITIVE_LINK_PROPERTIES", Usage::Link, &link_closure),
+            ("TRANSITIVE_LINK_PROPERTIES", Usage::Link, link_closure),
             (
                 "TRANSITIVE_COMPILE_PROPERTIES",
                 Usage::Compile,
-                &compile_closure,
+                compile_closure,
             ),
         ] {
             if self.custom_property(target, variable, name) {

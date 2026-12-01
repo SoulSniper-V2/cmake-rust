@@ -16,7 +16,8 @@ pub use preprocess::{
 };
 #[allow(unused_imports)]
 pub use target::{
-    LinkDependency, UsageItem, system_include_directories, target_usage, usage_requirements,
+    LinkDependency, TransitiveClosures, UsageItem, system_include_directories, target_usage,
+    usage_requirements,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -168,6 +169,25 @@ pub trait GenexHost {
         _interface: bool,
     ) -> Result<Option<Rc<Vec<LinkDependency>>>, GenexError> {
         Ok(None)
+    }
+    /// The memoized link and compile closures behind
+    /// `cmGeneratorTarget::GetCustomTransitiveProperties(config, ...)`
+    /// (`CustomTransitiveBuildPropertiesMap` / `...InterfacePropertiesMap`).
+    fn transitive_closures(
+        &self,
+        _target: &str,
+        _config: &str,
+        _interface: bool,
+    ) -> Option<Rc<TransitiveClosures>> {
+        None
+    }
+    fn store_transitive_closures(
+        &self,
+        _target: &str,
+        _config: &str,
+        _interface: bool,
+        _closures: Rc<TransitiveClosures>,
+    ) {
     }
     /// cmGeneratorTarget::GetLinkInterfaceDependent*Property, including its
     /// implicit built-in properties and compatibility diagnostics.

@@ -149,6 +149,10 @@ pub(super) fn clear_sources_cache(ctx: &GenCtx, target: &Target) {
     ctx.link_caches
         .borrow_mut()
         .clear_sources(&ctx.target_key(target));
+    let closure_prefix = format!("{}\0", ctx.target_key(target));
+    ctx.transitive_closures
+        .borrow_mut()
+        .retain(|key, _| !key.starts_with(&closure_prefix));
 }
 
 fn cached_string(

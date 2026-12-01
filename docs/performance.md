@@ -652,3 +652,57 @@ copy.  Peak RSS drops from 1119 MiB to 972 MiB, and both files are
 byte-identical.  The remainder is configure state (728 MiB RSS when
 generation starts) and generation caches shared with Ninja, where the
 same configuration peaks at 985 MiB against the oracle's 874 MiB.
+
+
+### Generation hot spots found by stack sampling (2026-12-01)
+
+`perf` is not available on the shared host (`perf_event_paranoid` 4), so the
+same LLVM Unix Makefiles configuration was profiled by running the candidate
+under gdb and sampling stacks with `SIGUSR1` every 150 ms during generation
+(about 90 samples per run).  Four costs stood out; each change ports a memo
+that upstream already has, or removes repeated work, without changing output:
+
+- `CountProgressMarksInTarget` (14% of samples) walked each target's
+  dependency closure with string-keyed sets and hash lookups for every
+  `Makefile2` rule and directory.  The walk now runs over an index graph of
+  in-build-system targets with mark counts and a stamped visited array.
+  `Makefile2` writing fell from 1.84 s to 0.28 s.
+- Every DAG-checker construction recomputed the link and compile closures
+  behind `GetCustomTransitiveProperties`.  Evaluating each dependency's
+  `INTERFACE_POSITION_INDEPENDENT_CODE` for the compatible-property check
+  (19% of samples) made this quadratic in the link closure.  The closures are
+  now memoized per target, configuration and interface, as upstream's
+  `CustomTransitiveBuildPropertiesMap` / `CustomTransitiveInterfacePropertiesMap`,
+  and dropped by `ClearSourcesCache`.
+- The Makefile generator recomputed a target's per-language compile flags,
+  defines and includes for every object rule (18312 computations for about
+  1500 targets).  They are now memoized per target, configuration, language
+  and architecture like `cmMakefileTargetGenerator`'s `FlagsByLanguage`,
+  `DefinesByLanguage` and `IncludesByLanguage` (1639 computations).
+- Implicit include directory filtering resolved real paths with an uncached
+  `realpath` per directory and target (1.8 million `readlink` calls against
+  the oracle's 0.35 million).  It now uses a memo like
+  `cmGlobalGenerator::GetRealPath`; the `appendAllImplicitDirs` re-emission
+  keeps upstream's uncached `cmSystemTools::GetRealPath`.
+
+All 46144 files of the LLVM Unix Makefiles build tree are byte-identical
+before and after once the build and staged-executable paths are normalized
+(only `CMakeRuleHashes.txt`, which hashes the executable path, differs).
+Gates, projdiff (562 + 562), the LLVM Ninja tree diff (619/0) and the
+RunCMake lanes (6287/6287 Ninja, 5567/5567 Makefiles, Watcom 262/262, Swift
+26/26 and 29/29) are unchanged.
+
+Three-run medians, oracle and candidate alternating on an idle host:
+
+| measurement | oracle | candidate |
+|---|---:|---:|
+| Unix Makefiles fresh configure wall | 23.5 s | 23.2 s |
+| Unix Makefiles CMake-reported generating | 7.7 s | 9.4 s |
+| Unix Makefiles peak RSS | 608 MiB | 1038 MiB |
+| Ninja fresh configure wall | 16.3 s | 15.7 s |
+| Ninja CMake-reported generating | 5.2 s | 6.4 s |
+| Ninja peak RSS | 835 MiB | 1039 MiB |
+
+Fresh-configure wall time is now at parity with the oracle for both
+generators: configuring is faster, and generation is about 1.2x the oracle.
+The remaining generation profile is flat.  Peak RSS remains higher.

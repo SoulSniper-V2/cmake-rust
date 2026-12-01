@@ -327,6 +327,32 @@ impl GenexHost for CtxHost<'_, '_> {
         Ok(Some(result))
     }
 
+    fn transitive_closures(
+        &self,
+        target: &str,
+        config: &str,
+        interface: bool,
+    ) -> Option<Rc<crate::genex::TransitiveClosures>> {
+        self.ctx
+            .transitive_closures
+            .borrow()
+            .get(&format!("{target}\0{config}\0{}", interface as u8))
+            .cloned()
+    }
+
+    fn store_transitive_closures(
+        &self,
+        target: &str,
+        config: &str,
+        interface: bool,
+        closures: Rc<crate::genex::TransitiveClosures>,
+    ) {
+        self.ctx
+            .transitive_closures
+            .borrow_mut()
+            .insert(format!("{target}\0{config}\0{}", interface as u8), closures);
+    }
+
     fn compatible_interface_property(
         &self,
         name: &str,

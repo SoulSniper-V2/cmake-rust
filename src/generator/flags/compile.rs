@@ -901,6 +901,21 @@ fn real_path(path: &str) -> String {
     )
 }
 
+/// `cmGlobalGenerator::GetRealPath`: [`real_path`] memoized for the
+/// generator's lifetime.
+fn global_real_path(ctx: &GenCtx<'_>, path: &str) -> String {
+    if let Some(real) = ctx.interp.ext.real_paths.borrow().get(path) {
+        return real.clone();
+    }
+    let real = real_path(path);
+    ctx.interp
+        .ext
+        .real_paths
+        .borrow_mut()
+        .insert(path.to_owned(), real.clone());
+    real
+}
+
 /// Compiler search paths used by cmLocalGenerator::GetIncludeDirectoriesImplicit.
 struct IncludeSearch {
     standard: Vec<String>,
@@ -931,14 +946,14 @@ impl IncludeSearch {
                         .any(|dir| dir.ends_with("/usr/include"))));
 
         let mut implicit_paths = HashSet::new();
-        implicit_dirs.retain(|dir| implicit_paths.insert(real_path(dir)));
+        implicit_dirs.retain(|dir| implicit_paths.insert(global_real_path(inputs.ctx, dir)));
         let cpath = if matches!(inputs.lang, "C" | "CXX") {
             std::env::var_os("CPATH")
                 .iter()
                 .flat_map(std::env::split_paths)
                 .map(|path| unix_slashes(&path.to_string_lossy()))
                 .filter(|dir| is_full_path(dir))
-                .map(|dir| real_path(&collapse_full_path(&dir, "")))
+                .map(|dir| global_real_path(inputs.ctx, &collapse_full_path(&dir, "")))
                 .collect()
         } else {
             HashSet::new()
@@ -952,8 +967,8 @@ impl IncludeSearch {
         }
     }
 
-    fn excludes(&self, dir: &str) -> bool {
-        let real = real_path(dir);
+    fn excludes(&self, ctx: &GenCtx<'_>, dir: &str) -> bool {
+        let real = global_real_path(ctx, dir);
         (self.implicit_paths.contains(&real) || (self.exclude_usr_include && dir == "/usr/include"))
             && !self.cpath.contains(&real)
     }
@@ -978,7 +993,7 @@ fn target_includes(inputs: &Flags<'_, '_>) -> Vec<String> {
     for item in inputs.usage_items("INCLUDE_DIRECTORIES") {
         // The target's own ISPC header directory is used verbatim.
         if item.raw {
-            if !search.excludes(&item.value) {
+            if !search.excludes(inputs.ctx, &item.value) {
                 directories.push(item.value);
             }
             continue;
@@ -992,13 +1007,13 @@ fn target_includes(inputs: &Flags<'_, '_>) -> Vec<String> {
             break;
         }
         let dir = unix_slashes(&dir);
-        if !search.excludes(&dir) {
+        if !search.excludes(inputs.ctx, &dir) {
             directories.push(dir);
         }
     }
     // The framework include directories end the target's list.
     for dir in framework_includes(inputs) {
-        if !directories.contains(&dir) && !search.excludes(&dir) {
+        if !directories.contains(&dir) && !search.excludes(inputs.ctx, &dir) {
             directories.push(dir);
         }
     }
@@ -1440,7 +1455,7 @@ fn include_directories_impl(
             .as_deref(),
     ) {
         for entry in &users {
-            if !search.excludes(&entry.0)
+            if !search.excludes(inputs.ctx, &entry.0)
                 && (Path::new(&entry.0).starts_with(&ctx.interp.home_source)
                     || Path::new(&entry.0).starts_with(&ctx.interp.home_binary))
             {
@@ -1449,7 +1464,7 @@ fn include_directories_impl(
         }
     }
     for entry in &users {
-        if !search.excludes(&entry.0) {
+        if !search.excludes(inputs.ctx, &entry.0) {
             emit(entry.clone(), &mut result);
         }
     }

@@ -525,6 +525,8 @@ pub struct Ext {
     /// computations that already ran. Diagnostics they raise are reported
     /// only on the first evaluation of the generation.
     pub computed_sources: std::cell::RefCell<BTreeSet<String>>,
+    /// `cmGlobalGenerator::RealPaths`: memoized `GetRealPath` results.
+    pub real_paths: std::cell::RefCell<std::collections::HashMap<String, String>>,
     /// Free-form registry for command modules that need global state.
     pub misc: HashMap<String, String>,
     pub configure_dependencies: std::collections::BTreeSet<String>,

@@ -191,6 +191,10 @@ pub struct GenCtx<'a> {
     /// `compile_vars`, this is a rendered-product cache local to one
     /// generation epoch and is not exported through [`Caches`].
     pub link_dependencies: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::LinkDependency>>>>>,
+    /// `CustomTransitiveBuildPropertiesMap` / `CustomTransitiveInterfacePropertiesMap`
+    /// closures keyed `target\0config\0interface`, with the same epoch as
+    /// `link_dependencies`; `ClearSourcesCache` drops a target's entries.
+    pub transitive_closures: Rc<RefCell<HashMap<String, Rc<crate::genex::TransitiveClosures>>>>,
     /// Directory-qualified target keys by process-unique target id. Target
     /// objects are immutable for the duration of generation; like
     /// `compile_vars`, this rendered-product cache is not exported through
@@ -339,6 +343,7 @@ impl<'a> GenCtx<'a> {
             usage: Rc::new(RefCell::new(HashMap::default())),
             compile_vars: Rc::new(RefCell::new(HashMap::default())),
             link_dependencies: Rc::new(RefCell::new(HashMap::default())),
+            transitive_closures: Rc::default(),
             target_keys: Rc::new(RefCell::new(HashMap::default())),
             link_caches: Rc::default(),
             dep_graph: Rc::default(),
