@@ -3982,8 +3982,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             if let Some((full, rel_cur)) =
                 makefile_include_response_path(self.ctx, target, lang, &includes)
             {
+                let response =
+                    flags::target_response_include_flags(self.ctx, target, &config, lang);
                 let _ =
-                    crate::fsutil::write_if_different(Path::new(&full), &format!("{includes}\n"));
+                    crate::fsutil::write_if_different(Path::new(&full), &format!("{response}\n"));
                 let response_flag = self
                     .ctx
                     .var(target.makefile, &format!("CMAKE_{lang}_RESPONSE_FILE_FLAG"))

@@ -1,0 +1,5 @@
+set(CMAKE_BUILD_TYPE Debug)
+add_library(t STATIC ../a.c $<$<CONFIG:Debug>:../k.ispc>)
+set_property(TARGET t PROPERTY ISPC_INSTRUCTION_SETS sse2-i32x4 avx2-i32x8)
+add_executable(e ../a.c)
+target_link_libraries(e PRIVATE t)

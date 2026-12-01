@@ -7,6 +7,7 @@ mod rule;
 pub(in crate::generator) mod standard;
 
 pub(in crate::generator) use compile::CompileVars;
+pub(crate) use compile::target_response_include_flags;
 #[allow(unused_imports, reason = "consumed by the file API codemodel")]
 pub(crate) use compile::{
     BtFrag, check_definition, compile_definitions, define_items, flag_fragments,
@@ -76,15 +77,19 @@ use crate::util::expand_list;
 /// configuration, resolving the entries before emitting build rules
 /// (including targets that have no object rules).
 pub(super) fn validate_compile_features(shared: &GenCtx) -> bool {
-    let contexts: Vec<GenCtx> = shared
-        .configs
-        .iter()
-        .map(|config| shared.for_config(config))
-        .collect();
-    for key in shared.interp.makefiles.iter().flat_map(|mf| &mf.targets) {
-        for ctx in &contexts {
-            if !compute_compile_features(ctx, &shared.interp.ext.targets[key]) {
-                return false;
+    for (index, makefile) in shared.interp.makefiles.iter().enumerate() {
+        // The configurations of each directory (GetGeneratorConfigs).
+        let local = shared.for_directory(index);
+        let contexts: Vec<GenCtx> = local
+            .configs
+            .iter()
+            .map(|config| local.for_config(config))
+            .collect();
+        for key in &makefile.targets {
+            for ctx in &contexts {
+                if !compute_compile_features(ctx, &shared.interp.ext.targets[key]) {
+                    return false;
+                }
             }
         }
     }
@@ -1169,12 +1174,21 @@ fn shell_with_make_vars(text: &str) -> String {
 /// not rewrite directory separators; cmOutputConverter performs that step
 /// only when converting a path to the shell output format.
 pub(super) fn shell_path_with_make_vars(text: &str) -> String {
+    output_path_for_existing(text, false)
+}
+
+/// `cmLocalGenerator::ConvertToIncludeReference` (ConvertToOutputForExisting)
+/// in the SHELL format, or with `response` the RESPONSE format used for
+/// include response files: no directory separator conversion, no make
+/// variables, and hyphens are quoted (Shell_Flag_IsResponse).
+pub(super) fn output_path_for_existing(text: &str, response: bool) -> String {
     let mut converted = text.to_owned();
-    if rule_msys_shell() && converted.len() > 2 && converted.as_bytes()[1] == b':' {
+    // ConvertDirectorySeparatorsForShell applies to the SHELL format only.
+    if !response && rule_msys_shell() && converted.len() > 2 && converted.as_bytes()[1] == b':' {
         let drive = converted[..1].to_owned();
         converted.replace_range(..2, &format!("/{drive}"));
     }
-    if rule_windows_shell() {
+    if rule_windows_shell() && !response {
         converted = converted.replace('/', "\\");
     }
     if rule_windows_shell()
@@ -1182,6 +1196,12 @@ pub(super) fn shell_path_with_make_vars(text: &str) -> String {
         && crate::platform::file_exists(&converted)
     {
         converted = crate::platform::short_path(&converted);
+    }
+    if response {
+        return escape_for_shell(
+            &converted,
+            rule_shell_flags() | crate::outconv::FLAG_IS_RESPONSE,
+        );
     }
     shell_with_make_vars(&converted)
 }

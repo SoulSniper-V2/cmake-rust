@@ -1318,12 +1318,23 @@ impl<'a> GenCtx<'a> {
                     report(super::tests::write_test_file(self, dir));
                 },
                 &mut || report(super::export::write_build_exports(self)),
+                &mut |globals| {
+                    // cmGlobalGenerator::Generate finishes by invoking the
+                    // extra (IDE project file) generator, if one was
+                    // selected.
+                    super::extra::generate(self, globals);
+                    self.finish_generate();
+                },
             );
             report(result);
-            // cmGlobalGenerator::Generate finishes by invoking the extra
-            // (IDE project file) generator, if one was selected.
-            super::extra::generate(self, ninja.global_targets());
+            return std::mem::take(&mut *self.errors.borrow_mut());
         }
+        self.finish_generate();
+        std::mem::take(&mut *self.errors.borrow_mut())
+    }
+
+    /// The end of `cmGlobalGenerator::Generate`, after the extra generator.
+    fn finish_generate(&self) {
         super::cpack_properties::generate(self);
         // cmGlobalGenerator::Generate ends with CheckTargetLinkLibraries:
         // validation of the link structures memoized during generation.
@@ -1341,7 +1352,6 @@ impl<'a> GenCtx<'a> {
             }
             self.warning(Vec::new(), text);
         }
-        std::mem::take(&mut *self.errors.borrow_mut())
     }
 }
 

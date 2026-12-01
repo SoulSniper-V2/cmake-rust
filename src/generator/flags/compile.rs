@@ -3,7 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use super::{
-    Flags, append, append_options, cmake_space, shell, shell_flag, shell_path_with_make_vars,
+    Flags, append, append_options, cmake_space, output_path_for_existing, shell, shell_flag,
     shell_with_make_vars, unix_command_line,
 };
 use crate::cache::convert_to_unix_slashes as unix_slashes;
@@ -902,6 +902,25 @@ fn includes(inputs: &Flags<'_, '_>, source: &SourceInfo, properties: &Props) -> 
     flags
 }
 
+/// The target's include flags in the RESPONSE format, as
+/// cmMakefileTargetGenerator::AddIncludeFlags writes them to
+/// `includes_<LANG>.rsp`.
+pub fn target_response_include_flags(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    lang: &str,
+) -> String {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang,
+    };
+    let system = system_include_dirs(&inputs);
+    include_flags_in(&inputs, &target_includes(&inputs), &system, true)
+}
+
 fn real_path(path: &str) -> String {
     std::fs::canonicalize(path).map_or_else(
         |_| path.to_owned(),
@@ -1104,6 +1123,16 @@ fn is_imported_framework_folder(inputs: &Flags<'_, '_>, target: &Target) -> bool
 }
 
 fn include_flags(inputs: &Flags<'_, '_>, dirs: &[String], system: &HashSet<String>) -> String {
+    include_flags_in(inputs, dirs, system, false)
+}
+
+/// `cmLocalGenerator::GetIncludeFlags(..., forResponseFile)`.
+fn include_flags_in(
+    inputs: &Flags<'_, '_>,
+    dirs: &[String],
+    system: &HashSet<String>,
+    response: bool,
+) -> String {
     if inputs.lang.is_empty() {
         return String::new();
     }
@@ -1148,7 +1177,7 @@ fn include_flags(inputs: &Flags<'_, '_>, dirs: &[String], system: &HashSet<Strin
                 } else {
                     flags.push_str(fw_flag);
                 }
-                flags.push_str(&shell_path_with_make_vars(&fw_dir));
+                flags.push_str(&output_path_for_existing(&fw_dir, response));
                 flags.push(' ');
             }
             continue;
@@ -1162,7 +1191,7 @@ fn include_flags(inputs: &Flags<'_, '_>, dirs: &[String], system: &HashSet<Strin
             }
             flag_used = true;
         }
-        let path = shell_path_with_make_vars(dir);
+        let path = output_path_for_existing(dir, response);
         if quote_paths && !path.starts_with('"') {
             flags.push('"');
             flags.push_str(&path);

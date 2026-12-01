@@ -475,8 +475,10 @@ pub(crate) fn check_link_libraries(ctx: &GenCtx<'_>) {
             continue;
         }
         if on(target, "LINK_LIBRARIES_ONLY_TARGETS") {
-            for config in &ctx.configs {
-                let query = Query::new(ctx, config, "");
+            // The configurations of the target's own directory.
+            let local = ctx.for_directory(target.makefile);
+            for config in &local.configs {
+                let query = Query::new(&local, config, "");
                 interface(&query, target, target);
             }
         }

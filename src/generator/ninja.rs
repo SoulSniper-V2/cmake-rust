@@ -1102,6 +1102,7 @@ impl<'a> NinjaGenerator<'a> {
         &mut self,
         after_local: &mut dyn FnMut(usize),
         after_locals: &mut dyn FnMut(),
+        before_close: &mut dyn FnMut(&[GlobalTarget]),
     ) -> std::io::Result<()> {
         let interp = self.ctx.interp;
         GCC_ON_WINDOWS.with(|cell| cell.set(self.is_gcc_on_windows()));
@@ -1233,6 +1234,13 @@ impl<'a> NinjaGenerator<'a> {
             )),
             &summary,
         )?;
+        // The rest of cmGlobalGenerator::Generate (the extra generator,
+        // CheckTargetLinkLibraries, the CMP0068 warning) runs before
+        // cmGlobalNinjaGenerator::Generate closes its streams, so its
+        // errors keep the build files from being written.
+        let globals = std::mem::take(&mut self.global_targets);
+        before_close(&globals);
+        self.global_targets = globals;
         // cmSystemTools::GetErrorOccurredFlag: the streams are marked failed,
         // so neither file is replaced. Otherwise both are rewritten
         // (cmGeneratedFileStream without copy-if-different), so build.ninja
@@ -1263,12 +1271,6 @@ impl<'a> NinjaGenerator<'a> {
             remove_unknown_tidy_fixes(std::path::Path::new(dir), &self.tidy_fixes_files);
         }
         Ok(())
-    }
-
-    /// The per-directory copies of the default global targets created by
-    /// `create_global_targets`, for the extra generators.
-    pub fn global_targets(&self) -> &[GlobalTarget] {
-        &self.global_targets
     }
 }
 
