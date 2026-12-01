@@ -64,9 +64,9 @@ Known upstream nondeterminism, not a remaining cmake-rust gap:
   two successful-but-stale rebuilds (`/tmp/incbin-stress-oracle.log` and
   `/tmp/incbin-stress-cand.log`). Consequently single conformance repetitions
   can occasionally report the link failure or stale success even though the
-  generated Ninja graphs match the oracle. This was observed as 26/27 in
-  `/tmp/swift-rc-ninja-final` and as a candidate repeat-status change in
-  `/tmp/swift-rc-nmc-r2`; the clean Ninja and Multi-Config passes above are
+  generated Ninja graphs match the oracle. This was observed as 26/27 in two additional single-config repetitions
+  (`/tmp/swift-rc-ninja-final` and `/tmp/swift-rc-ninja-final2`) and as a
+  candidate repeat-status change in `/tmp/swift-rc-nmc-r2`; the clean Ninja and Multi-Config passes above are
   the positive evidence. Making the candidate force recompilation would
   diverge from the oracle, so it is intentionally not done.
 
