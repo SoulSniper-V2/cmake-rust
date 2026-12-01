@@ -820,12 +820,13 @@ impl<'i> Collector<'_, '_, 'i> {
                 (name, false, backtrace)
             })
             .collect();
-            deps.extend(
-                target
-                    .traced_utilities
-                    .iter()
-                    .map(|(name, cross)| (name.clone(), *cross, Rc::new(Vec::new()))),
-            );
+            deps.extend(target.traced_utilities.iter().map(|utility| {
+                (
+                    utility.name.clone(),
+                    utility.cross,
+                    Rc::clone(&utility.backtrace),
+                )
+            }));
             deps.sort_by(|(a, ac, _), (b, bc, _)| (a, ac).cmp(&(b, bc)));
             deps.dedup_by(|(a, ac, _), (b, bc, _)| a == b && ac == bc);
             for (name, cross, backtrace) in deps {

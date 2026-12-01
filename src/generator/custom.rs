@@ -10,7 +10,7 @@ use std::path::Path;
 use super::ctx::GenCtx;
 use super::target::{ArtifactType, force_to_relative_path, full_path, target_in_directory};
 use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_HOST, escape_for_shell};
-use crate::state::TargetKind;
+use crate::state::{BacktracedUtility, TargetKind};
 use crate::util::{
     collapse_full_path, expand_list, filename_name, filename_path, is_full_path, is_on_opt,
 };
@@ -28,9 +28,10 @@ pub struct EvaluatedCommand {
     pub depends: Vec<String>,
     /// `cmCustomCommandGenerator::GetDepends`: evaluated DEPENDS entries.
     pub raw_depends: Vec<String>,
-    /// `cmCustomCommandGenerator::GetUtilities`: (target, cross) referenced
-    /// by command lines (argv0 executables and genex targets).
-    pub utilities: Vec<(String, bool)>,
+    /// `cmCustomCommandGenerator::GetUtilities`: target, cross flag and the
+    /// custom command's backtrace for command-line references (argv0
+    /// executables and genex targets).
+    pub utilities: Vec<BacktracedUtility>,
     pub working_directory: String,
     pub comment: Option<String>,
     /// Evaluated DEPFILE as configured, before CMP0116 transformation.
@@ -141,6 +142,9 @@ pub fn evaluate_spec_cfg(
     };
     let cmd_ctx = ctx.for_config(command_config);
     let distinct = output_config != command_config;
+    // cmCustomCommandGenerator's argv0 executable-target entry uses
+    // cc.GetBacktrace(), just as the cmGeneratorExpression constructing it did.
+    let command_backtrace = std::rc::Rc::new(spec.backtrace.clone());
     let mut utilities = Vec::new();
     for line in &spec.command_lines {
         let mut argv = Vec::new();
@@ -172,9 +176,13 @@ pub fn evaluate_spec_cfg(
         {
             if !utilities
                 .iter()
-                .any(|(name, cross)| *name == executable.name && *cross)
+                .any(|utility| utility.name == executable.name && utility.cross)
             {
-                utilities.push((executable.name.clone(), true));
+                utilities.push(BacktracedUtility {
+                    name: executable.name.clone(),
+                    cross: true,
+                    backtrace: command_backtrace.clone(),
+                });
             }
             add_target_dependency(&mut result.target_dependencies, &executable.name);
             // GetArgv0Location / emulator handling.
@@ -201,8 +209,8 @@ pub fn evaluate_spec_cfg(
         }
         result.command_lines.push(argv);
     }
-    for (name, _) in &utilities {
-        add_target_dependency(&mut result.target_dependencies, name);
+    for utility in &utilities {
+        add_target_dependency(&mut result.target_dependencies, &utility.name);
     }
     result.utilities = utilities;
 

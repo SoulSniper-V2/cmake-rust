@@ -10,14 +10,14 @@ use super::ctx::{Caches, GenCtx};
 use super::custom::make_generators;
 use super::target as gt;
 use crate::interp::Interp;
-use crate::state::{CustomCommand, CustomCommandKind, TargetKind};
+use crate::state::{BacktracedUtility, CustomCommand, CustomCommandKind, TargetKind};
 use crate::util::{collapse_full_path, expand_list, filename_name, filename_path, is_full_path};
 
 /// What tracing found for one target.
 #[derive(Default)]
 struct Traced {
     sources: Vec<String>,
-    utilities: Vec<(String, bool)>,
+    utilities: Vec<BacktracedUtility>,
     codegen: BTreeSet<String>,
 }
 
@@ -266,8 +266,19 @@ impl<'c, 'a> Tracer<'c, 'a> {
         }
     }
 
+    /// `cmTarget::AddUtility(name, cross)`: the overload without a makefile
+    /// records an empty `cmListFileBacktrace`.
     fn add_utility(&mut self, name: String, cross: bool) {
-        let utility = (name, cross);
+        self.add_backtraced_utility(BacktracedUtility {
+            name,
+            cross,
+            backtrace: std::rc::Rc::new(Vec::new()),
+        });
+    }
+
+    /// `cmTarget::AddUtility(BT<std::pair<std::string, bool>>)`: insertion
+    /// is keyed only by the wrapped value, so the first backtrace wins.
+    fn add_backtraced_utility(&mut self, utility: BacktracedUtility) {
         if !self.traced.utilities.contains(&utility) {
             self.traced.utilities.push(utility);
         }
@@ -322,10 +333,13 @@ impl<'c, 'a> Tracer<'c, 'a> {
         let mut depends: BTreeSet<String> = BTreeSet::new();
         for config in &self.ctx.configs.clone() {
             for (_, evaluated) in make_generators(self.ctx, command, config) {
-                for (name, cross) in &evaluated.utilities {
-                    self.add_utility(name.clone(), *cross);
+                // cmTargetTraceDependencies::CheckCustomCommand inserts the
+                // backtraced BT utility entries produced by the custom
+                // command generator rather than constructing new utilities.
+                for utility in &evaluated.utilities {
+                    self.add_backtraced_utility(utility.clone());
                     if command.codegen {
-                        self.traced.codegen.insert(name.clone());
+                        self.traced.codegen.insert(utility.name.clone());
                     }
                 }
                 depends.extend(evaluated.raw_depends);

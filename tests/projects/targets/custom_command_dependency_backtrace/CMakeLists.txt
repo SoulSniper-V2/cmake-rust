@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(CustomCommandDependencyBacktrace C)
+add_executable(tool tool.c)
+add_custom_command(OUTPUT generated.h COMMAND tool generated.h)
+add_custom_target(generate-header DEPENDS generated.h)
+add_custom_target(run-tool COMMAND tool)
+add_custom_command(OUTPUT generated.c COMMAND $<TARGET_FILE:tool> generated.c)
+add_executable(use-generated generated.c)
