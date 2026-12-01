@@ -119,7 +119,7 @@ Each of these fails with an explicit error, never silently:
 - Unix Makefiles: Kitware's own configured tree matches the reference file for file except `Makefile.cmake` (CMake-root module paths, because the reference reads its modules from its source tree) and the configure log (random try-compile names). All 194 `tests/projects` cases match in both the Ninja and Unix Makefiles lanes; `Makefile2` dependency lines, which upstream orders by object pointer value, are compared sorted. [`docs/unix-makefiles-status.md`](docs/unix-makefiles-status.md) has the details.
 - XCFramework linking, which needs macOS `plutil`.
 
-Two upstream outputs are ordered by pointer or hash value and can't be reproduced exactly: the file-API `dependencies` order, and the order of some reserved-name build-database errors.
+Some upstream outputs are ordered by pointer or hash value and can't be reproduced exactly: the file-API `dependencies` order, the order of some reserved-name build-database errors, and the order of multiple linked Swift module dependencies in one target.
 
 `file(DOWNLOAD)` and `file(UPLOAD)` load the host's `libcurl.so.4` at the first transfer. Status and error strings come from the `curl_easy_strerror` table of the curl 8.14.1 that CMake vendors. `LOG` output comes from the host libcurl, so its wording can differ.
 

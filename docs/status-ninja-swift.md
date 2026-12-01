@@ -51,6 +51,12 @@ README/status edits:
 
 Known upstream nondeterminism, not a remaining cmake-rust gap:
 
+- Upstream orders multiple linked Swift module dependencies by
+  `cmGeneratorTarget` pointer value through `cmTargetDependSet`. In ten fresh
+  oracle configures of a two-module probe, the oracle emitted `A.swiftmodule
+  B.swiftmodule` three times and `B.swiftmodule A.swiftmodule` seven times;
+  the candidate deterministically emits the former. This is upstream run-to-run
+  nondeterminism, not a semantic ordering requirement.
 - The upstream `IncrementalSwift-second` test depends on Swift 6.4.3's
   incremental-driver invalidation timing. A controlled binary-dir reproduction
   run against oracle and candidate produced the same sequence of outcomes in
