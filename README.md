@@ -39,7 +39,18 @@ Beyond those four, about 95 unmodified open-source projects were configured with
 
 Twelve of the libraries were also run in Ninja Multi-Config, Debug and RelWithDebInfo with shared libraries, and the CodeBlocks generator, comparing installed trees as well. LLVM was compared in ten more configurations: more subprojects (lld, mlir, polly, bolt, flang, lldb, clang-tools-extra), the runtimes (both from the top level and standalone), Debug with assertions and shared libraries, the dylib build, all targets, Ninja Multi-Config, and the nested native tablegen build. Every one of those is identical as well.
 
-The sweeps found and fixed six bugs, each with a regression test. The only remaining byte differences are outside CMake's control: a Meson subbuild that cpr runs at configure time (timestamps, random directory names), and linker build IDs in libjpeg-turbo's installed executables, which embed the differing install prefix. The few remaining test failures were checked against the Kitware-configured build and are environmental (fixed ports, missing model files, Docker).
+A re-run on 2026-12-01 of the 57 locally checked-out projects (the first two library rows plus the Unix Makefiles sweep's additions), now also requesting File API replies (codemodel, cache, cmakeFiles, toolchains) and covering Ninja, Unix Makefiles and Ninja Multi-Config, found differences the earlier sweeps had not exercised. In the first pass, 21 of the 114 Ninja and Unix Makefiles runs differed. The real bugs were:
+
+- `add_definitions` flags missing from File API compile fragments
+- a subdirectory's own `CMAKE_BUILD_TYPE` being ignored in single-config generators (argparse)
+- missing backtraces on custom-command utility dependencies
+- per-source compile groups (OpenCV)
+- static-library PDB clean paths
+- relative-path tops for sources under the build tree
+
+All are fixed with regression tests (`de1daa3`). With `treediff.py --same-path` (both tools configure the same directory in turn), 168 of the 171 project × generator trees are byte-identical. The other three are libcbor's `_CMakeLTOTest` objects, whose GCC LTO section names carry a per-compile random suffix, plus, in Ninja Multi-Config, the order in which Ninja finished that check's two compiles in `CMakeConfigureLog.yaml`. The LTO differences appear identically when the oracle is compared with itself.
+
+The earlier sweeps found and fixed six bugs, each with a regression test. The only remaining byte differences are outside CMake's control: a Meson subbuild that cpr runs at configure time (timestamps, random directory names), and linker build IDs in libjpeg-turbo's installed executables, which embed the differing install prefix. The few remaining test failures were checked against the Kitware-configured build and are environmental (fixed ports, missing model files, Docker).
 
 About 134,000 lines of Rust. The only dependencies are small crates for hashing, compression, tar, regex and JSON; the CMake language, generator expressions, policies, the target model, link computation and the Ninja generator are all implemented here.
 
@@ -77,11 +88,11 @@ The harnesses in `scripts/`:
 |---|---|---|
 | `difftest.py` | script mode (`cmake -P`): output, errors, exit codes | 1,459 cases |
 | `clitest.py` | the command line: `-E` tools, `--build`, `--install`, presets | 644 cases |
-| `projdiff.py` | project mode: generated files, configure logs, install-tree exports, file-API replies, builds, no-op and touch-rebuild checks; run for Ninja and Unix Makefiles | 541 projects each |
+| `projdiff.py` | project mode: generated files, configure logs, install-tree exports, file-API replies, builds, no-op and touch-rebuild checks; run for Ninja and Unix Makefiles | 574 projects each |
 | `ctestdiff.py`, `cpackdiff.py` | the Rust `ctest` and `cpack` against Kitware's: streams, exit codes, dashboard XML, packages | 361 and 168 cases |
 | `installcasediff.py` | producer/consumer pairs: install and export trees (incl. ELF `RUNPATH`/`SONAME`), then a second project's `find_package` configure and build | 36 cases |
 | `statediff.py` | end-of-configure interpreter state: every variable, cache entry and property | LLVM: 94,998 lines, 0 differences |
-| `treediff.py` | every file of a freshly configured build tree, for any generator | ~95 real-world projects, 0 differences |
+| `treediff.py` | every file of a freshly configured build tree, for any generator (`--same-path` configures both tools in the same directory) | ~95 real-world projects; 2026-12-01 re-run: 168 / 171 trees identical, the rest oracle-nondeterministic (see above) |
 | `fuzzdiff.py`, `fuzz_regex.py`, `fuzz_file.py`, `fuzz_find.py`, `fuzz_cli.py`, `fuzz_project.py` | random scripts, generator expressions, regexes, `file()` sequences, `find_*`/`find_package` searches, `cmake -E` sequences and whole projects (target graphs, usage requirements, PCH, unity, custom commands, install/export), deterministic per `--seed`; output, errors, traces, generated build trees, builds and `cmake --install` results | 100,000+ cases across Ninja, Ninja Multi-Config and every extra generator: 0 differences outside one crash case and compressed-archive bytes (which depend on the linked liblzma) |
 | `conformance/` | Kitware's own RunCMake test suite | see [`docs/conformance.md`](docs/conformance.md) |
 | `ninjadiff.py`, `dapdiff.py`, `autogendiff.py` | `build.ninja` structure, the debugger protocol, Qt AUTOGEN | |
