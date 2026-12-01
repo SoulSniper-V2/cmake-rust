@@ -2292,7 +2292,7 @@ fn build(argv: &[String], cwd: &str) -> i32 {
     let makefile_supported = if cfg!(windows) {
         crate::generator::make_flavor::is_makefile_generator(generator)
     } else {
-        generator == "Unix Makefiles"
+        matches!(generator, "Unix Makefiles" | "Watcom WMake")
     };
     let visual_studio = crate::generator::visualstudio::is_visual_studio(generator);
     if !matches!(generator, "Ninja" | "Ninja Multi-Config") && !makefile_supported && !visual_studio

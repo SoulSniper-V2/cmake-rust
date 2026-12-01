@@ -749,6 +749,21 @@ fn render_defines(inputs: &Flags<'_, '_>, groups: &[Vec<String>]) -> String {
             }
         }
         for definition in sorted {
+            if super::rule_shell_flags() & crate::outconv::FLAG_WATCOM_WMAKE != 0 {
+                // cmLocalGenerator::JoinDefines: Watcom parses the complete
+                // definition itself, so CMake does not shell-escape the value;
+                // '$' and '#' are only protected from WMake expansion by
+                // prefixing them with another '$'.
+                let mut flag = prefix.clone();
+                for ch in definition.chars() {
+                    if matches!(ch, '$' | '#') {
+                        flag.push('$');
+                    }
+                    flag.push(ch);
+                }
+                append(&mut result, &flag);
+                continue;
+            }
             let (name, value) = definition
                 .split_once('=')
                 .map_or((definition, None), |(name, value)| (name, Some(value)));

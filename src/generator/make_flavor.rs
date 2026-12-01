@@ -35,6 +35,8 @@ pub struct MakeFlavor {
     /// Borland's local generator settings.
     pub make_command_escape_target_twice: bool,
     pub borland_make_curly_hack: bool,
+    /// `IsGNUMakeJobServerAware` (true only for generators using GNU make).
+    pub gnu_jobserver: bool,
 }
 
 /// `cmGlobalUnixMakefileGenerator3::cmGlobalUnixMakefileGenerator3`.
@@ -63,6 +65,7 @@ const UNIX: MakeFlavor = MakeFlavor {
     need_symbolic_mark: false,
     make_command_escape_target_twice: false,
     borland_make_curly_hack: false,
+    gnu_jobserver: true,
 };
 
 const NMAKE: MakeFlavor = MakeFlavor {
@@ -78,6 +81,7 @@ const NMAKE: MakeFlavor = MakeFlavor {
     make_silent_flag: "/nologo",
     // nmake breaks on '!' in long-line dependencies.
     tool_supports_long_line_dependencies: false,
+    gnu_jobserver: false,
     ..UNIX
 };
 
@@ -122,6 +126,7 @@ const BORLAND: MakeFlavor = MakeFlavor {
     empty_rule_hack_depends: "NUL",
     make_command_escape_target_twice: true,
     borland_make_curly_hack: true,
+    gnu_jobserver: false,
     ..UNIX
 };
 
@@ -139,6 +144,7 @@ const WATCOM: MakeFlavor = MakeFlavor {
     make_silent_flag: "-h",
     empty_rule_hack_command: "@%null",
     need_symbolic_mark: true,
+    gnu_jobserver: false,
     ..UNIX
 };
 

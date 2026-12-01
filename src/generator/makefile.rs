@@ -158,6 +158,18 @@ fn shell_path(ctx: &GenCtx<'_>, path: &str) -> String {
     )
 }
 
+/// `ConvertToOutputFormat(path, SHELL, useWatcomQuote)`.
+fn shell_path_watcom(_ctx: &GenCtx<'_>, path: &str, use_watcom_quote: bool) -> String {
+    let mut flags = shell_flags(true);
+    if use_watcom_quote {
+        flags |= crate::outconv::FLAG_WATCOM_QUOTE;
+    }
+    crate::outconv::escape_for_shell(
+        &shell_separators(&crate::cache::convert_to_unix_slashes(path)),
+        flags,
+    )
+}
+
 fn shell_path_keep_trailing_slash(ctx: &GenCtx<'_>, path: &str) -> String {
     let mut converted = shell_path(ctx, path);
     if path.ends_with('/') && !converted.ends_with(['/', '\\']) {
@@ -196,12 +208,13 @@ fn maybe_relative_cur_preserve_slashes(ctx: &GenCtx<'_>, dir: usize, path: &str)
 /// lists embedded in a link script.  Response-file quoting intentionally
 /// quotes leading or embedded hyphens even though the script is read by a
 /// shell.
-fn response_path(ctx: &GenCtx<'_>, path: &str) -> String {
+fn response_path(ctx: &GenCtx<'_>, path: &str, use_watcom_quote: bool) -> String {
     let _ = ctx;
-    crate::outconv::escape_for_shell(
-        &crate::cache::convert_to_unix_slashes(path),
-        crate::outconv::FLAG_IS_UNIX | crate::outconv::FLAG_IS_RESPONSE,
-    )
+    let mut flags = crate::outconv::FLAG_IS_UNIX | crate::outconv::FLAG_IS_RESPONSE;
+    if use_watcom_quote {
+        flags |= crate::outconv::FLAG_WATCOM_QUOTE;
+    }
+    crate::outconv::escape_for_shell(&crate::cache::convert_to_unix_slashes(path), flags)
 }
 
 fn maybe_relative_top(ctx: &GenCtx<'_>, path: &str) -> String {
@@ -310,6 +323,84 @@ fn quote_output_path(path: &str) -> String {
     }
 }
 
+/// `cmLocalUnixMakefileGenerator3::ConvertToQuotedOutputPath`: object-list
+/// paths are always quoted; Watcom uses single quotes inside the shell's
+/// double quotes on Unix so its own argument parser sees them as one word.
+fn convert_to_quoted_output_path(path: &str, use_watcom_quote: bool) -> String {
+    let mut components: Vec<String> = Vec::new();
+    let bytes = path.as_bytes();
+    let (root, consumed) = if bytes.len() >= 2
+        && ((bytes[0] == b'/' && bytes[1] == b'/') || (bytes[0] == b'\\' && bytes[1] == b'\\'))
+    {
+        ("//".to_owned(), 2)
+    } else if !bytes.is_empty() && (bytes[0] == b'/' || bytes[0] == b'\\') {
+        ("/".to_owned(), 1)
+    } else if bytes.len() >= 3 && bytes[1] == b':' && matches!(bytes[2], b'/' | b'\\') {
+        (format!("{}:/", bytes[0] as char), 3)
+    } else if bytes.len() >= 2 && bytes[1] == b':' {
+        (format!("{}:", bytes[0] as char), 2)
+    } else if bytes.first() == Some(&b'~') {
+        let mut end = 1;
+        while end < bytes.len() && bytes[end] != b'/' {
+            end += 1;
+        }
+        let consumed = end + usize::from(end < bytes.len());
+        (format!("{}/", &path[..end]), consumed)
+    } else {
+        (String::new(), 0)
+    };
+    components.push(root);
+    let rest = &path[consumed..];
+    let rest_bytes = rest.as_bytes();
+    let mut first = 0;
+    for index in 0..rest_bytes.len() {
+        if matches!(rest_bytes[index], b'/' | b'\\') {
+            components.push(rest[first..index].to_owned());
+            first = index + 1;
+        }
+    }
+    if !rest.is_empty() {
+        components.push(rest[first..].to_owned());
+    }
+
+    let unix = !cfg!(windows);
+    let mut result = if use_watcom_quote {
+        if unix {
+            "\"'".to_owned()
+        } else {
+            "'".to_owned()
+        }
+    } else {
+        "\"".to_owned()
+    };
+    if !components.is_empty() {
+        result.push_str(&components[0]);
+        if components.len() > 1 {
+            let end = components.len() - 1;
+            let middle = components[1..end]
+                .iter()
+                .filter(|component| !component.is_empty())
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+            if !middle.is_empty() {
+                result.push_str(&middle.join("/"));
+            }
+            result.push('/');
+            result.push_str(&components[end]);
+        }
+    }
+    if use_watcom_quote {
+        if unix {
+            result.push_str("'\"");
+        } else {
+            result.push('\'');
+        }
+    } else {
+        result.push('"');
+    }
+    result
+}
+
 fn strip_last_extension(path: &str) -> &str {
     path.rfind('.').map_or(path, |pos| &path[..pos])
 }
@@ -333,10 +424,19 @@ fn apply_verbose_default(ctx: &GenCtx<'_>, out: &mut String) {
         .var(0, "CMAKE_VERBOSE_MAKEFILE")
         .is_some_and(|v| is_on(&v))
     {
-        *out = out.replace(
-            ".SUFFIXES: .hpux_make_needs_suffix_list\n\n",
-            ".SUFFIXES: .hpux_make_needs_suffix_list\n\n# Produce verbose output by default.\nVERBOSE = 1\n\n",
-        );
+        if flavor().watcom_wmake {
+            // cmLocalUnixMakefileGenerator3::WriteSpecialTargetsTop writes
+            // .ERASE before the verbose default for Watcom.
+            *out = out.replace(
+                ".ERASE\n\n",
+                ".ERASE\n\n# Produce verbose output by default.\nVERBOSE = 1\n\n",
+            );
+        } else {
+            *out = out.replace(
+                ".SUFFIXES: .hpux_make_needs_suffix_list\n\n",
+                ".SUFFIXES: .hpux_make_needs_suffix_list\n\n# Produce verbose output by default.\nVERBOSE = 1\n\n",
+            );
+        }
     }
 }
 
@@ -500,6 +600,7 @@ fn makefile_object_entries(
     target: &Target,
     objects: &[String],
     externals: &[String],
+    use_watcom_quote: bool,
 ) -> Vec<String> {
     let pch_extension = ctx.var(target.makefile, "CMAKE_PCH_EXTENSION");
     let dir = target.makefile;
@@ -510,16 +611,16 @@ fn makefile_object_entries(
                 .as_ref()
                 .is_none_or(|extension| !object.ends_with(extension.as_str()))
         })
-        .map(|object| response_path(ctx, object))
-        .chain(
-            externals
-                .iter()
-                .map(|object| response_path(ctx, &maybe_relative_cur(ctx, dir, object))),
-        )
+        .map(|object| response_path(ctx, object, use_watcom_quote))
+        .chain(externals.iter().map(|object| {
+            response_path(ctx, &maybe_relative_cur(ctx, dir, object), use_watcom_quote)
+        }))
         .chain(
             super::ispc::generated_objects(ctx, target, &ctx.config)
                 .iter()
-                .map(|object| response_path(ctx, &maybe_relative_cur(ctx, dir, object))),
+                .map(|object| {
+                    response_path(ctx, &maybe_relative_cur(ctx, dir, object), use_watcom_quote)
+                }),
         )
         .collect()
 }
@@ -573,14 +674,70 @@ fn makefile_use_archive_rules(ctx: &GenCtx<'_>, target: &Target, language: &str)
             .is_empty()
 }
 
+/// `cmGeneratorTarget::GetCreateRuleVariable` for the Makefile target
+/// generators (including the static-library IPO feature rule).
+fn makefile_create_rule_var(
+    ctx: &GenCtx<'_>,
+    target: &Target,
+    config: &str,
+    language: &str,
+) -> String {
+    let create_var = match target.kind {
+        TargetKind::Executable => {
+            let with_exports = format!("CMAKE_{language}_LINK_EXECUTABLE_WITH_EXPORTS");
+            if target.is_executable_with_exports()
+                && ctx.var(target.makefile, &with_exports).is_some()
+            {
+                with_exports
+            } else {
+                format!("CMAKE_{language}_LINK_EXECUTABLE")
+            }
+        }
+        TargetKind::StaticLibrary => format!("CMAKE_{language}_CREATE_STATIC_LIBRARY"),
+        TargetKind::SharedLibrary => {
+            if target.is_archived_aix_shared_library() {
+                format!("CMAKE_{language}_CREATE_SHARED_LIBRARY_ARCHIVE")
+            } else {
+                format!("CMAKE_{language}_CREATE_SHARED_LIBRARY")
+            }
+        }
+        TargetKind::ModuleLibrary => format!("CMAKE_{language}_CREATE_SHARED_MODULE"),
+        _ => String::new(),
+    };
+    if target.kind == TargetKind::StaticLibrary && flags::ipo_enabled(ctx, target, config, language)
+    {
+        let ipo_var = format!("{create_var}_IPO");
+        if ctx.var(target.makefile, &ipo_var).is_some() {
+            return ipo_var;
+        }
+    }
+    create_var
+}
+
+/// `cmMakefileTargetGenerator::CheckUseResponseFileForLibraries`.
+fn makefile_use_response_file_for_libraries(
+    ctx: &GenCtx<'_>,
+    target: &Target,
+    language: &str,
+) -> bool {
+    target.kind != TargetKind::StaticLibrary
+        && ctx
+            .var(
+                target.makefile,
+                &format!("CMAKE_{language}_USE_RESPONSE_FILE_FOR_LIBRARIES"),
+            )
+            .is_some_and(|value| !value.is_empty() && is_on(&value))
+}
+
 fn makefile_response_plan(
     ctx: &GenCtx<'_>,
     target: &Target,
     objects: &[String],
     externals: &[String],
     language: &str,
+    use_watcom_quote: bool,
 ) -> (bool, Vec<String>) {
-    let entries = makefile_object_entries(ctx, target, objects, externals);
+    let entries = makefile_object_entries(ctx, target, objects, externals, use_watcom_quote);
     let use_response = makefile_use_response_objects(ctx, target, language, &entries);
     let strings = if use_response {
         makefile_object_strings(&entries, 131000)
@@ -753,7 +910,7 @@ fn build_file_header(_name: &str) -> String {
     }
     out.push_str(".SUFFIXES: .hpux_make_needs_suffix_list\n\n");
     if flavor.watcom_wmake {
-        out.push_str(".ERASE\n\n");
+        out.push_str("\n.ERASE\n\n");
     }
     if flavor.watcom_wmake {
         out.push_str("!ifndef VERBOSE\n.SILENT\n!endif\n\n");
@@ -763,7 +920,11 @@ fn build_file_header(_name: &str) -> String {
         );
         out.push_str("#Suppress display of executed commands.\n$(VERBOSE).SILENT:\n\n");
     }
-    out.push_str("# A target that is always out of date.\ncmake_force:");
+    out.push_str("# A target that is always out of date.\n");
+    if let Some(mark) = SYMBOLIC_RULE.with(|rule| rule.borrow().clone()) {
+        let _ = writeln!(out, "cmake_force: {mark}");
+    }
+    out.push_str("cmake_force:");
     if !flavor.empty_rule_hack_depends.is_empty() {
         out.push(' ');
         out.push_str(flavor.empty_rule_hack_depends);
@@ -788,6 +949,21 @@ fn build_file_header(_name: &str) -> String {
     }
     out.push_str(
         "# The CMake executable.\nCMAKE_COMMAND = @CMAKE_COMMAND@\n\n# The command to remove a file.\nRM = @CMAKE_COMMAND@ -E rm -f\n\n# Escaping for special characters.\nEQUALS = =\n\n# The top-level source directory on which CMake was run.\nCMAKE_SOURCE_DIR = @CMAKE_SOURCE_DIR@\n\n# The top-level build directory on which CMake was run.\nCMAKE_BINARY_DIR = @CMAKE_BINARY_DIR@\n\n",
+    );
+    out
+}
+
+/// The first rule of Makefile2 and the local Makefiles, written through
+/// WriteMakeRule so Makefile dialects get their symbolic-target spelling.
+fn default_target_rules() -> String {
+    let mut out = String::new();
+    write_make_rule(
+        &mut out,
+        Some("Default target executed when no arguments are given to make."),
+        "default_target",
+        &["all".to_owned()],
+        &[],
+        true,
     );
     out
 }
@@ -2014,7 +2190,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     &vars,
                 )
             };
-            if dir != 0 {
+            if dir != 0 && !template.is_empty() {
                 let target_dir = self.ctx.interp.makefiles[dir].binary_dir.clone();
                 command = create_cd_commands(
                     self.ctx,
@@ -2227,7 +2403,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
             // cmMakefileTargetGenerator::WriteMakeRule: outputs are checked
             // for SYMBOLIC only when the generator needs the mark (Watcom).
-            let need_symbolic = flavor().watcom_wmake;
+            let need_symbolic = flavor().need_symbolic_mark;
             let output_symbolic = |output: &str| {
                 need_symbolic
                     && crate::commands::target::find_source_index(
@@ -2436,7 +2612,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             lines.push(line);
         }
         lines = create_cd_commands(self.ctx, lines, &working_directory, relative_dir);
-        if evaluated.job_server_aware {
+        if evaluated.job_server_aware && flavor().gnu_jobserver {
             for line in &mut lines {
                 *line = format!("+{line}");
             }
@@ -2644,7 +2820,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         );
 
         let response_flag = makefile_device_response_flag(self.ctx, target);
-        let entries = makefile_object_entries(self.ctx, target, objects, externals);
+        let entries = makefile_object_entries(self.ctx, target, objects, externals, false);
         let use_response_objects =
             makefile_use_response_objects(self.ctx, target, "CUDA", &entries);
         let object_strings = if use_response_objects {
@@ -2826,6 +3002,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let config = self.ctx.config.clone();
         let dir = target.makefile;
         let language = gt::linker_language(self.ctx, target, &config);
+        let create_var = makefile_create_rule_var(self.ctx, target, &config, &language);
+        let use_watcom_quote = self
+            .ctx
+            .var(target.makefile, &format!("{create_var}_USE_WATCOM_QUOTE"))
+            .is_some_and(|value| is_on(&value));
+        let response_libraries =
+            makefile_use_response_file_for_libraries(self.ctx, target, &language);
         let varname = target
             .name
             .replace('.', "_")
@@ -2843,15 +3026,16 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let write_objects_variable = |out: &mut String, name: &str, entries: &[String]| {
             let _ = write!(out, "{varname}{name} =");
             for object in entries {
+                let path = if flavor().force_unix_paths {
+                    object.clone()
+                } else {
+                    shell_separators(object)
+                };
                 let _ = write!(
                     out,
                     " \\
-\"{}\"",
-                    quote_output_path(&if flavor().force_unix_paths {
-                        object.clone()
-                    } else {
-                        shell_separators(object)
-                    })
+{}",
+                    convert_to_quoted_output_path(&path, use_watcom_quote)
                 );
             }
             out.push_str("\n\n");
@@ -2927,7 +3111,14 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let line = if target.kind == TargetKind::StaticLibrary {
             super::link::LinkLine::default()
         } else {
-            super::link::makefile_link_line(self.ctx, target, &config, &language)
+            super::link::makefile_link_line(
+                self.ctx,
+                target,
+                &config,
+                &language,
+                response_libraries,
+                use_watcom_quote,
+            )
         };
         let link_commands = self.write_link_script(
             target,
@@ -2936,10 +3127,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &language,
             support_rel_cur,
             &line,
+            &create_var,
+            use_watcom_quote,
         );
         let use_archive_rules = makefile_use_archive_rules(self.ctx, target, &language);
-        let (mut use_response_objects, object_strings) =
-            makefile_response_plan(self.ctx, target, objects, externals, &language);
+        let (mut use_response_objects, object_strings) = makefile_response_plan(
+            self.ctx,
+            target,
+            objects,
+            externals,
+            &language,
+            use_watcom_quote,
+        );
         if use_archive_rules {
             use_response_objects = false;
         }
@@ -2979,15 +3178,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             );
         }
         let libraries_text = makefile_link_libraries(&line);
-        let use_response_libraries = target.kind != TargetKind::StaticLibrary
-            && self
-                .ctx
-                .var(
-                    target.makefile,
-                    &format!("CMAKE_{language}_USE_RESPONSE_FILE_FOR_LIBRARIES"),
-                )
-                .is_some_and(|value| !value.is_empty() && is_on(&value))
-            && !libraries_text.trim_start().is_empty();
+        let use_response_libraries = response_libraries && !libraries_text.trim_start().is_empty();
         if use_response_libraries {
             depends.push(format!("{support_rel_top}/linkLibs.rsp"));
         }
@@ -3202,6 +3393,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn write_link_script(
         &self,
         target: &Target,
@@ -3210,16 +3402,29 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         language: &str,
         _support_rel_cur: &str,
         line: &super::link::LinkLine,
+        create_var: &str,
+        use_watcom_quote: bool,
     ) -> Vec<String> {
         LINK_SCRIPT_SHELL.with(|cell| cell.set(flavor().use_link_script));
         let config = self.ctx.config.clone();
         let dir = target.makefile;
         let names = gt::names(self.ctx, target, &config);
         let target_full = gt::full_path(self.ctx, target, &config, ArtifactType::Runtime, true);
-        let target_shell = shell_path(self.ctx, &maybe_relative_cur(self.ctx, dir, &target_full));
-        let entries = makefile_object_entries(self.ctx, target, objects, externals);
-        let (mut use_response_objects, object_strings) =
-            makefile_response_plan(self.ctx, target, objects, externals, language);
+        let target_shell = shell_path_watcom(
+            self.ctx,
+            &maybe_relative_cur(self.ctx, dir, &target_full),
+            use_watcom_quote,
+        );
+        let entries =
+            makefile_object_entries(self.ctx, target, objects, externals, use_watcom_quote);
+        let (mut use_response_objects, object_strings) = makefile_response_plan(
+            self.ctx,
+            target,
+            objects,
+            externals,
+            language,
+            use_watcom_quote,
+        );
         if makefile_use_archive_rules(self.ctx, target, language) {
             use_response_objects = false;
         }
@@ -3255,28 +3460,6 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             object_list.push(' ');
             object_list.push_str(&device_object);
         }
-        let mut create_var = match target.kind {
-            TargetKind::Executable => {
-                let with_exports = format!("CMAKE_{language}_LINK_EXECUTABLE_WITH_EXPORTS");
-                if target.is_executable_with_exports()
-                    && self.ctx.var(target.makefile, &with_exports).is_some()
-                {
-                    with_exports
-                } else {
-                    format!("CMAKE_{language}_LINK_EXECUTABLE")
-                }
-            }
-            TargetKind::StaticLibrary => format!("CMAKE_{language}_CREATE_STATIC_LIBRARY"),
-            TargetKind::SharedLibrary => {
-                if target.is_archived_aix_shared_library() {
-                    format!("CMAKE_{language}_CREATE_SHARED_LIBRARY_ARCHIVE")
-                } else {
-                    format!("CMAKE_{language}_CREATE_SHARED_LIBRARY")
-                }
-            }
-            TargetKind::ModuleLibrary => format!("CMAKE_{language}_CREATE_SHARED_MODULE"),
-            _ => String::new(),
-        };
         let ipo = flags::ipo_enabled(self.ctx, target, &config, language);
         let feature_rule = |var: String| {
             if ipo {
@@ -3287,12 +3470,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             }
             var
         };
-        if target.kind == TargetKind::StaticLibrary {
-            create_var = feature_rule(create_var);
-        }
         let mut template = self
             .ctx
-            .var(target.makefile, &create_var)
+            .var(target.makefile, create_var)
             .unwrap_or_default();
         if template.is_empty() && target.kind != TargetKind::StaticLibrary && !create_var.is_empty()
         {
@@ -3330,15 +3510,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             &maybe_relative_cur(self.ctx, dir, &gt::support_directory(self.ctx, target)),
         );
         let mut libraries = makefile_link_libraries(line);
-        let use_response_libraries = target.kind != TargetKind::StaticLibrary
-            && self
-                .ctx
-                .var(
-                    target.makefile,
-                    &format!("CMAKE_{language}_USE_RESPONSE_FILE_FOR_LIBRARIES"),
-                )
-                .is_some_and(|value| !value.is_empty() && is_on(&value))
-            && !libraries.trim_start().is_empty();
+        let use_response_libraries =
+            makefile_use_response_file_for_libraries(self.ctx, target, language)
+                && !libraries.trim_start().is_empty();
         if use_response_libraries {
             let path = format!("{support}/linkLibs.rsp");
             let _ = crate::fsutil::write_if_different(Path::new(&path), &format!("{libraries}\n"));
@@ -3348,14 +3522,22 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             );
         }
         let target_implib = if names.import_library.is_empty() {
-            String::new()
+            // TARGET_IMPLIB is shell-converted even when empty; an empty shell
+            // word is written as "" so the wlink `implib=` value remains a
+            // distinct empty argument exactly as upstream emits it.
+            shell_path(self.ctx, "")
         } else {
+            // cmMakefileLibraryTargetGenerator uses TargetNames.ImportLibrary
+            // here, even when the platform has no real import-library name;
+            // with a versioned Unix soname upstream therefore emits the
+            // version-only `.N` name rather than the artifact output path.
+            let import_directory = gt::directory(self.ctx, target, &config, ArtifactType::Import);
             shell_path(
                 self.ctx,
                 &maybe_relative_cur(
                     self.ctx,
                     dir,
-                    &gt::full_path(self.ctx, target, &config, ArtifactType::Import, false),
+                    &format!("{import_directory}/{}", names.import_library),
                 ),
             )
         };
@@ -3473,7 +3655,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let use_archive_rules = target.kind == TargetKind::StaticLibrary
             && self
                 .ctx
-                .var(target.makefile, &create_var)
+                .var(target.makefile, create_var)
                 .is_none_or(|value| value.is_empty())
             && !archive_create.is_empty()
             && !archive_append.is_empty();
@@ -3832,7 +4014,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         "\n# Preprocessor definitions for this target.\nset(CMAKE_TARGET_DEFINITIONS_{lang}"
                     );
                     for (define, _) in &defines {
-                        let _ = writeln!(out, "  \"{}\"", escape_cmake(define));
+                        let _ = writeln!(out, "  \"{}\"", escape_cmake_literal(define));
                     }
                     out.push_str("  )\n");
                 }
@@ -3879,7 +4061,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             if !transforms.is_empty() {
                 out.push_str("\nset(CMAKE_INCLUDE_TRANSFORMS\n");
                 for rule in &transforms {
-                    let _ = writeln!(out, "  {}", escape_cmake(rule));
+                    let _ = writeln!(out, "  \"{}\"", escape_cmake_literal(rule));
                 }
                 out.push_str("  )\n");
             }
@@ -4246,7 +4428,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 let _ = writeln!(
                     files,
                     "  \"{}\"",
-                    escape_cmake(&converted.replace('\\', "/"))
+                    escape_cmake_literal(&converted.replace('\\', "/"))
                 );
             }
             files.push_str(")\n");
@@ -4943,10 +5125,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         let regenerate = self.regenerate();
         let mut out = build_file_header("");
         apply_verbose_default(self.ctx, &mut out);
-        insert_entry_rules(
-            &mut out,
-            "# Default target executed when no arguments are given to make.\ndefault_target: all\n.PHONY : default_target\n\n",
-        );
+        insert_entry_rules(&mut out, &default_target_rules());
         out = out
             .replace(
                 "@CMAKE_COMMAND@",
@@ -5243,8 +5422,18 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     .iter()
                     .map(|command| format!("\t{command}\n"))
                     .collect::<String>();
+            let symbolic = SYMBOLIC_RULE
+                .with(|rule| rule.borrow().clone())
+                .map_or_else(String::new, |mark| {
+                    format!("cmake_check_build_system: {mark}\n")
+                });
+            let phony = if flavor().watcom_wmake {
+                ""
+            } else {
+                ".PHONY : cmake_check_build_system\n"
+            };
             out.push_str(&format!(
-                "# Special rule to run CMake to check the build system integrity.\n# No rule that depends on this can have commands that come from listfiles\n# because they might be regenerated.\ncmake_check_build_system:\n{check_commands}.PHONY : cmake_check_build_system\n\n"
+                "# Special rule to run CMake to check the build system integrity.\n# No rule that depends on this can have commands that come from listfiles\n# because they might be regenerated.\n{symbolic}cmake_check_build_system:\n{check_commands}{phony}\n"
             ));
         }
         flush(&mut out, true);
@@ -5287,12 +5476,9 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         } else {
             "# Allow only one \"make -f Makefile2\" at a time, but pass parallelism.\n.NOTPARALLEL:\n\n"
         };
-        insert_entry_rules(
-            &mut out,
-            &format!(
-                "# Default target executed when no arguments are given to make.\ndefault_target: all\n.PHONY : default_target\n\n{not_parallel}"
-            ),
-        );
+        let mut entry_rules = default_target_rules();
+        entry_rules.push_str(not_parallel);
+        insert_entry_rules(&mut out, &entry_rules);
         out = out
             .replace(
                 "@CMAKE_COMMAND@",
@@ -5926,7 +6112,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 ));
             }
         }
-        out.push_str("# Help Target\nhelp:\n");
+        out.push_str("# Help Target\n");
+        if let Some(mark) = SYMBOLIC_RULE.with(|rule| rule.borrow().clone()) {
+            let _ = writeln!(out, "help: {mark}");
+        }
+        out.push_str("help:\n");
         for line in [
             "The following are some of the valid targets for this Makefile:",
             "... all (the default if no target is provided)",
@@ -6016,9 +6206,22 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         .iter()
         .map(|command| format!("\t{command}\n"))
         .collect::<String>();
-        out.push_str(".PHONY : help\n\n\n\n#=============================================================================\n# Special targets to cleanup operation of make.\n\n");
+        if !flavor().watcom_wmake {
+            out.push_str(".PHONY : help\n");
+        }
+        out.push_str("\n\n\n#=============================================================================\n# Special targets to cleanup operation of make.\n\n");
         if regenerate {
-            out.push_str(&format!("# Special rule to run CMake to check the build system integrity.\n# No rule that depends on this can have commands that come from listfiles\n# because they might be regenerated.\ncmake_check_build_system:\n{check_commands}.PHONY : cmake_check_build_system\n\n"));
+            let symbolic = SYMBOLIC_RULE
+                .with(|rule| rule.borrow().clone())
+                .map_or_else(String::new, |mark| {
+                    format!("cmake_check_build_system: {mark}\n")
+                });
+            let phony = if flavor().watcom_wmake {
+                ""
+            } else {
+                ".PHONY : cmake_check_build_system\n"
+            };
+            out.push_str(&format!("# Special rule to run CMake to check the build system integrity.\n# No rule that depends on this can have commands that come from listfiles\n# because they might be regenerated.\n{symbolic}cmake_check_build_system:\n{check_commands}{phony}\n"));
         }
         let path = format!("{}/Makefile", self.ctx.interp.makefiles[dir].binary_dir);
         if dir == 0 {
@@ -6106,6 +6309,15 @@ fn makefile_link_libraries(line: &super::link::LinkLine) -> String {
 
 fn escape_cmake(text: &str) -> String {
     text.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// `cmOutputConverter::EscapeForCMake` (without adding the outer quotes;
+/// callers write them): dollars are escaped so generated scripts reparse to
+/// the literal filename.
+fn escape_cmake_literal(text: &str) -> String {
+    text.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
 }
 
 /// cmGlobalGenerator::AddGlobalTarget_InstallStrip: `install/strip` exists

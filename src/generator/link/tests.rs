@@ -411,6 +411,8 @@ fn cmake_4_1_ninja_edges() {
             base_computer: false,
             local_binary: None,
             link_script_shell: false,
+            for_response: false,
+            use_watcom_quote: false,
         };
         // The fixtures hold evaluated expressions: record the objects that
         // $<TARGET_OBJECTS> names.

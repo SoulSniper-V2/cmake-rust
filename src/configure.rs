@@ -1001,7 +1001,9 @@ fn actual_configure(
     let makefile_supported = if cfg!(windows) {
         crate::generator::make_flavor::is_makefile_generator(&generator)
     } else {
-        generator == "Unix Makefiles"
+        // Kitware registers Watcom WMake on every host; the other
+        // Windows Makefile flavors are registered only on Windows.
+        matches!(generator.as_str(), "Unix Makefiles" | "Watcom WMake")
     };
     if generator != "Ninja"
         && generator != "Ninja Multi-Config"
@@ -1584,7 +1586,18 @@ pub fn try_compile_project(
     ));
     let result = run_merged(&command, bindir);
     let code = match result {
-        Ok((code, text)) => {
+        Ok((mut code, text)) => {
+            // cmGlobalGenerator::Build: the Open Watcom linker does not
+            // return a failing exit status when a library is missing.  In
+            // captured-output builds CMake scans for the W1008 diagnostic
+            // and turns it into a build failure.
+            if crate::generator::make_flavor::flavor(&generator)
+                .is_some_and(|flavor| flavor.watcom_wmake)
+                && code == 0
+                && text.contains("W1008: cannot open")
+            {
+                code = 1;
+            }
             output.push_str(&text);
             code
         }

@@ -26,6 +26,7 @@ DEFAULT_BASE = Path("/tmp/cmake-rust-validation.hSLgEZHR")
 SCHEMA_VERSION = 1
 LOG_ENV = {"LANG": "C", "LC_ALL": "C", "TZ": "UTC", "CMAKE_BUILD_PARALLEL_LEVEL": "2"}
 HOST_PATH = "/usr/bin:/bin:/usr/local/bin"
+OPENWATCOM = Path("/tmp/cmake-rust-validation.hSLgEZHR/toolchains/openwatcom")
 PASS = re.compile(r"^-- (.+) - PASSED$", re.MULTILINE)
 STATUS_FAIL = re.compile(r"^-- (.+) - FAILED:?$", re.MULTILINE)
 ERROR_FAIL = re.compile(
@@ -300,6 +301,23 @@ def invocation(test, context, binary, suite_build, logs, ctest, cpack):
             arg = f"-DCMAKE_Swift_COMPILER_VERSION={context['swift_version']}"
         rewritten.append(arg)
     options = rewritten
+    if context["args"].run_generator:
+        generator = context["args"].run_generator
+        replacements = {
+            "-DRunCMake_GENERATOR=": f"-DRunCMake_GENERATOR={generator}",
+            "-DRunCMake_GENERATOR_IS_MULTI_CONFIG=": "-DRunCMake_GENERATOR_IS_MULTI_CONFIG=0",
+            "-DMAKE_IS_GNU=": "-DMAKE_IS_GNU=0",
+        }
+        if generator == "Watcom WMake":
+            replacements["-DRunCMake_MAKE_PROGRAM="] = (
+                f"-DRunCMake_MAKE_PROGRAM={OPENWATCOM / 'binl64' / 'wmake'}"
+            )
+        rewritten = []
+        for arg in options:
+            replacement = next((value for prefix, value in replacements.items()
+                                if arg.startswith(prefix)), None)
+            rewritten.append(replacement if replacement is not None else arg)
+        options = rewritten
     driver = Path(options[-1])
     # Use the original driver and flags; only redirect its work and select the tool under test.
     trace_sources = (context["run_cmake"], context["run_ctest"], driver, *context["verdict_helpers"])
@@ -333,6 +351,16 @@ def run_once(test, context, side, repeat, directory):
             **LOG_ENV, "PATH": f"{binary.parent}:{tool_path}",
             "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
         }
+        if "Watcom WMake" in (args.score_generator or ()) or args.run_generator == "Watcom WMake":
+            env.update({
+                "WATCOM": str(OPENWATCOM),
+                "EDPATH": str(OPENWATCOM / "eddat"),
+                "INCLUDE": str(OPENWATCOM / "lh"),
+                "PATH": os.pathsep.join([
+                    str(binary.parent), str(OPENWATCOM / "binl64"),
+                    str(OPENWATCOM / "binl"), HOST_PATH,
+                ]),
+            })
         cpack = context["cpack"] if side == "candidate" else context["independent_cpack"]
         argv = invocation(test, context, binary, suite_build, logs, ctest, cpack)
         trace = logs / "exec.log"
@@ -653,6 +681,8 @@ def prepare(args):
         "schema_version": SCHEMA_VERSION, "harness_sha256": sha256(Path(__file__)),
         "baseline_sha256": sha256(BASELINE_PATH), "host": host, "tools": tools, "helpers": helpers,
         "oracle": oracle_info, "environment": inventory_env, "timeout": args.timeout,
+        "run_generator": args.run_generator,
+        "scored_generator_override": sorted(set(args.score_generator or ())),
         "inventory_sha256": hashlib.sha256(json.dumps(inventory, sort_keys=True).encode()).hexdigest(),
         "primary_generator": PRIMARY,
         "swift_compiler": {"path": str(swift_compiler), "sha256": sha256(swift_compiler), "version": swift_version}
@@ -764,6 +794,9 @@ def main():
     parser.add_argument("--score-generator", action="append", metavar="NAME",
                         help="also score cases that select this non-default generator (repeatable), "
                              "e.g. 'Ninja Multi-Config'")
+    parser.add_argument("--run-generator", metavar="NAME",
+                        help="rewrite the registered top-level RunCMake generator to NAME "
+                             "(use with --score-generator NAME so those cases are scored)")
     parser.add_argument("--oracle-cache", type=Path, help="reusable directory for pinned oracle evidence")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--self-test", action="store_true", help="sanity run with a separately staged oracle")

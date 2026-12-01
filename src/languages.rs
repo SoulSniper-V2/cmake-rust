@@ -245,8 +245,15 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             interp.set_def("CMAKE_QUOTE_INCLUDE_PATHS", "1");
             interp.set_def("CMAKE_MANGLE_OBJECT_FILE_NAMES", "1");
             interp.set_def("CMAKE_MAKE_SYMBOLIC_RULE", ".SYMBOLIC");
-            interp.set_def("CMAKE_GENERATOR_CC", "wcl386");
-            interp.set_def("CMAKE_GENERATOR_CXX", "wcl386");
+            // cmGlobalWatcomWMakeGenerator::SetSystemName: 16-bit x86
+            // targets use the non-386 compiler driver.
+            let compiler = if interp.get_def("CMAKE_SYSTEM_PROCESSOR") == Some("I86") {
+                "wcl"
+            } else {
+                "wcl386"
+            };
+            interp.set_def("CMAKE_GENERATOR_CC", compiler);
+            interp.set_def("CMAKE_GENERATOR_CXX", compiler);
         }
     }
     // cmMakefile::EnableLanguage: cmGlobalGenerator::GetCMakeCFGIntDir is "."

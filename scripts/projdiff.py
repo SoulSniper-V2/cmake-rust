@@ -57,6 +57,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ORACLE = Path("/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
 ORACLE_CTEST = ORACLE.parent / "ctest"
 DATA_ROOT = os.path.realpath("/tmp/cmake-rust-validation.hSLgEZHR/kitware")
+OPENWATCOM = Path("/tmp/cmake-rust-validation.hSLgEZHR/toolchains/openwatcom")
 VOLATILE_CACHE = re.compile(
     r"^(CMAKE_COMMAND|CMAKE_CTEST_COMMAND|CMAKE_CPACK_COMMAND|CMAKE_ROOT|CMAKE_CACHEFILE_DIR"
     r"|CMAKE_PLATFORM_INFO_INITIALIZED)[:=]")
@@ -66,6 +67,7 @@ def normalize(text, work, binary):
     text = text.replace(str(work), "<WORK>")
     text = text.replace(str(binary.parent.parent), "<PREFIX>")
     text = text.replace(DATA_ROOT, "<ROOT>")
+    text = text.replace(str(OPENWATCOM), "<OPENWATCOM>")
     text = text.replace(str(ORACLE.parent.parent), "<PREFIX>")
     # CMP0116 internal depfile names hash the absolute depfile path, which
     # differs between the two work directories.
@@ -179,7 +181,15 @@ def produced_files(build):
 
 
 def build_invocation(generator, build, target="", config="", verbose=False):
-    if generator in ("Unix Makefiles", "MinGW Makefiles"):
+    if generator == "Watcom WMake":
+        # WMake has neither GNU make's -C directory selection nor parallel
+        # jobs.  It is invoked in the build directory by run_build below.
+        command = ["wmake", "-f", "Makefile"]
+        if verbose:
+            command.append("VERBOSE=1")
+        if target:
+            command.append(target)
+    elif generator in ("Unix Makefiles", "MinGW Makefiles"):
         command = ["make", "-C", str(build)]
         if verbose:
             command += ["-j1", "VERBOSE=1"]
@@ -201,8 +211,9 @@ def build_invocation(generator, build, target="", config="", verbose=False):
 
 
 def run_build(generator, build, env, work, target="", config="", verbose=False):
+    cwd = build if generator == "Watcom WMake" else work
     return subprocess.run(build_invocation(generator, build, target, config, verbose),
-                          cwd=work, env=env, capture_output=True, timeout=1800)
+                          cwd=cwd, env=env, capture_output=True, timeout=1800)
 
 
 def record_build(result, key, proc, build):
@@ -283,6 +294,18 @@ def run_side(binary, case, work):
     generator_file = case / "generator.txt"
     cli_generator = getattr(run_side, "generator", None)
     generator = generator_file.read_text().strip() if generator_file.exists() else (cli_generator or "Ninja")
+    if generator == "Watcom WMake":
+        wmake = OPENWATCOM / "binl64" / ("wmake.exe" if os.name == "nt" else "wmake")
+        if not wmake.is_file():
+            return {"skipped": "Open Watcom toolchain unavailable"}
+        env.update({
+            "WATCOM": str(OPENWATCOM),
+            "EDPATH": str(OPENWATCOM / "eddat"),
+            "INCLUDE": str(OPENWATCOM / "lh"),
+            "PATH": os.pathsep.join([
+                str(OPENWATCOM / "binl64"), str(OPENWATCOM / "binl"), "/usr/bin", "/bin"
+            ]),
+        })
     proc = subprocess.run([str(binary), "-S", str(src), "-B", str(build), "-G", generator, *args],
                           cwd=work, env=env, capture_output=True, timeout=600)
     result = {

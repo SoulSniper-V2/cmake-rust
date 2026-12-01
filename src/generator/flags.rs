@@ -37,7 +37,7 @@ pub use rule::{RuleStep, expand_rule_for_step};
 
 use super::ctx::GenCtx;
 use crate::messages::MessageType;
-use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, NINJA_HOST, escape_for_shell};
+use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_WATCOM_WMAKE, NINJA_HOST, escape_for_shell};
 
 thread_local! {
     static RULE_SHELL_FLAGS: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
@@ -1137,6 +1137,17 @@ fn cmake_space(ch: char) -> bool {
 }
 
 pub(crate) fn append(flags: &mut String, text: &str) {
+    // cmLocalUnixMakefileGenerator3::AppendFlags: WMake needs escaped
+    // double quotes in flags collapsed before they are appended.  The
+    // Makefile generator installs its flavor flags in RULE_SHELL_FLAGS;
+    // Ninja and the other generators keep their own flags and are unaffected.
+    let watcom_unescaped;
+    let text = if rule_shell_flags() & FLAG_WATCOM_WMAKE != 0 && text.contains("\\\"") {
+        watcom_unescaped = text.replace("\\\"", "\"");
+        watcom_unescaped.as_str()
+    } else {
+        text
+    };
     if !text.trim_matches(cmake_space).is_empty() {
         if !flags.is_empty() {
             flags.push(' ');

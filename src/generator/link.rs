@@ -89,11 +89,15 @@ pub(crate) fn makefile_link_line(
     target: &Target,
     config: &str,
     language: &str,
+    for_response: bool,
+    use_watcom_quote: bool,
 ) -> LinkLine {
     let query = Query {
         base_computer: true,
         local_binary: Some(target.makefile),
         link_script_shell: true,
+        for_response,
+        use_watcom_quote,
         ..Query::new(ctx, config, language)
     };
     link_information(ctx, target, config, language)
@@ -758,6 +762,10 @@ pub(crate) struct Query<'a, 'i> {
     /// `cmOutputConverter::LinkScriptShell`: Unix Makefiles link scripts are
     /// shell scripts, so their arguments do not use Makefile `$` escaping.
     link_script_shell: bool,
+    /// `cmLinkLineComputer::ForResponse`.
+    for_response: bool,
+    /// `cmLinkLineComputer::UseWatcomQuote`.
+    use_watcom_quote: bool,
 }
 
 impl<'a, 'i> Query<'a, 'i> {
@@ -781,6 +789,8 @@ impl<'a, 'i> Query<'a, 'i> {
             base_computer: false,
             local_binary: None,
             link_script_shell: false,
+            for_response: false,
+            use_watcom_quote: false,
         }
     }
 
@@ -811,9 +821,20 @@ impl<'a, 'i> Query<'a, 'i> {
     /// `cmOutputConverter::EscapeForShell(value, true)`.
     fn escape(&self, value: &str, flags: u32) -> String {
         use crate::outconv::{
-            FLAG_ALLOW_MAKE_VARIABLES, FLAG_IS_UNIX, FLAG_MAKE, FLAG_NINJA, NINJA_UNIX,
+            FLAG_ALLOW_MAKE_VARIABLES, FLAG_IS_RESPONSE, FLAG_IS_UNIX, FLAG_MAKE, FLAG_NINJA,
+            FLAG_WATCOM_QUOTE, NINJA_UNIX,
         };
         let flags = flags
+            | if self.for_response {
+                FLAG_IS_RESPONSE
+            } else {
+                0
+            }
+            | if self.use_watcom_quote {
+                FLAG_WATCOM_QUOTE
+            } else {
+                0
+            }
             | if self.base_computer {
                 if self.link_script_shell {
                     FLAG_IS_UNIX
