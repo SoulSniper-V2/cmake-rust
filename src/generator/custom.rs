@@ -578,6 +578,47 @@ fn path_eq_or_subdir(a: &str, b: &str) -> bool {
 /// buildsystem ancestor directory that still contains this directory's
 /// source (binary) directory. Returns (top source, top binary).
 pub fn relative_path_tops(ctx: &GenCtx, makefile: usize) -> (String, String) {
+    let tops = relative_tops(ctx, makefile);
+    (tops.source.clone(), tops.binary.clone())
+}
+
+/// The relative-path tops of directory `makefile`'s output converter and
+/// their `TopRelation`, computed once per directory as upstream computes
+/// them when the converter is constructed.
+pub struct RelativeTops {
+    pub source: String,
+    pub binary: String,
+    /// `TopRelation`: 0 separate, 1 in-source, 2 binary in source,
+    /// 3 source in binary.
+    relation: u8,
+}
+
+fn relative_tops(ctx: &GenCtx, makefile: usize) -> std::rc::Rc<RelativeTops> {
+    if let Some(tops) = ctx.relative_tops.borrow().get(&makefile) {
+        return tops.clone();
+    }
+    let (source, binary) = compute_relative_path_tops(ctx, makefile);
+    let relation = if source == binary {
+        1
+    } else if crate::util::is_subdirectory(&binary, &source) {
+        2
+    } else if crate::util::is_subdirectory(&source, &binary) {
+        3
+    } else {
+        0
+    };
+    let tops = std::rc::Rc::new(RelativeTops {
+        source,
+        binary,
+        relation,
+    });
+    ctx.relative_tops
+        .borrow_mut()
+        .insert(makefile, tops.clone());
+    tops
+}
+
+fn compute_relative_path_tops(ctx: &GenCtx, makefile: usize) -> (String, String) {
     let makefiles = &ctx.interp.makefiles;
     let top = |pick: fn(&crate::interp::Makefile) -> &str| {
         let mut current = makefile;
@@ -594,19 +635,23 @@ pub fn relative_path_tops(ctx: &GenCtx, makefile: usize) -> (String, String) {
 }
 
 pub fn maybe_relative_to(ctx: &GenCtx, makefile: usize, local: &str, remote: &str) -> String {
-    let (top_source, top_binary) = relative_path_tops(ctx, makefile);
-    let mut local_in_binary = path_eq_or_subdir(local, &top_binary);
-    let mut remote_in_binary = path_eq_or_subdir(remote, &top_binary);
-    let mut local_in_source = path_eq_or_subdir(local, &top_source);
-    let mut remote_in_source = path_eq_or_subdir(remote, &top_source);
-    if top_source == top_binary {
+    let tops = relative_tops(ctx, makefile);
+    let mut local_in_binary = path_eq_or_subdir(local, &tops.binary);
+    let mut remote_in_binary = path_eq_or_subdir(remote, &tops.binary);
+    let mut local_in_source = path_eq_or_subdir(local, &tops.source);
+    let mut remote_in_source = path_eq_or_subdir(remote, &tops.source);
+    match tops.relation {
         // TopRelation::InSource: checks are identical.
-    } else if crate::util::is_subdirectory(&top_binary, &top_source) {
-        local_in_source &= !local_in_binary;
-        remote_in_source &= !remote_in_binary;
-    } else if crate::util::is_subdirectory(&top_source, &top_binary) {
-        local_in_binary &= !local_in_source;
-        remote_in_binary &= !remote_in_source;
+        1 => {}
+        2 => {
+            local_in_source &= !local_in_binary;
+            remote_in_source &= !remote_in_binary;
+        }
+        3 => {
+            local_in_binary &= !local_in_source;
+            remote_in_binary &= !remote_in_source;
+        }
+        _ => {}
     }
     if (local_in_binary && remote_in_binary) || (local_in_source && remote_in_source) {
         force_to_relative_path(local, remote)

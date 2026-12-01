@@ -423,12 +423,13 @@ impl Walk<'_, '_, '_, '_> {
 /// Read DT_SONAME without invoking a platform tool. Translate DT_STRTAB
 /// through a PT_LOAD segment so stripped shared libraries are supported.
 pub(super) fn elf_soname(path: &str) -> Option<String> {
-    let bytes = if fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        fs::read(path).unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    if bytes.get(..4) != Some(b"\x7fELF") {
+    // Only the headers, the dynamic segment and the name are read; large
+    // shared libraries are not loaded whole.
+    let file = fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file())
+        .then(|| ElfFile::open(path))
+        .flatten();
+    let Some(file) = file.filter(|file| file.bytes(0, 4).as_deref() == Some(b"\x7fELF")) else {
         let link = fs::read_link(path).ok()?;
         let name = link.file_name()?.to_str()?;
         let base = Path::new(path).file_name()?.to_str()?;
@@ -436,16 +437,16 @@ pub(super) fn elf_soname(path: &str) -> Option<String> {
             && name.len() > base.len()
             && name.starts_with(base))
         .then(|| name.to_owned());
-    }
+    };
 
-    let endian = *bytes.get(5)?;
-    let wide = match bytes.get(4)? {
+    let ident = file.bytes(4, 2)?;
+    let endian = ident[1];
+    let wide = match ident[0] {
         1 => false,
         2 => true,
         _ => return None,
     };
-    let read = |offset: usize, size: usize| -> Option<usize> {
-        let range = bytes.get(offset..offset.checked_add(size)?)?;
+    let decode = |range: &[u8]| -> Option<usize> {
         let value = if endian == 1 {
             range
                 .iter()
@@ -460,6 +461,7 @@ pub(super) fn elf_soname(path: &str) -> Option<String> {
         };
         usize::try_from(value).ok()
     };
+    let read = |offset: usize, size: usize| decode(&file.bytes(offset, size)?);
     let word = if wide { 8 } else { 4 };
     let (table, size, count) = if wide { (32, 54, 56) } else { (28, 42, 44) };
     let table = read(table, word)?;
@@ -469,8 +471,8 @@ pub(super) fn elf_soname(path: &str) -> Option<String> {
     let mut dynamic = None;
     for index in 0..count {
         let start = table.checked_add(index * size)?;
-        let header = bytes.get(start..start.checked_add(size)?)?;
-        if header.len() < if wide { 56 } else { 32 } {
+        file.bytes(start, size)?;
+        if size < if wide { 56 } else { 32 } {
             return None;
         }
         let (offset, address, length) = if wide { (8, 16, 32) } else { (4, 8, 16) };
@@ -486,28 +488,77 @@ pub(super) fn elf_soname(path: &str) -> Option<String> {
         }
     }
     let (offset, _, length) = dynamic?;
-    bytes.get(offset..offset.checked_add(length)?)?;
+    let segment = file.bytes(offset, length)?;
+    let read_entry = |entry: usize| decode(segment.get(entry..entry + word)?);
     let mut strtab = None;
     let mut soname = None;
     for entry in 0..length / (2 * word) {
-        let entry = offset + entry * 2 * word;
-        match read(entry, word)? {
+        let entry = entry * 2 * word;
+        match read_entry(entry)? {
             0 => break,
-            5 => strtab = read(entry + word, word),
-            14 => soname = read(entry + word, word),
+            5 => strtab = read_entry(entry + word),
+            14 => soname = read_entry(entry + word),
             _ => {}
         }
     }
     let address = strtab?.checked_add(soname?)?;
-    for (file, start, length) in loads {
+    for (start_in_file, start, length) in loads {
         if let Some(relative) = address
             .checked_sub(start)
             .filter(|relative| *relative < length)
         {
-            let tail = bytes.get(file.checked_add(relative)?..file.checked_add(length)?)?;
-            let end = tail.iter().position(|&byte| byte == 0)?;
-            return std::str::from_utf8(&tail[..end]).ok().map(str::to_owned);
+            let begin = start_in_file.checked_add(relative)?;
+            let end = start_in_file.checked_add(length)?;
+            let name = file.c_string(begin, end)?;
+            return String::from_utf8(name).ok();
         }
     }
     None
+}
+
+/// Positional reads of one file, bounded by its size like slicing the whole
+/// file's bytes.
+struct ElfFile {
+    file: fs::File,
+    len: usize,
+}
+
+impl ElfFile {
+    fn open(path: &str) -> Option<ElfFile> {
+        let file = fs::File::open(path).ok()?;
+        let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+        Some(ElfFile { file, len })
+    }
+
+    /// `bytes[offset..offset + size]`, or `None` past the end of the file.
+    fn bytes(&self, offset: usize, size: usize) -> Option<Vec<u8>> {
+        use std::io::{Read, Seek, SeekFrom};
+        if offset.checked_add(size)? > self.len {
+            return None;
+        }
+        let mut buffer = vec![0; size];
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(offset as u64)).ok()?;
+        file.read_exact(&mut buffer).ok()?;
+        Some(buffer)
+    }
+
+    /// The NUL-terminated bytes starting at `begin` within `bytes[begin..end]`.
+    fn c_string(&self, begin: usize, end: usize) -> Option<Vec<u8>> {
+        if begin > end || end > self.len {
+            return None;
+        }
+        let mut name = Vec::new();
+        let mut position = begin;
+        while position < end {
+            let chunk = self.bytes(position, (end - position).min(256))?;
+            if let Some(nul) = chunk.iter().position(|&byte| byte == 0) {
+                name.extend_from_slice(&chunk[..nul]);
+                return Some(name);
+            }
+            name.extend_from_slice(&chunk);
+            position += chunk.len();
+        }
+        None
+    }
 }

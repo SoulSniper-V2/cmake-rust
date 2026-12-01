@@ -442,9 +442,8 @@ fn tool_help(generator: &str, executable: &str, cache: &mut HelpCache) -> Result
 fn find_targets(ctx: &GenCtx) -> Vec<Initializer> {
     let mut found = Vec::new();
     for dir in 0..ctx.interp.makefiles.len() {
-        for target in ctx.targets_in_order() {
-            if target.makefile != dir
-                || target.imported
+        for target in ctx.directory_targets(dir).iter() {
+            if target.imported
                 || target.alias_of.is_some()
                 || !matches!(
                     target.kind,

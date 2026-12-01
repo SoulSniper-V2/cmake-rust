@@ -433,8 +433,8 @@ pub fn relative_path(local: &str, remote: &str) -> String {
 
 /// `cmSystemTools::IsSubDirectory(cSubdir, cDir)`.
 pub fn is_subdirectory(sub: &str, dir: &str) -> bool {
-    let sub = crate::cache::convert_to_unix_slashes(sub);
-    let dir = crate::cache::convert_to_unix_slashes(dir);
+    let sub = unix_slashes(sub);
+    let dir = unix_slashes(dir);
     let sub = crate::bytes::encode(&sub);
     let dir = crate::bytes::encode(&dir);
     if dir.is_empty() || sub.len() <= dir.len() {
@@ -453,6 +453,20 @@ pub fn is_subdirectory(sub: &str, dir: &str) -> bool {
         c_str(prefix).eq_ignore_ascii_case(c_str(&dir))
     } else {
         prefix == dir.as_ref()
+    }
+}
+
+/// `convert_to_unix_slashes`, borrowing `path` when the conversion would not
+/// change it (no backslash, repeated slash, `~` prefix or trailing slash).
+fn unix_slashes(path: &str) -> std::borrow::Cow<'_, str> {
+    let unchanged = !path.starts_with('~')
+        && !path.contains('\\')
+        && !path.contains("//")
+        && (path.len() <= 1 || !path.ends_with('/'));
+    if unchanged {
+        std::borrow::Cow::Borrowed(path)
+    } else {
+        std::borrow::Cow::Owned(crate::cache::convert_to_unix_slashes(path))
     }
 }
 

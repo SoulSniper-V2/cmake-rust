@@ -5084,10 +5084,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 .ctx
                 .var(0, "CMAKE_SKIP_INSTALL_RULES")
                 .is_some_and(|v| crate::util::is_on(&v));
-        let (before_globals, after_globals) = self.ctx.targets_around_globals();
         for (mf_index, mf) in self.ctx.interp.makefiles.iter().enumerate() {
-            for targets in [&before_globals, &after_globals] {
-                for target in targets.iter().filter(|target| target.makefile == mf_index) {
+            let directory_targets = self.ctx.directory_targets(mf_index);
+            for targets in [&directory_targets.configured, &directory_targets.generated] {
+                for target in targets {
                     if is_in_build_system(target)
                         && matches!(
                             target.kind,
@@ -5105,7 +5105,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         let _ = writeln!(out, "{directory}");
                     }
                 }
-                if std::ptr::eq(targets, &before_globals) {
+                if std::ptr::eq(targets, &directory_targets.configured) {
                     let mut names = vec![];
                     let (package, package_source) = package_configs(self.ctx);
                     if package {

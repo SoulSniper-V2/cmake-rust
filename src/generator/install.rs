@@ -306,9 +306,9 @@ endif()
         render_rule(ctx, &mut out, index, rule)?;
     }
     for tgt in ctx
-        .targets_in_order()
-        .into_iter()
-        .filter(|t| t.makefile == index && !t.imported && t.kind != TargetKind::InterfaceLibrary)
+        .directory_targets(index)
+        .iter()
+        .filter(|t| !t.imported && t.kind != TargetKind::InterfaceLibrary)
     {
         let legacy_script = |out: &mut String, prop: &str| -> std::io::Result<()> {
             if let Some(text) = tgt.props.get(prop) {

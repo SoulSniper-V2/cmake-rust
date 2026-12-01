@@ -1200,13 +1200,10 @@ impl<'a> NinjaGenerator<'a> {
         // support directory.
         let mut summary = String::new();
         for index in 0..interp.makefiles.len() {
-            let (before, after) = self.ctx.targets_around_globals();
-            let summarize = |targets: Vec<&Target>, summary: &mut String| {
+            let targets = self.ctx.directory_targets(index);
+            let summarize = |targets: &[&Target], summary: &mut String| {
                 for target in targets {
-                    if target.makefile == index
-                        && is_in_build_system(target)
-                        && target.kind != TargetKind::GlobalTarget
-                    {
+                    if is_in_build_system(target) && target.kind != TargetKind::GlobalTarget {
                         let directory = gt::support_directory(&self.ctx, target);
                         self.write_labels(target, &directory)?;
                         summary.push_str(&directory);
@@ -1215,7 +1212,7 @@ impl<'a> NinjaGenerator<'a> {
                 }
                 Ok::<(), std::io::Error>(())
             };
-            summarize(before, &mut summary)?;
+            summarize(&targets.configured, &mut summary)?;
             let binary = &interp.makefiles[index].binary_dir;
             for global in self
                 .global_targets
@@ -1227,7 +1224,7 @@ impl<'a> NinjaGenerator<'a> {
                 summary.push_str(&directory);
                 summary.push('\n');
             }
-            summarize(after, &mut summary)?;
+            summarize(&targets.generated, &mut summary)?;
         }
         crate::fsutil::write_generated(
             std::path::Path::new(&format!(
@@ -1503,10 +1500,10 @@ impl<'a> NinjaGenerator<'a> {
         }
         // Targets of this directory in creation order, with the global
         // targets before those the generator added.
-        let (before, after) = self.ctx.targets_around_globals();
-        let generate = |this: &mut Self, targets: Vec<&'a Target>| {
-            for target in targets {
-                if target.makefile != makefile || target.imported || target.alias_of.is_some() {
+        let targets = self.ctx.directory_targets(makefile);
+        let generate = |this: &mut Self, targets: &[&'a Target]| {
+            for &target in targets {
+                if target.imported || target.alias_of.is_some() {
                     continue;
                 }
                 if multi {
@@ -1518,7 +1515,7 @@ impl<'a> NinjaGenerator<'a> {
                 }
             }
         };
-        generate(self, before);
+        generate(self, &targets.configured);
         let globals: Vec<GlobalTarget> = self
             .global_targets
             .iter()
@@ -1564,7 +1561,7 @@ impl<'a> NinjaGenerator<'a> {
             }
             self.write_build_to(&Stream::Default, &alias);
         }
-        generate(self, after);
+        generate(self, &targets.generated);
         let commands = std::mem::take(&mut self.local_custom_commands);
         if multi {
             for config in &configs {

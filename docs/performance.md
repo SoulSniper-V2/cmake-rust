@@ -744,3 +744,48 @@ Three-run medians, oracle and candidate alternating on an idle host:
 Peak RSS fell from 1038 MiB to 523 MiB (Unix Makefiles) and from 1039 MiB
 to 525 MiB (Ninja), and is now below the oracle's for both generators.
 Generation remains about 1.2x the oracle.
+
+### Per-directory target lists, partial ELF reads and output-converter tops (2026-12-01)
+
+Stack sampling of LLVM all-projects generation (gdb with periodic
+`SIGUSR1`, since `perf` is unavailable on the measurement host) found three
+remaining hot spots:
+
+- Several directory loops (the Ninja and Makefile target generation,
+  `TargetDirectories.txt`, install scripts, autogen initialization and the
+  linker-language check) rebuilt and filtered the whole ordered target list
+  once per directory.  On LLVM that is about 1300 directories times every
+  target.  Each generation context now groups the target order by directory
+  once, like `cmLocalGenerator`'s own `GeneratorTargets` list.
+- `elf_soname` read whole shared libraries into memory for every runtime
+  ordering constraint.  It now reads only the ELF header, program headers,
+  dynamic segment and the name itself, as `cmELF` does.
+- `MaybeRelativeTo` recomputed the relative-path tops and their
+  `TopRelation` by walking the directory's ancestors on every call.  They are
+  now computed once per directory, as upstream does when it constructs a
+  `cmOutputConverter`.  `is_subdirectory` also no longer allocates for paths
+  that slash normalization leaves unchanged.
+
+All 1471 Ninja files and 46145 Unix Makefiles files of the LLVM all-projects
+trees are byte-identical to `180c499`'s once the staged-executable path is
+normalized.  The exceptions are `CMakeConfigureLog.yaml`, which is written by
+the configure step these changes do not touch (its difference was not
+inspected), and `CMakeRuleHashes.txt`, which hashes the executable path.
+Gates, projdiff (562 + 562), the LLVM Ninja tree diff (619/0) and the
+RunCMake lanes (6287/6287 Ninja, 5567/5567 Makefiles, Watcom 262/262, Swift
+26/26 and 29/29) are unchanged.
+
+Three-run medians, oracle and candidate alternating on an idle host:
+
+| measurement | oracle | candidate |
+|---|---:|---:|
+| Unix Makefiles fresh configure wall | 23.2 s | 21.5 s |
+| Unix Makefiles CMake-reported generating | 7.7 s | 7.9 s |
+| Unix Makefiles peak RSS | 607 MiB | 523 MiB |
+| Ninja fresh configure wall | 16.2 s | 14.5 s |
+| Ninja CMake-reported generating | 5.3 s | 5.1 s |
+| Ninja peak RSS | 835 MiB | 526 MiB |
+
+Ninja generation is now at parity with the oracle, and Unix Makefiles
+generation is within about 3%.  Fresh-configure wall time and peak RSS are
+below the oracle's for both generators.

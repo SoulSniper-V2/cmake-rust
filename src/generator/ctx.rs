@@ -212,6 +212,10 @@ pub struct GenCtx<'a> {
     pub(super) link_information: Rc<RefCell<LinkInformationCache>>,
     /// `cmGlobalGenerator::DirectoryContentMap`, once computed.
     pub(super) directory_contents: Rc<RefCell<Option<Rc<RefCell<super::link::DirectoryContents>>>>>,
+    /// [`GenCtx::directory_targets`] for every directory.
+    directory_targets: Rc<std::cell::OnceCell<Vec<[Vec<usize>; 2]>>>,
+    /// `cmOutputConverter` relative-path tops per directory.
+    pub(super) relative_tops: Rc<RefCell<HashMap<usize, Rc<super::custom::RelativeTops>>>>,
     /// `cmGlobalGenerator::CMP0068WarnTargets`: targets that tripped the
     /// OLD-behavior CMP0068 checks during generation.
     pub cmp0068_warn_targets: Rc<RefCell<BTreeSet<String>>>,
@@ -270,14 +274,28 @@ impl Eq for BacktraceKey {}
 
 impl std::hash::Hash for BacktraceKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        // Equal keys have equal frame identities and lines; the file and
+        // command names are compared by `eq` only.
         self.0.len().hash(state);
         for frame in self.0.iter() {
             frame.id.hash(state);
-            frame.file.hash(state);
             frame.line.hash(state);
-            frame.name.hash(state);
-            frame.deferred.hash(state);
         }
+    }
+}
+
+/// One directory's targets in creation order (see
+/// [`GenCtx::directory_targets`]).
+#[derive(Default)]
+pub struct DirectoryTargets<'a> {
+    pub configured: Vec<&'a Target>,
+    pub generated: Vec<&'a Target>,
+}
+
+impl<'a> DirectoryTargets<'a> {
+    /// All of the directory's targets, configured ones first.
+    pub fn iter(&self) -> impl Iterator<Item = &'a Target> + '_ {
+        self.configured.iter().chain(&self.generated).copied()
     }
 }
 
@@ -406,6 +424,8 @@ impl<'a> GenCtx<'a> {
             dep_graph: Rc::default(),
             link_information: Rc::default(),
             directory_contents: Rc::default(),
+            directory_targets: Rc::default(),
+            relative_tops: Rc::default(),
             cmp0068_warn_targets: Rc::new(RefCell::new(BTreeSet::new())),
             cmake_depend_files: Rc::new(RefCell::new(Vec::new())),
             cmake_output_files: Rc::new(RefCell::new(Vec::new())),
@@ -626,22 +646,44 @@ impl<'a> GenCtx<'a> {
             .collect()
     }
 
-    /// `targets_in_order`, split where the global targets of each directory
-    /// belong (`cmLocalGenerator::GetGeneratorTargets`).
-    pub fn targets_around_globals(&self) -> (Vec<&'a Target>, Vec<&'a Target>) {
+    /// Directory `dir`'s targets of `targets_in_order`, split where the
+    /// directory's global targets belong (`cmLocalGenerator`'s
+    /// `GeneratorTargets`): those created during configure, then those the
+    /// generator added.
+    pub fn directory_targets(&self, dir: usize) -> DirectoryTargets<'a> {
         let ext = &self.interp.ext;
         let order = &ext.target_order;
-        let split = ext
-            .generated_targets_start
-            .unwrap_or(order.len())
-            .min(order.len());
-        let find = |names: &[String]| {
-            names
+        // Positions in `target_order`, grouped by directory once per context.
+        let all = self.directory_targets.get_or_init(|| {
+            let split = ext
+                .generated_targets_start
+                .unwrap_or(order.len())
+                .min(order.len());
+            let mut all = vec![[Vec::new(), Vec::new()]; self.interp.makefiles.len()];
+            for (index, name) in order.iter().enumerate() {
+                if let Some(entry) = ext
+                    .targets
+                    .get(name)
+                    .and_then(|target| all.get_mut(target.makefile))
+                {
+                    entry[usize::from(index >= split)].push(index);
+                }
+            }
+            all
+        });
+        let resolve = |positions: &[usize]| -> Vec<&'a Target> {
+            positions
                 .iter()
-                .filter_map(|name| ext.targets.get(name))
+                .filter_map(|&index| ext.targets.get(&order[index]))
                 .collect()
         };
-        (find(&order[..split]), find(&order[split..]))
+        match all.get(dir) {
+            Some([configured, generated]) => DirectoryTargets {
+                configured: resolve(configured),
+                generated: resolve(generated),
+            },
+            None => DirectoryTargets::default(),
+        }
     }
 
     pub fn target(&self, name: &str) -> Option<&'a Target> {
@@ -1168,9 +1210,8 @@ impl<'a> GenCtx<'a> {
         // reports targets without a linker language before the build
         // export sets are written.
         for dir in 0..self.interp.makefiles.len() {
-            for target in self.targets_in_order() {
-                if target.makefile == dir
-                    && !target.imported
+            for target in self.directory_targets(dir).iter() {
+                if !target.imported
                     && target.alias_of.is_none()
                     && matches!(
                         target.kind,
