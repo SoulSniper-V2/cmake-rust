@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import shutil
 import subprocess
 import sys
@@ -225,6 +226,71 @@ def sort_makefile2_target_depends(text):
     return "\n".join(out)
 
 
+def clear_elf_build_id(data: bytes) -> bytes:
+    """Blank an ELF file's NT_GNU_BUILD_ID descriptor and .debug* contents.
+
+    Debug-configuration try_compile executables (CheckTypeSize copies them
+    into the build tree) carry DWARF naming the random try_compile scratch
+    directory, which reorders the debug string table, and the linker's build
+    id hashes the whole image.  Section sizes and all other bytes remain
+    compared.
+    """
+    if data[:4] != b"\x7fELF" or len(data) < 64:
+        return data
+    elf_class, encoding = data[4], data[5]
+    if elf_class not in (1, 2) or encoding not in (1, 2):
+        return data
+    end = "<" if encoding == 1 else ">"
+    try:
+        if elf_class == 2:
+            shoff, = struct.unpack_from(end + "Q", data, 0x28)
+            shentsize, shnum = struct.unpack_from(end + "HH", data, 0x3A)
+        else:
+            shoff, = struct.unpack_from(end + "I", data, 0x20)
+            shentsize, shnum = struct.unpack_from(end + "HH", data, 0x2E)
+        out = bytearray(data)
+        shstrndx, = struct.unpack_from(end + "H", data, 0x3E if elf_class == 2 else 0x32)
+
+        def section(index: int) -> tuple[int, int, int, int]:
+            header = shoff + index * shentsize
+            name, sh_type = struct.unpack_from(end + "II", data, header)
+            if elf_class == 2:
+                offset, size = struct.unpack_from(end + "QQ", data, header + 0x18)
+            else:
+                offset, size = struct.unpack_from(end + "II", data, header + 0x10)
+            return name, sh_type, offset, size
+
+        names_offset = section(shstrndx)[2] if shstrndx < shnum else None
+        for index in range(shnum):
+            name, sh_type, offset, size = section(index)
+            if names_offset is not None and sh_type != 8:  # not SHT_NOBITS
+                start = names_offset + name
+                section_name = data[start:data.index(b"\0", start)]
+                if section_name.startswith(b".debug"):
+                    out[offset:offset + size] = bytes(size)
+        for index in range(shnum):
+            header = shoff + index * shentsize
+            if elf_class == 2:
+                sh_type, = struct.unpack_from(end + "I", data, header + 4)
+                offset, size = struct.unpack_from(end + "QQ", data, header + 0x18)
+            else:
+                sh_type, = struct.unpack_from(end + "I", data, header + 4)
+                offset, size = struct.unpack_from(end + "II", data, header + 0x10)
+            if sh_type != 7:  # SHT_NOTE
+                continue
+            pos = offset
+            while pos + 12 <= offset + size:
+                namesz, descsz, note_type = struct.unpack_from(end + "III", data, pos)
+                name_start = pos + 12
+                desc_start = name_start + ((namesz + 3) & ~3)
+                if note_type == 3 and data[name_start:name_start + namesz] == b"GNU\0":
+                    out[desc_start:desc_start + descsz] = bytes(descsz)
+                pos = desc_start + ((descsz + 3) & ~3)
+        return bytes(out)
+    except struct.error:
+        return data
+
+
 def gather(build: Path, normalize) -> dict[str, tuple[str, bytes]]:
     files: dict[str, tuple[str, bytes]] = {}
     if not build.exists():
@@ -251,7 +317,7 @@ def gather(build: Path, normalize) -> dict[str, tuple[str, bytes]]:
         if path.is_symlink():
             files[norm_rel] = ("symlink", normalize(os.readlink(path).encode(errors="surrogateescape")))
         elif path.is_file():
-            data = normalize(path.read_bytes())
+            data = normalize(clear_elf_build_id(path.read_bytes()))
             is_rebuild_manifest = (
                 rel == "build.ninja" or rel.endswith("/build.ninja")
                 or rel == "CMakeFiles/common.ninja" or rel.endswith("/CMakeFiles/common.ninja")
@@ -260,7 +326,7 @@ def gather(build: Path, normalize) -> dict[str, tuple[str, bytes]]:
                 data = normalize_rebuild_manifest(data)
             if rel == "CMakeFiles/Makefile2":
                 data = sort_makefile2_target_depends(data.decode(errors="surrogateescape")).encode(errors="surrogateescape")
-            if rel == "CMakeFiles/CMakeRuleHashes.txt":
+            if rel == "CMakeFiles/CMakeRuleHashes.txt" or rel.endswith("/CMakeFiles/CMakeRuleHashes.txt"):
                 # Rule hashes cover absolute build and tool paths before
                 # normalization.  Their target rows, order, and count remain
                 # compared; the digest bytes are inherently installation
@@ -313,6 +379,9 @@ def main() -> int:
     parser.add_argument("--show", type=int, default=12)
     parser.add_argument("--fileapi", action="store_true",
                         help="request codemodel-v2, cache-v2, cmakeFiles-v1 and toolchains-v1 replies")
+    parser.add_argument("--same-path", action="store_true",
+                        help="configure both sides in the same build directory, one after the "
+                             "other, so path-derived hashes, build ids and mangled names match")
     parser.add_argument("source", type=Path)
     parser.add_argument("cmake_args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
@@ -329,13 +398,31 @@ def main() -> int:
     oracle_build.parent.mkdir(parents=True, exist_ok=True)
     candidate_build.parent.mkdir(parents=True, exist_ok=True)
     queries = FILEAPI_QUERIES if args.fileapi else ()
-    oracle_rc = configure(args.oracle, source, oracle_build, args.cmake_args, work / "oracle-configure.log",
-                          args.generator, queries)
-    candidate_rc = configure(args.candidate, source, candidate_build, args.cmake_args,
-                             work / "candidate-configure.log", args.generator, queries)
-
-    oracle = gather(oracle_build, normalizer(oracle_build, args.oracle))
-    candidate = gather(candidate_build, normalizer(candidate_build, args.candidate))
+    if args.same_path:
+        # Both sides configure <work>/s/build; each finished tree is then
+        # moved aside, and normalized against the path it was written for.
+        shared_build = work / "s" / "build"
+        results = []
+        for side, cmake, log in (
+            ("o", args.oracle, "oracle-configure.log"),
+            ("c", args.candidate, "candidate-configure.log"),
+        ):
+            shutil.rmtree(work / side, ignore_errors=True)
+            shutil.rmtree(shared_build.parent, ignore_errors=True)
+            shared_build.parent.mkdir(parents=True)
+            results.append(configure(cmake, source, shared_build, args.cmake_args, work / log,
+                                     args.generator, queries))
+            os.rename(shared_build.parent, work / side)
+        oracle_rc, candidate_rc = results
+        oracle = gather(oracle_build, normalizer(shared_build, args.oracle))
+        candidate = gather(candidate_build, normalizer(shared_build, args.candidate))
+    else:
+        oracle_rc = configure(args.oracle, source, oracle_build, args.cmake_args,
+                              work / "oracle-configure.log", args.generator, queries)
+        candidate_rc = configure(args.candidate, source, candidate_build, args.cmake_args,
+                                 work / "candidate-configure.log", args.generator, queries)
+        oracle = gather(oracle_build, normalizer(oracle_build, args.oracle))
+        candidate = gather(candidate_build, normalizer(candidate_build, args.candidate))
     keys = sorted(set(oracle) | set(candidate))
     differing = [key for key in keys if oracle.get(key) != candidate.get(key)]
     print(
