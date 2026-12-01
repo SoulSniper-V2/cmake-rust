@@ -305,9 +305,21 @@ impl<'a> Shared<'a> {
             .any(|l| l.as_str() == lang)
     }
 
-    /// `cmMakefile::GetListFiles`.
-    pub fn list_files(&self, dir: usize) -> &[String] {
-        &self.ctx.interp.makefiles[dir].list_files
+    /// `cmMakefile::GetListFiles`.  The extra generator runs after the
+    /// local generators, so the list includes files added during generation
+    /// by `cmMakefile::AddCMakeDependFile` (file(GENERATE) inputs), which
+    /// this implementation appends to the makefiles once generation ends.
+    pub fn list_files(&self, dir: usize) -> Vec<String> {
+        let mut files = self.ctx.interp.makefiles[dir].list_files.clone();
+        files.extend(
+            self.ctx
+                .cmake_depend_files
+                .borrow()
+                .iter()
+                .filter(|(index, _)| *index == dir)
+                .map(|(_, file)| file.clone()),
+        );
+        files
     }
 
     /// `cmMakefile::GetProperty`.

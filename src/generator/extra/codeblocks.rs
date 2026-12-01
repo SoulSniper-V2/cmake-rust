@@ -345,7 +345,7 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
         for (_, group) in s.project_map() {
             let mut list_files: Vec<String> = Vec::new();
             for lg in &group {
-                list_files.extend(s.list_files(*lg).iter().cloned());
+                list_files.extend(s.list_files(*lg));
             }
             for list_file in &list_files {
                 if list_file.starts_with(&ctx.interp.cmake_root) {
