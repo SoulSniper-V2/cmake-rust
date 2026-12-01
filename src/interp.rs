@@ -333,7 +333,8 @@ pub struct Interp {
     pub recursion_depth_base: usize,
     /// Final variable bindings of each directory scope (index = makefile),
     /// captured when the directory finishes configuring, for generation.
-    pub dir_final_vars: Vec<HashMap<String, Option<String>>>,
+    pub dir_final_vars: Vec<crate::dirvars::DirVars>,
+    pub dir_vars_interner: crate::dirvars::Interner,
     /// The messenger's top source for path relativization; an inner
     /// try_compile project inherits the outer project's root because the
     /// `cmake` instance is shared (`cmMessenger::TopSource`).
@@ -416,6 +417,7 @@ impl Interp {
             langs: crate::languages::LangState::default(),
             recursion_depth_base: 0,
             dir_final_vars: Vec::new(),
+            dir_vars_interner: Default::default(),
             top_source_root: None,
             warn_uninitialized: false,
             check_system_vars: false,
@@ -663,24 +665,25 @@ impl Interp {
         );
     }
 
-    /// Flattened view of all visible normal-variable bindings.
-    pub fn flatten_scopes(&self) -> HashMap<String, Option<String>> {
-        let mut out: HashMap<String, Option<String>> = HashMap::default();
+    /// Snapshot of all visible normal-variable bindings.
+    pub fn flatten_scopes(&mut self) -> crate::dirvars::DirVars {
+        let mut out: HashMap<&str, Option<&str>> = HashMap::default();
         for scope in &self.scopes {
             for (name, value) in &scope.vars {
-                out.insert(name.clone(), value.clone());
+                out.insert(name, value.as_deref());
             }
         }
-        out
+        crate::dirvars::DirVars::snapshot(&mut self.dir_vars_interner, out)
     }
 
     /// Records the final variable state of the current directory.
     pub fn record_directory_vars(&mut self) {
         let index = self.mf_index();
         if self.dir_final_vars.len() <= index {
-            self.dir_final_vars.resize(index + 1, HashMap::default());
+            self.dir_final_vars.resize(index + 1, Default::default());
         }
-        self.dir_final_vars[index] = self.flatten_scopes();
+        let snapshot = self.flatten_scopes();
+        self.dir_final_vars[index] = snapshot;
     }
 
     pub fn push_scope(&mut self) {
@@ -951,9 +954,14 @@ impl Interp {
             definitions.insert(name.to_owned(), Some(value));
         }
         if self.dir_final_vars.len() <= index {
-            self.dir_final_vars.resize(index + 1, HashMap::default());
+            self.dir_final_vars.resize(index + 1, Default::default());
         }
-        self.dir_final_vars[index] = definitions;
+        self.dir_final_vars[index] = crate::dirvars::DirVars::snapshot(
+            &mut self.dir_vars_interner,
+            definitions
+                .iter()
+                .map(|(name, value)| (name.as_str(), value.as_deref())),
+        );
         let _ = std::fs::create_dir_all(binary);
         index
     }
@@ -1026,9 +1034,10 @@ impl Interp {
 
     fn save_directory_definitions(&mut self, index: usize) {
         if self.dir_final_vars.len() <= index {
-            self.dir_final_vars.resize(index + 1, HashMap::default());
+            self.dir_final_vars.resize(index + 1, Default::default());
         }
-        self.dir_final_vars[index] = self.flatten_scopes();
+        let snapshot = self.flatten_scopes();
+        self.dir_final_vars[index] = snapshot;
     }
 
     // ------------------------------------------------------------------

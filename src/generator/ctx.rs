@@ -170,7 +170,7 @@ pub struct GenCtx<'a> {
     /// Free-form memo for expensive per-target computations.
     pub memo: Rc<RefCell<HashMap<String, String>>>,
     /// Backtrace table referenced by generator-expression provenance ids.
-    pub backtraces: Rc<RefCell<Vec<Vec<Frame>>>>,
+    pub backtraces: Rc<RefCell<BacktraceTable>>,
     /// `cmMakefile::AddTargetObject`: object files named by
     /// `$<TARGET_OBJECTS:...>`, as (referencing directory, path) -> library.
     pub target_objects: Rc<RefCell<HashMap<(usize, String), String>>>,
@@ -224,11 +224,68 @@ pub struct GenCtx<'a> {
     pub cmake_output_files: Rc<RefCell<Vec<(usize, String)>>>,
 }
 
+/// Backtraces referenced by id from generation-time items.  Equal stacks
+/// (including each frame's `cmListFileBacktrace` identity, see
+/// [`Frame`]) share one entry, as copies of one upstream backtrace share
+/// their stack nodes.
+#[derive(Default)]
+pub struct BacktraceTable {
+    list: Vec<BacktraceKey>,
+    index: HashMap<BacktraceKey, usize>,
+}
+
+impl BacktraceTable {
+    fn intern(&mut self, backtrace: Vec<Frame>) -> usize {
+        let key = BacktraceKey(Rc::new(backtrace));
+        if let Some(&id) = self.index.get(&key) {
+            return id;
+        }
+        let id = self.list.len();
+        self.list.push(key.clone());
+        self.index.insert(key, id);
+        id
+    }
+
+    fn get(&self, id: usize) -> Option<Vec<Frame>> {
+        self.list.get(id).map(|key| key.0.as_ref().clone())
+    }
+}
+
+/// A backtrace compared by frame identity as well as lexical content.
+#[derive(Clone)]
+struct BacktraceKey(Rc<Vec<Frame>>);
+
+impl PartialEq for BacktraceKey {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self
+                .0
+                .iter()
+                .zip(other.0.iter())
+                .all(|(a, b)| a.id == b.id && a == b)
+    }
+}
+
+impl Eq for BacktraceKey {}
+
+impl std::hash::Hash for BacktraceKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.0.len().hash(state);
+        for frame in self.0.iter() {
+            frame.id.hash(state);
+            frame.file.hash(state);
+            frame.line.hash(state);
+            frame.name.hash(state);
+            frame.deferred.hash(state);
+        }
+    }
+}
+
 /// The memoized computations of a [`GenCtx`].
 #[derive(Default)]
 pub struct Caches {
     memo: Rc<RefCell<HashMap<String, String>>>,
-    backtraces: Rc<RefCell<Vec<Vec<Frame>>>>,
+    backtraces: Rc<RefCell<BacktraceTable>>,
     target_objects: Rc<RefCell<HashMap<(usize, String), String>>>,
     sources: Rc<RefCell<HashMap<String, Rc<Vec<super::target::SourceInfo>>>>>,
     source_contexts: Rc<RefCell<HashMap<String, SourceContextCache>>>,
@@ -336,7 +393,7 @@ impl<'a> GenCtx<'a> {
             errors: Rc::new(RefCell::new(Vec::new())),
             link_diagnostics: Rc::new(RefCell::new(std::collections::HashSet::default())),
             memo: Rc::new(RefCell::new(HashMap::default())),
-            backtraces: Rc::new(RefCell::new(Vec::new())),
+            backtraces: Rc::new(RefCell::new(BacktraceTable::default())),
             target_objects: Rc::new(RefCell::new(HashMap::default())),
             sources: Rc::new(RefCell::new(HashMap::default())),
             source_contexts: Rc::new(RefCell::new(HashMap::default())),
@@ -551,7 +608,7 @@ impl<'a> GenCtx<'a> {
         if let Some(vars) = self.interp.dir_final_vars.get(makefile)
             && let Some(Some(value)) = vars.get(name)
         {
-            return Some(value.clone());
+            return Some(value.to_owned());
         }
         self.interp.cache.value(name).map(str::to_owned)
     }
@@ -616,13 +673,11 @@ impl<'a> GenCtx<'a> {
     }
 
     pub fn intern_backtrace(&self, backtrace: Vec<Frame>) -> usize {
-        let mut table = self.backtraces.borrow_mut();
-        table.push(backtrace);
-        table.len() - 1
+        self.backtraces.borrow_mut().intern(backtrace)
     }
 
     pub fn backtrace(&self, id: Option<usize>) -> Vec<Frame> {
-        id.and_then(|id| self.backtraces.borrow().get(id).cloned())
+        id.and_then(|id| self.backtraces.borrow().get(id))
             .unwrap_or_default()
     }
 

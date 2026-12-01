@@ -3141,9 +3141,7 @@ mod corpus_tests {
                 frame.map.set(policy::index_of(id).unwrap(), status);
             }
             if interp.dir_final_vars.len() <= index {
-                interp
-                    .dir_final_vars
-                    .resize(index + 1, crate::fasthash::FastHashMap::default());
+                interp.dir_final_vars.resize(index + 1, Default::default());
             }
             interp.dir_final_vars[index] = recorded["vars"]
                 .as_object()

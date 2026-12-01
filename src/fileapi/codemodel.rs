@@ -377,7 +377,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             .and_then(|defs| defs.get("CMAKE_MINIMUM_REQUIRED_VERSION"))
         {
             let mut v = jobj();
-            v.set("string", jstr(version.clone()));
+            v.set("string", jstr(version));
             entry.set("minimumCMakeVersion", v);
         }
         if d.has_install_rule {

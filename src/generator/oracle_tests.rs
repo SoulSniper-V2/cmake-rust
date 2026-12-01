@@ -38,7 +38,7 @@ fn vars(interp: &mut Interp, makefile: usize, entries: &[(&str, &str)]) {
     if interp.dir_final_vars.len() <= makefile {
         interp
             .dir_final_vars
-            .resize(makefile + 1, crate::fasthash::FastHashMap::default());
+            .resize(makefile + 1, Default::default());
     }
     for &(key, value) in entries {
         interp.dir_final_vars[makefile].insert(key.to_owned(), Some(value.to_owned()));

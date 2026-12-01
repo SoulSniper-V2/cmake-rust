@@ -706,3 +706,41 @@ Three-run medians, oracle and candidate alternating on an idle host:
 Fresh-configure wall time is now at parity with the oracle for both
 generators: configuring is faster, and generation is about 1.2x the oracle.
 The remaining generation profile is flat.  Peak RSS remains higher.
+
+### Interned directory snapshots and shared generation backtraces (2026-12-01)
+
+`mallinfo2` checkpoints around generation (temporary instrumentation, not
+committed) showed that most of the candidate's peak RSS on the LLVM
+all-projects configure came from two tables:
+
+- `Interp::dir_final_vars`, the final variable state recorded for every
+  directory (`cmMakefile` definitions after configure), held a separate
+  flattened copy of every binding: 2.1 million entries and 120 MB of string
+  bytes across 1286 directories.  Snapshots now intern names and values
+  (`src/dirvars.rs`), so every directory shares one copy of each string.
+  The candidate's RSS at the start of generation fell from about 485 MiB to
+  249 MiB.
+- The generation backtrace table appended a fresh copy of the whole stack
+  for every item that recorded one, never reusing an entry.  At the end of
+  generation it held 281 MiB.  Equal stacks now share one entry, compared by
+  each frame's `cmListFileBacktrace` identity as well as its content.  Copies
+  of one upstream backtrace share their stack nodes in the same way.
+
+The gate chain, projdiff (562 + 562), the LLVM Ninja tree diff (619/0) and
+the RunCMake lanes (6287/6287 Ninja, 5567/5567 Makefiles, Watcom 262/262,
+Swift 26/26 and 29/29) are unchanged.
+
+Three-run medians, oracle and candidate alternating on an idle host:
+
+| measurement | oracle | candidate |
+|---|---:|---:|
+| Unix Makefiles fresh configure wall | 23.1 s | 22.7 s |
+| Unix Makefiles CMake-reported generating | 7.7 s | 9.2 s |
+| Unix Makefiles peak RSS | 607 MiB | 523 MiB |
+| Ninja fresh configure wall | 16.1 s | 15.6 s |
+| Ninja CMake-reported generating | 5.2 s | 6.3 s |
+| Ninja peak RSS | 835 MiB | 525 MiB |
+
+Peak RSS fell from 1038 MiB to 523 MiB (Unix Makefiles) and from 1039 MiB
+to 525 MiB (Ninja), and is now below the oracle's for both generators.
+Generation remains about 1.2x the oracle.

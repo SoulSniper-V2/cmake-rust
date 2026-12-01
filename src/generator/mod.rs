@@ -500,12 +500,8 @@ fn finalize_target_configuration(interp: &mut Interp) {
         let include_current = interp
             .dir_final_vars
             .get(dir)
-            .and_then(|vars| {
-                vars.get("CMAKE_INCLUDE_CURRENT_DIR_IN_INTERFACE")
-                    .cloned()
-                    .flatten()
-            })
-            .is_some_and(|value| crate::util::is_on(&value));
+            .and_then(|vars| vars.get("CMAKE_INCLUDE_CURRENT_DIR_IN_INTERFACE").flatten())
+            .is_some_and(crate::util::is_on);
         let definitions =
             crate::commands::target::directory_entries(interp, dir, "COMPILE_DEFINITIONS");
         let binary = interp.makefiles[dir].binary_dir.clone();

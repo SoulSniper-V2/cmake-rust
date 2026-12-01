@@ -14,6 +14,7 @@ mod condition;
 mod configure;
 mod configure_log;
 mod debugger;
+mod dirvars;
 mod dylib;
 mod fasthash;
 mod fileapi;
