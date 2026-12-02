@@ -462,7 +462,7 @@ fn complete_immediate(
     session.resources.release(allocation);
     session.completed += 1;
     result.completion_order = session.completed;
-    if result.status.failed() {
+    if result.status.failed() && !test.enabled("DISABLED") {
         session.failed.push(test.name.clone());
     }
     results[position] = Some(*result);
@@ -821,7 +821,7 @@ pub(super) fn run(
                         session.resources.release(&finished.allocation);
                         session.completed += 1;
                         result.completion_order = session.completed;
-                        if result.status.failed() {
+                        if result.status.failed() && !test.enabled("DISABLED") {
                             session.failed.push(test.name.clone());
                         }
                         results[position] = Some(*result);
@@ -843,16 +843,20 @@ pub(super) fn summarize(
     log: &mut Log,
     last_log: &mut String,
 ) -> bool {
-    let failed = results
-        .iter()
-        .flatten()
-        .filter(|result| result.status.failed())
-        .count();
-    let total = results
-        .iter()
-        .flatten()
-        .filter(|result| result.status != Status::Disabled)
-        .count();
+    // cmCTestMultiProcessHandler::FinishTestProcess decides membership in
+    // the passed/failed vectors from the test properties: a test carrying
+    // DISABLED is excluded even when an earlier start failure prevented the
+    // normal "Disabled" completion status from being produced.
+    let mut failed = 0;
+    let mut total = 0;
+    for (test, result) in tests.iter().zip(results.iter()) {
+        let Some(result) = result else { continue };
+        if test.enabled("DISABLED") {
+            continue;
+        }
+        total += 1;
+        failed += usize::from(result.status.failed());
+    }
     if total == 0 {
         if options.no_tests != "ignore" {
             log.error("No tests were found!!!\n");
