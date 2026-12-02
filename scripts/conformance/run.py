@@ -299,6 +299,8 @@ def invocation(test, context, binary, suite_build, logs, ctest, cpack):
             arg = "-DCMake_TEST_Swift=ON"
         elif arg.startswith("-DCMAKE_Swift_COMPILER_VERSION=") and context.get("swift_version"):
             arg = f"-DCMAKE_Swift_COMPILER_VERSION={context['swift_version']}"
+        elif arg == "-DCMake_TEST_MODULE_COMPILATION=" and context.get("cxx_modules_compiler"):
+            arg = f"-DCMake_TEST_MODULE_COMPILATION={context['args'].cxx_modules_features}"
         rewritten.append(arg)
     options = rewritten
     if context["args"].run_generator:
@@ -347,10 +349,17 @@ def run_once(test, context, side, repeat, directory):
         tool_path = HOST_PATH
         if context.get("swift_compiler"):
             tool_path = f"{context['swift_compiler'].parent}:{tool_path}"
+        modules_compiler = context.get("cxx_modules_compiler")
+        if modules_compiler:
+            # CMake finds clang-scan-deps next to the compiler.
+            tool_path = f"{modules_compiler.parent}:{tool_path}"
         env = {
             **LOG_ENV, "PATH": f"{binary.parent}:{tool_path}",
             "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
         }
+        if modules_compiler:
+            env["CXX"] = str(modules_compiler)
+            env["CC"] = str(modules_compiler.parent / "clang")
         if "Watcom WMake" in (args.score_generator or ()) or args.run_generator == "Watcom WMake":
             env.update({
                 "WATCOM": str(OPENWATCOM),
@@ -674,6 +683,18 @@ def prepare(args):
         if not match:
             raise SystemExit(f"Could not parse Swift compiler version from: {version_out.splitlines()[0]}")
         swift_version = match[1]
+    modules_compiler = args.cxx_modules_compiler.absolute() if args.cxx_modules_compiler else None
+    modules_info = None
+    if modules_compiler:
+        scanner = modules_compiler.parent / "clang-scan-deps"
+        for path in (modules_compiler, modules_compiler.parent / "clang", scanner):
+            if not os.access(path, os.X_OK):
+                raise SystemExit(f"C++ modules tool is not executable: {path}")
+        modules_info = {
+            "path": str(modules_compiler), "sha256": sha256(modules_compiler.resolve()),
+            "version": checked([modules_compiler, "--version"], env=inventory_env, timeout=15).splitlines()[0],
+            "scanner_sha256": sha256(scanner.resolve()), "features": args.cxx_modules_features,
+        }
     oracle_info = {"path": str(oracle), "sha256": oracle_digest, "version": oracle_version,
                    "commit": revision, "source": str(source), "build": str(build),
                    "config_sha256": sha256(build / "CMakeCache.txt")}
@@ -688,6 +709,9 @@ def prepare(args):
         "swift_compiler": {"path": str(swift_compiler), "sha256": sha256(swift_compiler), "version": swift_version}
         if swift_compiler else None,
     }
+    if modules_info:
+        # Only present when used, so existing oracle cache keys stay valid.
+        cache_context["cxx_modules_compiler"] = modules_info
     key = hashlib.sha256(json.dumps(cache_context, sort_keys=True).encode()).hexdigest()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -725,6 +749,7 @@ def prepare(args):
         "generators": generator_names, "run_cmake": run_cmake_dir / "RunCMake.cmake",
         "primary_generator": PRIMARY, "multi_config": PRIMARY == "Ninja Multi-Config",
         "swift_compiler": swift_compiler, "swift_version": swift_version,
+        "cxx_modules_compiler": modules_compiler,
         "run_ctest": run_cmake_dir / "RunCTest.cmake",
         "verdict_helpers": verdict_helpers,
     }
@@ -791,6 +816,14 @@ def main():
                         help="rewrite the registered RunCMake lane to this Ninja generator")
     parser.add_argument("--swift-compiler", type=Path,
                         help="Swift compiler executable; enables registered CMake_TEST_Swift suite options")
+    parser.add_argument("--cxx-modules-compiler", type=Path,
+                        help="clang++ with clang-scan-deps beside it; used as CXX (and its clang as CC) "
+                             "and enables the registered CMake_TEST_MODULE_COMPILATION features")
+    parser.add_argument("--cxx-modules-features",
+                        default="named,compile_commands,collation,partitions,internal_partitions,"
+                                "export_bmi,install_bmi,shared,bmionly,build_database",
+                        help="CMake_TEST_MODULE_COMPILATION value (upstream's Linux clang CI list "
+                             "without import_std23, which needs libc++ modules)")
     parser.add_argument("--score-generator", action="append", metavar="NAME",
                         help="also score cases that select this non-default generator (repeatable), "
                              "e.g. 'Ninja Multi-Config'")

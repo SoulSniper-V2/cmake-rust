@@ -3577,8 +3577,16 @@ impl<'a> NinjaGenerator<'a> {
         for file in module_files {
             match sources
                 .iter()
-                .find(|source| &source.path == file && source.kind == SourceKind::ObjectSource)
+                .find(|source| {
+                    &source.path == file
+                        && matches!(
+                            source.kind,
+                            SourceKind::ObjectSource | SourceKind::CxxModuleSource
+                        )
+                })
             {
+                // A synthetic target's CXX_MODULES members are BMI-only
+                // (`GetCxxModuleSources`) and so scheduled as well.
                 // cmDyndepCollation: emitted during object builds upstream;
                 // here it is reported only when module support is available,
                 // matching collation's gating on NeedDyndep.
