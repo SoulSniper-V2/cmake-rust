@@ -176,7 +176,9 @@ language collection (`cmTargetCollectLinkLanguages`) computes each static or
 shared dependency's link implementation right after its interface libraries,
 as `GetLinkInterface` -> `ComputeLinkInterface` does
 (`link/deprecation_link_closure`; the warning order differs otherwise under
-Ninja Multi-Config).  The epoch ends by clearing only non-imported targets
+Ninja Multi-Config), but only the first time an interface entry is completed
+(`AllDone`), which `ClearSourcesCache` does not reset
+(`link/deprecation_interface_all_done`).  The epoch ends by clearing only non-imported targets
 (each local generator's `GeneratorTargets`), so an imported target's link
 interface is resolved only once (`link/deprecation_imported_interface`).
 An imported target's `IMPORTED_LINK_DEPENDENT_LIBRARIES` are resolved in
@@ -204,6 +206,37 @@ fixed:
 
 After these, both seeds give 0 failures with Ninja, Ninja Multi-Config and
 Unix Makefiles.
+
+Seed 17000 (200 cases, `--deprecation --cxx --build-types`, run with the
+File API queries the fuzzer writes) started at 33 Ninja, 36 Unix Makefiles
+and 2 Ninja Multi-Config failures.  The causes, each with a fixture that
+fails before the fix:
+
+- The File API's configuration is the top directory's, while each local
+  generator generates with its own `CMAKE_BUILD_TYPE`; the generation-time
+  caches (link closures, link information, diagnostics already issued) are
+  kept for the File API instead of being recomputed
+  (`link/deprecation_directory_configs`,
+  `link/deprecation_fileapi_directory_config`,
+  `link/deprecation_fileapi_archive_link`,
+  `link/deprecation_link_closure_kept`).
+- `$<TARGET_OBJECTS:...>` from `AddObjectEntries` makes the consumer's
+  sources configuration-dependent only when the object library's own
+  sources are (`link/deprecation_object_library_context`).
+- Preinstall rules evaluate `NeedRelinkBeforeInstall` in the directory's own
+  configuration (`link/deprecation_preinstall_config`), and
+  `EXCLUDE_FROM_ALL` is evaluated with its own DAG checker
+  (`link/deprecation_exclude_from_all_dag`).
+- AUTOGEN target probing that reports a generator-expression error no
+  longer aborts generation (`genex/target_objects_unknown_continues`).
+- `GetIncludeDirectories` runs the ISPC include-directory step, with its
+  `ISPC_HEADER_DIRECTORY` DAG checker and link implementation closures, for
+  every target that compiles sources, whether or not ISPC is enabled
+  (`link/deprecation_ispc_header_dag`).
+- The link interface `AllDone` flag above (`link/deprecation_interface_all_done`).
+
+After these, seed 17000 gives 0 of 200 failures with Ninja, Ninja
+Multi-Config and Unix Makefiles.
 
 More surgical oracle data points from earlier probing (single-config,
 deprecated target is a static library in all cases): executable PRIVATE 7,
