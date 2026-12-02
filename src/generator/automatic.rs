@@ -3,7 +3,7 @@
 //! (`cmLocalGenerator::AddPchDependencies`).
 
 use crate::util::relative_path;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::Path;
 
 use super::ctx::{Caches, GenCtx, with_shared_caches};
@@ -109,12 +109,47 @@ pub fn add_automatic_sources(interp: &mut Interp, caches: &mut Caches) -> bool {
             let target = &ctx.interp.ext.targets[key];
             ctx.for_directory(target.makefile).configs.clone()
         });
-        let mut virtual_sources = Vec::new();
         let mut changed = false;
         for config in &configs {
+            // GetSourceFiles once per configuration; each AddSource (and its
+            // ClearSourcesCache) then takes effect where upstream calls it.
+            let mut sources = Vec::new();
             changed |= step(interp, caches, key, |ctx, target| {
-                add_pch_dependencies(ctx, target, config, &mut virtual_sources)
+                sources = gt::sources(&ctx.for_config(config), target, config)
+                    .as_ref()
+                    .clone();
+                Changes::default()
             });
+            for language in pch::PCH_LANGUAGES {
+                let mut archs = Vec::new();
+                changed |= step(interp, caches, key, |ctx, target| {
+                    let mut changes = Changes::default();
+                    let ctx = ctx.for_config(config);
+                    archs = pch_language(&ctx, target, config, &sources, language, &mut changes);
+                    changes
+                });
+                for arch in &archs {
+                    let mut proceed = false;
+                    changed |= step(interp, caches, key, |ctx, target| {
+                        let mut changes = Changes::default();
+                        let ctx = ctx.for_config(config);
+                        proceed =
+                            pch_add_source(&ctx, target, config, language, arch, &mut changes);
+                        changes
+                    });
+                    if proceed {
+                        changed |= step(interp, caches, key, |ctx, target| {
+                            pch_after_source(
+                                &ctx.for_config(config),
+                                target,
+                                config,
+                                language,
+                                arch,
+                            )
+                        });
+                    }
+                }
+            }
         }
         changed
     }
@@ -261,277 +296,197 @@ fn apply(interp: &mut Interp, caches: &mut Caches, key: &str, changes: Changes) 
 // ---------------------------------------------------------------------
 // Precompiled headers
 
-/// `cmLocalGenerator::AddPchDependencies` (for the single architecture of
-/// non-Apple platforms).
-fn virtual_pch_source(
-    ctx: &GenCtx,
-    target: &Target,
-    config: &str,
-    path: &str,
-    language: &str,
-) -> gt::SourceInfo {
-    gt::SourceInfo {
-        path: path.to_owned(),
-        language: language.to_owned(),
-        kind: gt::SourceKind::ObjectSource,
-        object_name: gt::object_file_name_for_source(ctx, target, config, path, language),
-        generated: true,
-        object_library: None,
-        backtrace: Vec::new(),
-    }
-}
-
-fn pch_sources_with_virtual(
-    ctx: &GenCtx,
-    target: &Target,
-    config: &str,
-    virtual_sources: &[gt::SourceInfo],
-) -> Vec<gt::SourceInfo> {
-    let config_ctx = ctx.for_config(config);
-    let mut sources = gt::sources(&config_ctx, target, config).as_ref().clone();
-    for virtual_source in virtual_sources {
-        if !sources
-            .iter()
-            .any(|source| source.path == virtual_source.path)
-        {
-            sources.push(virtual_source.clone());
-        }
-    }
-    sources
-}
-
-fn pch_object_sources(
-    ctx: &GenCtx,
-    target: &Target,
-    virtual_sources: &[gt::SourceInfo],
-) -> Vec<gt::SourceInfo> {
-    let mut result = Vec::new();
-    let mut seen = HashSet::new();
-    for config in &ctx.configs {
-        for source in pch_sources_with_virtual(ctx, target, config, virtual_sources) {
-            if source.kind == gt::SourceKind::ObjectSource && seen.insert(source.path.clone()) {
-                result.push(source);
-            }
-        }
-    }
-    result
-}
-
-/// One configuration of `cmLocalGenerator::AddPchDependencies`.  Its
-/// `AddSource` calls clear the target's sources cache before the next
-/// configuration's `GetSourceFiles`, so the caller applies each
-/// configuration's changes before computing the next.  `virtual_sources`
-/// carries the PCH sources added so far for `GetPchFile`'s object naming.
-fn add_pch_dependencies(
-    ctx: &GenCtx,
-    target: &Target,
-    config: &str,
-    virtual_sources: &mut Vec<gt::SourceInfo>,
-) -> Changes {
-    let mut changes = Changes::default();
-    let ctx = ctx.for_config(config);
-    let sources = pch_sources_with_virtual(&ctx, target, config, virtual_sources);
-    add_pch_dependencies_for_config(
-        &ctx,
-        target,
-        config,
-        &sources,
-        virtual_sources,
-        &mut changes,
-    );
-    // cmGeneratorTarget::AddSource inserts its entries unconditionally: the
-    // last prepended and the first appended one of each source takes effect.
-    let mut seen = HashSet::new();
-    changes.add_sources.reverse();
-    changes
-        .add_sources
-        .retain(|(path, before)| !before || seen.insert(path.clone()));
-    changes.add_sources.reverse();
-    changes
-}
-
-fn add_pch_dependencies_for_config(
+/// The start of one language of one configuration of
+/// `cmLocalGenerator::AddPchDependencies`: the language is skipped without
+/// sources that use precompiled headers, and multi-architecture headers
+/// append their use options.  Returns the architectures to visit.
+fn pch_language(
     ctx: &GenCtx,
     target: &Target,
     config: &str,
     sources: &[gt::SourceInfo],
-    virtual_sources: &mut Vec<gt::SourceInfo>,
+    language: &str,
     changes: &mut Changes,
-) {
+) -> Vec<String> {
     let dir = target.makefile;
-    for language in pch::PCH_LANGUAGES {
-        let count = sources
-            .iter()
-            .filter(|source| {
-                source.language == language
-                    && crate::commands::target::find_source(ctx.interp, dir, &source.path)
-                        .is_none_or(|sf| !sf.props.contains("SKIP_PRECOMPILE_HEADERS"))
-            })
-            .count();
-        if count == 0 {
-            continue;
-        }
-        let archs = pch::pch_archs(ctx, target, config, language);
-        // Multi-arch PCH: the use options carry every architecture's
-        // -Xarch_-prefixed include flag via the USE_PCH property.
-        if archs.len() > 1 {
-            let mut use_multi_arch_pch = String::new();
-            for arch in &archs {
-                let pch_header = pch::pch_header(ctx, target, config, language, arch);
-                if !pch_header.is_empty() {
-                    use_multi_arch_pch += &format!(";-Xarch_{arch};-include{pch_header}");
-                }
-            }
-            if !use_multi_arch_pch.is_empty() {
-                changes.target_appends.push((
-                    format!("{language}_COMPILE_OPTIONS_USE_PCH"),
-                    format!("$<$<CONFIG:{config}>:{use_multi_arch_pch}>"),
-                    false,
-                ));
-            }
-        }
+    let count = sources
+        .iter()
+        .filter(|source| {
+            source.language == language
+                && crate::commands::target::find_source(ctx.interp, dir, &source.path)
+                    .is_none_or(|sf| !sf.props.contains("SKIP_PRECOMPILE_HEADERS"))
+        })
+        .count();
+    if count == 0 {
+        return Vec::new();
+    }
+    let archs = pch::pch_archs(ctx, target, config, language);
+    // Multi-arch PCH: the use options carry every architecture's
+    // -Xarch_-prefixed include flag via the USE_PCH property.
+    if archs.len() > 1 {
+        let mut use_multi_arch_pch = String::new();
         for arch in &archs {
-            let pch_source = pch::pch_source(ctx, target, config, language, arch);
             let pch_header = pch::pch_header(ctx, target, config, language, arch);
-            if pch_source.is_empty() || pch_header.is_empty() {
-                continue;
+            if !pch_header.is_empty() {
+                use_multi_arch_pch += &format!(";-Xarch_{arch};-include{pch_header}");
             }
-            let pch_extension = ctx.var_safe(dir, "CMAKE_PCH_EXTENSION");
-            if pch_extension.is_empty() {
-                continue;
-            }
-            let reuse_from = target.props.get("PRECOMPILE_HEADERS_REUSE_FROM");
-            // PCH sources cannot contain C++ module references.
-            changes.source_props.push((
-                pch_source.clone(),
-                "CXX_SCAN_FOR_MODULES".into(),
-                "0".into(),
+        }
+        if !use_multi_arch_pch.is_empty() {
+            changes.target_appends.push((
+                format!("{language}_COMPILE_OPTIONS_USE_PCH"),
+                format!("$<$<CONFIG:{config}>:{use_multi_arch_pch}>"),
                 false,
             ));
-            if reuse_from.is_none() {
-                changes.add_sources.push((pch_source.clone(), true));
-                if !virtual_sources
-                    .iter()
-                    .any(|source| source.path == pch_source)
-                {
-                    virtual_sources.push(virtual_pch_source(
-                        ctx,
-                        target,
-                        config,
-                        &pch_source,
-                        language,
-                    ));
-                }
-                let object_sources = pch_object_sources(ctx, target, virtual_sources);
-                pch::cache_pch_file_object_with_sources(
-                    ctx,
-                    target,
-                    config,
-                    language,
-                    arch,
-                    &object_sources,
-                );
-            }
-            let _pch_file = pch::pch_file(ctx, target, config, language, arch);
-            if is_on_opt(ctx.var(dir, "CMAKE_LINK_PCH").as_deref()) {
-                match reuse_from {
-                    None => changes.pch_object_outputs.push((
-                        pch_source.clone(),
-                        config.to_owned(),
-                        language.to_owned(),
-                        arch.to_owned(),
-                    )),
-                    Some(reuse_name) => {
-                        let Some(reuse) = pch::reuse_target(ctx, target) else {
-                            continue;
-                        };
-                        if is_on_opt(ctx.var(dir, "CMAKE_PCH_COPY_COMPILE_PDB").as_deref()) {
-                            let compiler_id =
-                                ctx.var_safe(dir, &format!("CMAKE_{language}_COMPILER_ID"));
-                            let compiler_version =
-                                ctx.var_safe(dir, &format!("CMAKE_{language}_COMPILER_VERSION"));
-                            let lang_flags = ctx.var_safe(
-                                dir,
-                                &format!("CMAKE_{language}_FLAGS_{}", config.to_ascii_uppercase()),
-                            );
-                            let (edit_and_continue, program_database) =
-                                match crate::generator::flags::msvc_debug_format_name(
-                                    ctx, target, config,
-                                ) {
-                                    Some(format) if !format.is_empty() => {
-                                        (format == "EditAndContinue", format == "ProgramDatabase")
-                                    }
-                                    _ => (
-                                        lang_flags.contains("/ZI") || lang_flags.contains("-ZI"),
-                                        lang_flags.contains("/Zi") || lang_flags.contains("-Zi"),
-                                    ),
-                                };
-                            // MSVC 2008 is producing both .pdb and .idb files
-                            // with /Zi, but not when used via toolset -Tv90.
-                            let msvc2008_or_less = crate::util::version_compare(
-                                crate::util::CompareOp::Less,
-                                &compiler_version,
-                                "16.0",
-                            ) && compiler_id == "MSVC"
-                                && ctx.var_safe(dir, "CMAKE_VS_PLATFORM_TOOLSET") != "v90";
-                            let extensions = if edit_and_continue || msvc2008_or_less {
-                                vec![".pdb", ".idb"]
-                            } else if program_database {
-                                vec![".pdb"]
-                            } else {
-                                Vec::new()
-                            };
-                            if !extensions.is_empty() {
-                                changes.pch_pdb_copies.push((
-                                    config.to_owned(),
-                                    language.to_owned(),
-                                    reuse_name.to_owned(),
-                                    extensions,
-                                ));
-                            }
-                        }
-                        let object = pch::pch_file_object(ctx, reuse, config, language, arch);
-                        let config_upper = config.to_ascii_uppercase();
-                        if target.kind != TargetKind::ObjectLibrary {
-                            let property = if target.kind == TargetKind::StaticLibrary {
-                                format!("STATIC_LIBRARY_FLAGS_{config_upper}")
-                            } else {
-                                format!("LINK_FLAGS_{config_upper}")
-                            };
-                            let escaped = if super::visualstudio::is_visual_studio(
-                                ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
-                            ) {
-                                object.replace('/', "\\")
-                            } else {
-                                crate::outconv::escape_for_shell(
-                                    &object,
-                                    crate::outconv::NINJA_UNIX,
-                                )
-                            };
-                            changes
-                                .target_appends
-                                .push((property, format!(" {escaped}"), true));
-                        } else if reuse.kind == TargetKind::ObjectLibrary {
-                            changes.target_appends.push((
-                                "INTERFACE_LINK_LIBRARIES".into(),
-                                format!("$<$<CONFIG:{config}>:$<LINK_ONLY:{object}>>"),
-                                false,
-                            ));
-                        }
-                    }
-                }
-            } else {
-                changes.source_props.push((
-                    pch_source.clone(),
-                    "PCH_EXTENSION".into(),
-                    pch_extension,
-                    false,
-                ));
-            }
-            // The header is grouped as "Precompile Header File".
-            changes.add_sources.push((pch_header, false));
         }
     }
+    archs
+}
+
+/// One architecture of `AddPchDependencies` up to and including
+/// `AddSource(pchSource, true)`.  Returns whether the architecture has a
+/// PCH source and header (and the extension is known), so the rest runs.
+fn pch_add_source(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+    arch: &str,
+    changes: &mut Changes,
+) -> bool {
+    let pch_source = pch::pch_source(ctx, target, config, language, arch);
+    let pch_header = pch::pch_header(ctx, target, config, language, arch);
+    if pch_source.is_empty() || pch_header.is_empty() {
+        return false;
+    }
+    if ctx
+        .var_safe(target.makefile, "CMAKE_PCH_EXTENSION")
+        .is_empty()
+    {
+        return false;
+    }
+    // PCH sources cannot contain C++ module references.
+    changes.source_props.push((
+        pch_source.clone(),
+        "CXX_SCAN_FOR_MODULES".into(),
+        "0".into(),
+        false,
+    ));
+    if !target.props.contains("PRECOMPILE_HEADERS_REUSE_FROM") {
+        changes.add_sources.push((pch_source, true));
+    }
+    true
+}
+
+/// The rest of one architecture of `AddPchDependencies`, after the PCH
+/// source's `AddSource` cleared the sources cache: `GetPchFile` (whose
+/// object name, with CMAKE_LINK_PCH, sees the PCH source among the
+/// target's sources), the link-PCH properties, and `AddSource(pchHeader)`.
+fn pch_after_source(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+    arch: &str,
+) -> Changes {
+    let mut changes = Changes::default();
+    let dir = target.makefile;
+    let pch_source = pch::pch_source(ctx, target, config, language, arch);
+    let pch_header = pch::pch_header(ctx, target, config, language, arch);
+    let pch_extension = ctx.var_safe(dir, "CMAKE_PCH_EXTENSION");
+    let reuse_from = target.props.get("PRECOMPILE_HEADERS_REUSE_FROM");
+    let _pch_file = pch::pch_file(ctx, target, config, language, arch);
+    if is_on_opt(ctx.var(dir, "CMAKE_LINK_PCH").as_deref()) {
+        match reuse_from {
+            None => changes.pch_object_outputs.push((
+                pch_source.clone(),
+                config.to_owned(),
+                language.to_owned(),
+                arch.to_owned(),
+            )),
+            Some(reuse_name) => {
+                let Some(reuse) = pch::reuse_target(ctx, target) else {
+                    return changes;
+                };
+                if is_on_opt(ctx.var(dir, "CMAKE_PCH_COPY_COMPILE_PDB").as_deref()) {
+                    let compiler_id = ctx.var_safe(dir, &format!("CMAKE_{language}_COMPILER_ID"));
+                    let compiler_version =
+                        ctx.var_safe(dir, &format!("CMAKE_{language}_COMPILER_VERSION"));
+                    let lang_flags = ctx.var_safe(
+                        dir,
+                        &format!("CMAKE_{language}_FLAGS_{}", config.to_ascii_uppercase()),
+                    );
+                    let (edit_and_continue, program_database) =
+                        match crate::generator::flags::msvc_debug_format_name(ctx, target, config) {
+                            Some(format) if !format.is_empty() => {
+                                (format == "EditAndContinue", format == "ProgramDatabase")
+                            }
+                            _ => (
+                                lang_flags.contains("/ZI") || lang_flags.contains("-ZI"),
+                                lang_flags.contains("/Zi") || lang_flags.contains("-Zi"),
+                            ),
+                        };
+                    // MSVC 2008 is producing both .pdb and .idb files
+                    // with /Zi, but not when used via toolset -Tv90.
+                    let msvc2008_or_less = crate::util::version_compare(
+                        crate::util::CompareOp::Less,
+                        &compiler_version,
+                        "16.0",
+                    ) && compiler_id == "MSVC"
+                        && ctx.var_safe(dir, "CMAKE_VS_PLATFORM_TOOLSET") != "v90";
+                    let extensions = if edit_and_continue || msvc2008_or_less {
+                        vec![".pdb", ".idb"]
+                    } else if program_database {
+                        vec![".pdb"]
+                    } else {
+                        Vec::new()
+                    };
+                    if !extensions.is_empty() {
+                        changes.pch_pdb_copies.push((
+                            config.to_owned(),
+                            language.to_owned(),
+                            reuse_name.to_owned(),
+                            extensions,
+                        ));
+                    }
+                }
+                let object = pch::pch_file_object(ctx, reuse, config, language, arch);
+                let config_upper = config.to_ascii_uppercase();
+                if target.kind != TargetKind::ObjectLibrary {
+                    let property = if target.kind == TargetKind::StaticLibrary {
+                        format!("STATIC_LIBRARY_FLAGS_{config_upper}")
+                    } else {
+                        format!("LINK_FLAGS_{config_upper}")
+                    };
+                    let escaped = if super::visualstudio::is_visual_studio(
+                        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+                    ) {
+                        object.replace('/', "\\")
+                    } else {
+                        crate::outconv::escape_for_shell(&object, crate::outconv::NINJA_UNIX)
+                    };
+                    changes
+                        .target_appends
+                        .push((property, format!(" {escaped}"), true));
+                } else if reuse.kind == TargetKind::ObjectLibrary {
+                    changes.target_appends.push((
+                        "INTERFACE_LINK_LIBRARIES".into(),
+                        format!("$<$<CONFIG:{config}>:$<LINK_ONLY:{object}>>"),
+                        false,
+                    ));
+                }
+            }
+        }
+    } else {
+        changes.source_props.push((
+            pch_source.clone(),
+            "PCH_EXTENSION".into(),
+            pch_extension,
+            false,
+        ));
+    }
+    // The header is grouped as "Precompile Header File".
+    changes.add_sources.push((pch_header, false));
+    changes
 }
 
 /// `cmLocalGenerator::CopyPchCompilePdb`: a script copying the reused
