@@ -137,6 +137,7 @@ fn compute_compile_features(ctx: &GenCtx, target: &Target) -> bool {
             }
         }
     }
+    standard::record_language_standards(ctx, target, &ctx.config);
     // Source-resolution and usage-requirement diagnostics raised while
     // GetCompileFeatures evaluates its implementation are generation errors,
     // but they do not make cmGeneratorTarget::ComputeCompileFeatures itself

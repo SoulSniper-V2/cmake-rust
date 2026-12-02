@@ -286,15 +286,12 @@ pub trait GenexHost {
     }
     /// cmStandardLevelResolver::HaveStandardAvailable. The returned standard
     /// is recorded if link-library evaluation succeeds despite the feature.
-    /// `link_libraries` tells whether a link implementation or interface is
-    /// being computed, before `LanguageStandardMap` has entries.
     fn standard_for_feature(
         &self,
         _target: &str,
         _config: &str,
         _language: &str,
         _feature: &str,
-        _link_libraries: bool,
     ) -> Result<(), String> {
         Ok(())
     }

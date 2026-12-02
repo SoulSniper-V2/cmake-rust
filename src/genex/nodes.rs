@@ -476,15 +476,11 @@ impl Evaluator<'_, '_> {
                 {
                     continue;
                 }
-                let link_libraries = dag.is_some_and(|d| d.link_libraries(false));
-                if let Err(standard) = self.host.standard_for_feature(
-                    target,
-                    self.ctx.config,
-                    lang,
-                    feature,
-                    link_libraries,
-                ) {
-                    if !link_libraries {
+                if let Err(standard) =
+                    self.host
+                        .standard_for_feature(target, self.ctx.config, lang, feature)
+                {
+                    if !dag.is_some_and(|d| d.link_libraries(false)) {
                         return Ok(boolean(false));
                     }
                     self.ctx

@@ -481,7 +481,6 @@ impl GenexHost for CtxHost<'_, '_> {
         config: &str,
         language: &str,
         feature: &str,
-        link_libraries: bool,
     ) -> Result<(), String> {
         let Some(target) = self.find(name) else {
             return Ok(());
@@ -508,17 +507,9 @@ impl GenexHost for CtxHost<'_, '_> {
             );
             return Err(default);
         }
-        // Link implementations are computed by ComputeCompileFeatures itself
-        // (or earlier), before it stores any LanguageStandardMap entry.
-        let existing = if link_libraries {
-            target
-                .props
-                .get(&format!("{language}_STANDARD"))
-                .map(str::to_owned)
-        } else {
+        let existing =
             super::flags::standard::language_standard(self.ctx, target, config, language)
-        }
-        .unwrap_or(default);
+                .unwrap_or(default);
         let Some(existing_level) = super::flags::level(standards, &existing) else {
             self.ctx.message(
                 MessageType::FatalError,
