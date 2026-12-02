@@ -341,31 +341,117 @@ fn index_set(value: &str, total: usize) -> BTreeSet<usize> {
     if value.is_empty() {
         return BTreeSet::new();
     }
-    let from_file = std::fs::read_to_string(value).ok();
-    let mut values = from_file.as_deref().unwrap_or(value).trim_end().split(',');
-    let mut next = || values.next().filter(|value| !value.is_empty());
-    let start = next().map_or(1, integer);
-    let end = next().map_or(total as i32, integer);
-    let stride = next().map_or(1.0, number);
-    let mut indices: BTreeSet<_> = values.map(|v| integer(v) as usize).collect();
-    if value.matches(',').count() >= 2 && indices.is_empty() {
-        indices.insert(0);
-    }
-    if stride > 0.0 {
-        let start = start as f64;
-        let end = end as f64;
-        // Multiple fractional positions may select the same integer index.
-        let mut position = start;
-        while position <= end && position <= total as f64 {
-            indices.insert(position as usize);
-            let next = position + stride;
-            if next <= position {
+    let atoi = |text: &str| {
+        let text = text.trim_start();
+        let mut end = 0;
+        for (index, ch) in text.char_indices() {
+            let digit = ch.is_ascii_digit();
+            if index == 0 && matches!(ch, '+' | '-') {
+                continue;
+            }
+            if !digit {
                 break;
             }
-            position = next;
+            end = index + ch.len_utf8();
+        }
+        if end == 0 && !text.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
+            return 0;
+        }
+        text[..end].parse().unwrap_or(0)
+    };
+    let atof = |text: &str| {
+        let text = text.trim_start();
+        let bytes = text.as_bytes();
+        let mut end = 0;
+        let mut digits = false;
+        let mut dot = false;
+        while end < bytes.len() {
+            let ch = bytes[end] as char;
+            if end == 0 && matches!(ch, '+' | '-') {
+                end += 1;
+            } else if ch.is_ascii_digit() {
+                digits = true;
+                end += 1;
+            } else if ch == '.' && !dot {
+                dot = true;
+                end += 1;
+            } else {
+                break;
+            }
+        }
+        if !digits {
+            return 0.0;
+        }
+        text[..end].parse().unwrap_or(0.0)
+    };
+    fn next_number(input: &str, position: &mut usize, parse: impl Fn(&str) -> i32) -> (i32, bool) {
+        if let Some(comma) = input[*position..].find(',') {
+            let end = *position + comma;
+            let part = &input[*position..end];
+            *position = end + 1;
+            (if part.is_empty() { -1 } else { parse(part) }, true)
+        } else {
+            let part = &input[*position..];
+            *position = input.len();
+            (if part.is_empty() { -1 } else { parse(part) }, false)
         }
     }
-    indices
+    fn next_real(input: &str, position: &mut usize, parse: impl Fn(&str) -> f64) -> (f64, bool) {
+        if let Some(comma) = input[*position..].find(',') {
+            let end = *position + comma;
+            let part = &input[*position..end];
+            *position = end + 1;
+            (if part.is_empty() { -1.0 } else { parse(part) }, true)
+        } else {
+            let part = &input[*position..];
+            *position = input.len();
+            (if part.is_empty() { -1.0 } else { parse(part) }, false)
+        }
+    }
+
+    let mut position = 0;
+    let mut end = -1;
+    let mut stride = -1.0;
+    let mut explicit = Vec::new();
+    let (mut start, comma) = next_number(value, &mut position, atoi);
+    if comma {
+        let (value_end, comma) = next_number(value, &mut position, atoi);
+        end = value_end;
+        if comma {
+            let (value_stride, comma) = next_real(value, &mut position, atof);
+            stride = value_stride;
+            if comma {
+                loop {
+                    let (val, comma) = next_number(value, &mut position, atoi);
+                    explicit.push(val);
+                    if !comma {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if start == -1 {
+        start = 1;
+    }
+    if end == -1 {
+        end = total as i32;
+    }
+    if stride == -1.0 {
+        stride = 1.0;
+    }
+    if end != -1 && start != -1 && stride > 0.0 {
+        let mut i = 0.0;
+        while i * stride + start as f64 <= end as f64 {
+            explicit.push((i * stride + start as f64) as i32);
+            i += 1.0;
+        }
+    }
+    explicit
+        .into_iter()
+        .filter(|index| *index >= 0)
+        .map(|index| index as usize)
+        .collect()
 }
 
 fn read_names(path: &Option<PathBuf>, log: &mut Log) -> Result<Option<BTreeSet<String>>, ()> {
