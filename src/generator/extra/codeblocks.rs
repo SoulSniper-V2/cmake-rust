@@ -398,7 +398,30 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
         append_target(&s, &mut xml, "all", None, &make, dir, &compiler, &make_args);
         for lg in &lgs {
             let dir = *lg;
-            for target in s.targets(dir) {
+            // cmLocalGenerator::GetGeneratorTargets: the configured targets,
+            // the GLOBAL_TARGET copies, then the targets the generator added.
+            // Only the top-level directory's global targets are listed.
+            let targets = s.ctx.directory_targets(dir);
+            let globals = if dir == 0 {
+                s.global_target_names(dir)
+            } else {
+                Vec::new()
+            };
+            let entries = targets
+                .configured
+                .iter()
+                .map(|target| Ok(*target))
+                .chain(globals.iter().map(|name| Err(*name)))
+                .chain(targets.generated.iter().map(|target| Ok(*target)))
+                .filter(|entry| entry.as_ref().map_or(true, |target| !target.imported));
+            for entry in entries {
+                let target = match entry {
+                    Ok(target) => target,
+                    Err(name) => {
+                        append_target(&s, &mut xml, name, None, &make, dir, &compiler, &make_args);
+                        continue;
+                    }
+                };
                 let name = target.name.clone();
                 match target.kind {
                     TargetKind::GlobalTarget if dir == 0 => {
@@ -442,13 +465,6 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
                         );
                     }
                     _ => {}
-                }
-            }
-            // GLOBAL_TARGET copies (edit_cache, rebuild_cache, ...) in the
-            // top-level directory only.
-            if dir == 0 {
-                for name in s.global_target_names(dir) {
-                    append_target(&s, &mut xml, name, None, &make, dir, &compiler, &make_args);
                 }
             }
         }
