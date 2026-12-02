@@ -1596,20 +1596,11 @@ fn interface_impl<'i>(
     let config_key = GenCtx::link_config_key(query.config);
     let map_key = (owner_key, config_key, query.compile_usage);
     let requested_head_key = query.ctx.target_key_rc(head);
-    let mut effective_head_key = requested_head_key.clone();
+    let effective_head_key = effective_interface_head(query, &map_key, &requested_head_key);
     let check = query.ctx.link_caches.borrow().check_suppression == 0;
     {
         let mut caches = query.ctx.link_caches.borrow_mut();
         if let Some(heads) = caches.interfaces.get_mut(&map_key) {
-            if let Some((first_head, first_slot)) = heads.iter().next() {
-                let head_sensitive = matches!(
-                    first_slot,
-                    LinkCacheSlot::Done(stored) if stored.had_head_sensitive
-                );
-                if !head_sensitive {
-                    effective_head_key = first_head.clone();
-                }
-            }
             if !second_pass {
                 match heads.get_mut(&effective_head_key) {
                     Some(LinkCacheSlot::Done(stored)) => {
@@ -1663,6 +1654,7 @@ fn interface_impl<'i>(
         had_context_sensitive: computed.sensitivity.context,
         had_link_language_sensitive: computed.sensitivity.link_language,
         check_link_libraries: check,
+        all_done: false,
     };
     query
         .ctx
@@ -1677,6 +1669,105 @@ fn interface_impl<'i>(
 
 pub(crate) fn interface<'i>(query: &Query<'_, 'i>, owner: &Target, head: &Target) -> Interface<'i> {
     interface_impl(query, owner, head, false)
+}
+
+/// The head whose interface entry a lookup for `requested` uses: if the
+/// entry computed first does not depend on its head, every head reuses it.
+fn effective_interface_head(
+    query: &Query<'_, '_>,
+    map_key: &super::ctx::LinkCacheKey,
+    requested: &Rc<str>,
+) -> Rc<str> {
+    let caches = query.ctx.link_caches.borrow();
+    match caches
+        .interfaces
+        .get(map_key)
+        .and_then(|heads| heads.iter().next())
+    {
+        Some((first_head, LinkCacheSlot::Done(stored))) if !stored.had_head_sensitive => {
+            first_head.clone()
+        }
+        Some((first_head, LinkCacheSlot::Computing)) => first_head.clone(),
+        _ => requested.clone(),
+    }
+}
+
+/// `cmGeneratorTarget::GetLinkInterface`: the libraries, then, once per
+/// interface entry (`AllDone`), `ComputeLinkInterface`.  For shared and
+/// static libraries that reads the link implementation (runtime SharedDeps,
+/// and a static library's propagated languages).  `ClearSourcesCache` resets
+/// the implementation but not the interface entry, so a later full lookup
+/// does not read (and diagnose) the implementation again.
+pub(crate) fn interface_full<'i>(
+    query: &Query<'_, 'i>,
+    owner: &Target,
+    head: &Target,
+) -> Interface<'i> {
+    let mut iface = interface(query, owner, head);
+    if owner.imported
+        || query.compile_usage
+        || !matches!(
+            owner.kind,
+            TargetKind::StaticLibrary | TargetKind::SharedLibrary
+        )
+    {
+        return iface;
+    }
+    if let Some(shared_deps) = mark_interface_done(query, owner, head, |query| {
+        let mut emitted: HashSet<_> = iface.libraries.iter().map(Item::identity).collect();
+        implementation(query, owner)
+            .into_iter()
+            .filter(|item| {
+                emitted.insert(item.identity())
+                    && item
+                        .target
+                        .is_some_and(|target| target.kind == TargetKind::SharedLibrary)
+            })
+            .collect()
+    }) {
+        iface.shared_deps = shared_deps;
+    }
+    iface
+}
+
+/// Run `compute` (`ComputeLinkInterface`) for the interface entry `head`
+/// uses unless it already ran, storing its SharedDeps on the entry.
+fn mark_interface_done<'i>(
+    query: &Query<'_, 'i>,
+    owner: &Target,
+    head: &Target,
+    compute: impl FnOnce(&Query<'_, 'i>) -> Vec<Item<'i>>,
+) -> Option<Vec<Item<'i>>> {
+    let map_key = (
+        query.ctx.target_key_rc(owner),
+        GenCtx::link_config_key(query.config),
+        query.compile_usage,
+    );
+    let head_key = effective_interface_head(query, &map_key, &query.ctx.target_key_rc(head));
+    {
+        let mut caches = query.ctx.link_caches.borrow_mut();
+        match caches
+            .interfaces
+            .get_mut(&map_key)
+            .and_then(|heads| heads.get_mut(&head_key))
+        {
+            Some(LinkCacheSlot::Done(stored)) if !stored.all_done => stored.all_done = true,
+            _ => return None,
+        }
+    }
+    let shared_deps = compute(query);
+    let stored_items = store_items(query.ctx, &shared_deps);
+    if let Some(LinkCacheSlot::Done(stored)) = query
+        .ctx
+        .link_caches
+        .borrow_mut()
+        .interfaces
+        .get_mut(&map_key)
+        .and_then(|heads| heads.get_mut(&head_key))
+    {
+        stored.shared_deps = stored_items;
+    }
+    Some(shared_deps)
 }
 
 /// `cmGeneratorTarget::CheckLinkLibrariesSuppressionRAII`: lookups made
@@ -1814,15 +1905,7 @@ pub(crate) fn link_language_targets<'i>(
         // ComputeLinkInterfaceLibraries, ComputeLinkInterface computes the
         // link implementation of shared and static libraries (runtime
         // SharedDeps and propagated languages).
-        let iface = interface(query, owner, head);
-        if !owner.imported
-            && matches!(
-                owner.kind,
-                TargetKind::StaticLibrary | TargetKind::SharedLibrary
-            )
-        {
-            implementation(query, owner);
-        }
+        let iface = interface_full(query, owner, head);
         for dep in iface.libraries.iter().filter_map(|item| item.target) {
             visit(query, dep, head, visited, output);
         }
@@ -1850,11 +1933,24 @@ pub(crate) fn second_pass_link_closure(ctx: &GenCtx, target: &Target, config: &s
             return;
         }
         let iface = interface_second_pass(query, owner, head);
-        if matches!(
-            owner.kind,
-            TargetKind::StaticLibrary | TargetKind::SharedLibrary
-        ) {
-            implementation_second_pass(query, owner);
+        if !owner.imported
+            && matches!(
+                owner.kind,
+                TargetKind::StaticLibrary | TargetKind::SharedLibrary
+            )
+        {
+            mark_interface_done(query, owner, head, |query| {
+                let mut emitted: HashSet<_> = iface.libraries.iter().map(Item::identity).collect();
+                implementation_second_pass(query, owner)
+                    .into_iter()
+                    .filter(|item| {
+                        emitted.insert(item.identity())
+                            && item
+                                .target
+                                .is_some_and(|target| target.kind == TargetKind::SharedLibrary)
+                    })
+                    .collect()
+            });
         }
         for dep in iface.libraries.iter().filter_map(|item| item.target) {
             visit(query, dep, head, visited);

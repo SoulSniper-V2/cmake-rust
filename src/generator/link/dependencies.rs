@@ -349,10 +349,10 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             let parent = group.unwrap_or(index);
             let item = self.entries[index].item.clone();
             if let Some(target) = item.target {
-                let iface = interface(self.query, target, self.head);
+                let iface = interface_full(self.query, target, self.head);
                 self.add_list(Some(parent), iface.libraries.clone());
                 if target.kind != TargetKind::InterfaceLibrary {
-                    self.queue_shared(parent, target, &iface, false);
+                    self.queue_shared(parent, &iface, false);
                 }
             } else if let Some(deps) = self.legacy_depends(&item.text) {
                 self.add_list(Some(parent), self.legacy_items(&deps));
@@ -363,19 +363,13 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             let (index, _) = self.allocate(item, Kind::SharedDep);
             self.edges[parent].push(index);
             if let Some(target) = target {
-                let iface = interface(self.query, target, self.head);
-                self.queue_shared(index, target, &iface, true);
+                let iface = interface_full(self.query, target, self.head);
+                self.queue_shared(index, &iface, true);
             }
         }
     }
 
-    fn queue_shared(
-        &mut self,
-        index: usize,
-        target: &Target,
-        iface: &Interface<'i>,
-        follow_interface: bool,
-    ) {
+    fn queue_shared(&mut self, index: usize, iface: &Interface<'i>, follow_interface: bool) {
         if !self.shared_followed.insert(index) {
             return;
         }
@@ -383,26 +377,10 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             self.shared_queue
                 .extend(iface.libraries.iter().cloned().map(|item| (index, item)));
         }
-        let shared = if target.imported {
-            // The SharedDeps resolved with the imported link interface.
-            iface.shared_deps.clone()
-        } else if matches!(
-            target.kind,
-            TargetKind::StaticLibrary | TargetKind::SharedLibrary
-        ) {
-            let mut emitted: HashSet<_> = iface.libraries.iter().map(Item::identity).collect();
-            implementation(self.query, target)
-                .into_iter()
-                .filter(|item| {
-                    emitted.insert(item.identity())
-                        && item
-                            .target
-                            .is_some_and(|target| target.kind == TargetKind::SharedLibrary)
-                })
-                .collect()
-        } else {
-            Vec::new()
-        };
+        // The interface's SharedDeps: an imported target's resolved
+        // IMPORTED_LINK_DEPENDENT_LIBRARIES, or those ComputeLinkInterface
+        // derived from the link implementation when the entry was completed.
+        let shared = iface.shared_deps.clone();
         self.shared_queue
             .extend(shared.into_iter().map(|item| (index, item)));
     }

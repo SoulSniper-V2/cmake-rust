@@ -73,6 +73,10 @@ pub(super) struct StoredLinkInterface {
     pub had_link_language_sensitive: bool,
     /// `cmOptionalLinkInterface::CheckLinkLibraries`.
     pub check_link_libraries: bool,
+    /// `cmOptionalLinkInterface::AllDone`: `ComputeLinkInterface` (the
+    /// runtime SharedDeps and propagated languages, read from the link
+    /// implementation) has run for this entry.
+    pub all_done: bool,
 }
 
 /// A cache entry whose computation has started.  Like upstream's
@@ -84,7 +88,7 @@ pub(super) enum LinkCacheSlot<T> {
     Done(T),
 }
 
-type LinkCacheKey = (Rc<str>, Rc<str>, bool);
+pub(super) type LinkCacheKey = (Rc<str>, Rc<str>, bool);
 type InterfaceHeads = BTreeMap<Rc<str>, LinkCacheSlot<StoredLinkInterface>>;
 
 /// `cmGeneratorTarget`'s link implementation/interface memoization, stored

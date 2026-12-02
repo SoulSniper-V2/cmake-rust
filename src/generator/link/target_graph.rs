@@ -761,7 +761,7 @@ impl<'i> Collector<'_, '_, 'i> {
                 if !no_exports {
                     self.add(target, false, backtrace.clone());
                     self.follow_interface(
-                        &interface(self.query, target, self.head).libraries,
+                        &interface_full(self.query, target, self.head).libraries,
                         Some(backtrace),
                     );
                 }
