@@ -9,7 +9,8 @@ use super::Log;
 use super::jobserver::Jobserver;
 use super::options::{Options, Repeat, number};
 use super::process::{
-    Event, Invocation, ResultData, Status, command_info, processors_available, property_errors,
+    Event, Invocation, ResultData, Status, command_info, inactive_regex_reason,
+    processors_available, property_errors,
 };
 use super::report::{self, Columns};
 use super::resources::{Allocation, Resources, parse_groups, validate_generated};
@@ -274,33 +275,38 @@ impl Session<'_> {
         unavailable: Option<String>,
         previous: Option<&ResultData>,
     ) -> Result<(), Box<ResultData>> {
-        let not_run = |completion, diagnostic| {
-            Box::new(ResultData::not_started(
-                Status::NotRun,
-                completion,
-                diagnostic,
-            ))
+        // cmCTestRunTest carries FailedDependencies even when an earlier
+        // working-directory or resource failure prevents StartTest from
+        // reporting them. EndTest uses that set to suppress regex reasons.
+        let failed_fixture_dependency = self
+            .failed
+            .iter()
+            .any(|name| test.fixture_deps.contains(name));
+        let not_run = |completion, diagnostic, evaluate_regex: bool| {
+            let mut result = ResultData::not_started(Status::NotRun, completion, diagnostic);
+            if evaluate_regex && !failed_fixture_dependency {
+                result.reason = inactive_regex_reason(test);
+            }
+            Box::new(result)
         };
         if let Some(message) = unavailable {
             self.log.error(&format!("{message}\n"));
-            return Err(not_run("Insufficient resources", message));
+            return Err(not_run("Insufficient resources", message, true));
         }
         if !test.dir.is_dir() {
             let message = super::directory_error(&test.dir);
             self.log.error(&format!("{message}\n"));
-            return Err(not_run("Failed to change working directory", message));
+            return Err(not_run("Failed to change working directory", message, true));
         }
         let invalid = property_errors(test);
         if !invalid.is_empty() {
             self.log.output(&format!("{invalid}\n"));
-            return Err(not_run("Invalid Test Properties", invalid));
+            return Err(not_run("Invalid Test Properties", invalid, true));
         }
         if test.enabled("DISABLED") {
-            return Err(Box::new(ResultData::not_started(
-                Status::Disabled,
-                "Disabled",
-                String::new(),
-            )));
+            let mut result = ResultData::not_started(Status::Disabled, "Disabled", String::new());
+            result.reason = inactive_regex_reason(test);
+            return Err(Box::new(result));
         }
         let failed: Vec<_> = self
             .failed
@@ -311,7 +317,7 @@ impl Session<'_> {
         if !failed.is_empty() {
             let message = format!("Failed test dependencies: {}", failed.join(" "));
             self.log.output(&format!("{message}\n"));
-            return Err(not_run("Fixture dependency failed", message));
+            return Err(not_run("Fixture dependency failed", message, false));
         }
         let exe = command_info(test, &self.options.config, self.log);
         if exe == "NOT_AVAILABLE" {
@@ -324,7 +330,7 @@ impl Session<'_> {
                 )
             };
             self.log.error(&format!("{message}\n"));
-            let mut result = not_run("Missing Configuration", message);
+            let mut result = not_run("Missing Configuration", message, true);
             result.actual = exe;
             result.args = test.command[1..].to_vec();
             return Err(result);
@@ -333,7 +339,7 @@ impl Session<'_> {
             if !test.dir.join(file).exists() {
                 let message = format!("Unable to find required file: {file}");
                 self.log.error(&format!("{message}\n"));
-                let mut result = not_run("Required Files Missing", message);
+                let mut result = not_run("Required Files Missing", message, true);
                 result.actual = exe;
                 result.args = test.command[1..].to_vec();
                 return Err(result);
@@ -342,7 +348,7 @@ impl Session<'_> {
         if exe.is_empty() {
             let message = format!("Unable to find executable: {}", test.command[0]);
             self.log.error(&format!("{message}\n"));
-            let mut result = not_run("Unable to find executable", message);
+            let mut result = not_run("Unable to find executable", message, true);
             result.args = test.command[1..].to_vec();
             return Err(result);
         }
@@ -362,6 +368,7 @@ impl Session<'_> {
         ) else {
             let mut result =
                 ResultData::not_started(Status::BadCommand, "Failed to start", String::new());
+            result.reason = inactive_regex_reason(&test);
             result.start = report::clock("%b %d %H:%M %Z");
             result.actual = exe;
             result.args = test.command[1..].to_vec();

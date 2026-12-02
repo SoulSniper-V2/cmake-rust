@@ -104,6 +104,12 @@ def cases():
     ):
         yield "fuzzcustom", name, [flags], {}
     for name, flags in (
+        ("missing-regex", ["-R", "^missing-regex$", "-V"]),
+        ("disabled-badwork", ["-R", "^disabled-badwork$", "-V"]),
+        ("dependent-missing-work", ["-R", "^dependent-missing-work$", "-V"]),
+    ):
+        yield "fuzzstart", name, [flags], {}
+    for name, flags in (
         ("verbose", ["-V"]),
         ("json", ["--show-only=json-v1"]),
     ):

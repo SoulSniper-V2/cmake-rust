@@ -1265,6 +1265,48 @@ fn exit_fault(status: &std::process::ExitStatus) -> Option<&'static str> {
     })
 }
 
+pub(super) fn inactive_regex_reason(test: &Test) -> String {
+    // cmCTestRunTest::EndTest evaluates the regular-expression properties
+    // even when the process never started (apart from fixture dependency
+    // failures, which the caller suppresses). The captured output is empty.
+    let output = "";
+    let find_match = |patterns: &[String]| {
+        patterns
+            .iter()
+            .position(|pattern| matches(&regex(pattern), output))
+    };
+    let mut reason = String::new();
+    let required = test.list("PASS_REGULAR_EXPRESSION");
+    if !required.is_empty() {
+        if let Some(found) = find_match(required) {
+            reason = format!(
+                "Required regular expression found. Regex=[{}]",
+                required[found]
+            );
+        } else {
+            reason = format!(
+                "Required regular expression not found. Regex=[{}\n]",
+                required.join("\n")
+            );
+        }
+    }
+    let fails = test.list("FAIL_REGULAR_EXPRESSION");
+    if let Some(found) = find_match(fails) {
+        reason = format!(
+            "Error regular expression found in output. Regex=[{}]",
+            fails[found]
+        );
+    }
+    let skips = test.list("SKIP_REGULAR_EXPRESSION");
+    if let Some(found) = find_match(skips) {
+        reason = format!(
+            "Skip regular expression found in output. Regex=[{}]",
+            skips[found]
+        );
+    }
+    reason
+}
+
 fn classify(
     test: &Test,
     output: &str,
