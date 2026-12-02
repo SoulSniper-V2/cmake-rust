@@ -23,8 +23,7 @@ use crate::cmcmd::autogen::{
 };
 use crate::commands::custom_actions;
 use crate::commands::target::{
-    find_known_source, generated_for_user, get_or_create_source, register_target, resolve_source,
-    source_index,
+    find_known_source, generated_for_user, get_or_create_source, resolve_source, source_index,
 };
 use crate::genex::GenexHost;
 use crate::interp::Interp;
@@ -648,16 +647,19 @@ fn generator_command(dir: usize, kind: CustomCommandKind, verbatim: bool) -> Cus
 fn add_utility(interp: &mut Interp, name: &str, folder: Option<&str>, mut command: CustomCommand) {
     let dir = command.makefile;
     let backtrace = directory_backtrace(interp, dir);
-    let mut target = Target::new(name, TargetKind::Utility, dir);
-    target
-        .backtrace
-        .clone_from(&interp.makefiles[dir].backtrace);
-    for frame in &interp.makefiles[dir].policies {
-        target.policies.overlay(&frame.map);
-    }
-    target.generator_provided = true;
-    target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
-    let key = register_target(interp, target);
+    let makefile_backtrace = interp.makefiles[dir].backtrace.clone();
+    // cmMakefile::AddNewUtilityTarget at generate time: the cmTarget
+    // constructor initializes properties (such as FOLDER from CMAKE_FOLDER)
+    // from the directory's final variables and policies.
+    let key = interp.with_final_directory(dir, |interp| {
+        let key =
+            crate::commands::target::create_target(interp, name, TargetKind::Utility, false, false);
+        let target = interp.ext.targets.get_mut(&key).expect("autogen target");
+        target.backtrace = makefile_backtrace;
+        target.generator_provided = true;
+        target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+        key
+    });
     if let Some(folder) = folder {
         let target = interp.ext.targets.get_mut(&key).unwrap();
         target.props.set("FOLDER", folder.to_owned());
