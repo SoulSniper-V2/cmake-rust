@@ -1,0 +1,2 @@
+file(GENERATE OUTPUT sub-$<CONFIG>.txt CONTENT "$<COMPILE_ONLY:1>
+")

@@ -99,6 +99,28 @@ fn output_file_name(
     (name, outcome.source_sensitive_targets)
 }
 
+/// Evaluation files grouped in `cmGlobalGenerator::LocalGenerators` order.
+/// Makefile indices are assigned as local generators are created: the top
+/// directory first, then each subdirectory when its add_subdirectory command
+/// runs.  Iteration inside each group preserves the order of file(GENERATE)
+/// commands in that directory.
+fn files_by_directory(interp: &Interp) -> Vec<(usize, Vec<&EvaluationFile>)> {
+    (0..interp.makefiles.len())
+        .map(|dir| {
+            (
+                dir,
+                interp
+                    .ext
+                    .evaluation_files
+                    .iter()
+                    .filter(|file| file.dir == dir)
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .filter(|(_, files)| !files.is_empty())
+        .collect()
+}
+
 /// `cmGlobalGenerator::CreateFileGenerateOutputs`: runs during Compute,
 /// before TraceDependencies and CheckTargetsForMissingSources, so the
 /// outputs are recognized as generated sources when target sources are
@@ -113,28 +135,33 @@ pub fn create_outputs(interp: &mut Interp) {
         let ctx = GenCtx::new(interp);
         let languages = interp.langs.enabled.clone();
         // CreateEvaluationFileOutputs: per directory, configuration, file.
-        for config in &ctx.configs {
-            let top = ctx.for_config(config);
-            for file in &interp.ext.evaluation_files {
-                // Single-config: the directory's own CMAKE_BUILD_TYPE.
-                let directory = top.for_directory(file.dir);
-                let view = &*directory;
-                let dir_backtrace = ctx.dir_backtrace(file.dir);
-                let target = if file.target.is_empty() {
-                    None
-                } else {
-                    ctx.target_at(file.dir, &file.target)
-                        .map(|target| ctx.target_key(target))
-                };
-                for language in &languages {
-                    let (name, depends) = output_file_name(
-                        view,
-                        file,
-                        target.as_deref(),
-                        Some(language.as_str()),
-                        &dir_backtrace,
-                    );
-                    marked.push((file.dir, name, depends));
+        // cmGlobalGenerator::CreateFileGenerateOutputs iterates local
+        // generators first; each cmLocalGenerator then iterates configurations
+        // and finally that directory's file(GENERATE) commands.
+        for (_, files) in files_by_directory(interp) {
+            for config in &ctx.configs {
+                let top = ctx.for_config(config);
+                for file in files.iter().copied() {
+                    // Single-config: the directory's own CMAKE_BUILD_TYPE.
+                    let directory = top.for_directory(file.dir);
+                    let view = &*directory;
+                    let dir_backtrace = ctx.dir_backtrace(file.dir);
+                    let target = if file.target.is_empty() {
+                        None
+                    } else {
+                        ctx.target_at(file.dir, &file.target)
+                            .map(|target| ctx.target_key(target))
+                    };
+                    for language in &languages {
+                        let (name, depends) = output_file_name(
+                            view,
+                            file,
+                            target.as_deref(),
+                            Some(language.as_str()),
+                            &dir_backtrace,
+                        );
+                        marked.push((file.dir, name, depends));
+                    }
                 }
             }
         }
@@ -185,173 +212,175 @@ pub fn generate(ctx: &GenCtx) {
     let interp = ctx.interp;
     let languages: Vec<String> = interp.langs.enabled.clone();
     let mut generated: BTreeSet<String> = BTreeSet::new();
-    for file in &interp.ext.evaluation_files {
-        let dir_backtrace = ctx.dir_backtrace(file.dir);
-        // cmGeneratorExpressionEvaluationFile::Generate(lg): read the input
-        // once, before the (language, config) loop.
-        let mut permissions = file.permissions;
-        let content = if file.input_is_content {
-            file.input.clone()
-        } else {
-            let input_name = input_file_name(ctx, file, &dir_backtrace, true);
-            // cmMakefile::AddCMakeDependFile, reached from
-            // cmGeneratorExpressionEvaluationFile::Generate.  Inputs are
-            // generation-time dependencies rather than configure-time list
-            // files, so collect them with the other generation-time inputs.
-            ctx.cmake_depend_files
-                .borrow_mut()
-                .push((file.dir, input_name.clone()));
-            if permissions == 0
-                && let Ok(meta) = std::fs::metadata(&input_name)
-            {
-                permissions = crate::platform::metadata_mode(&meta) & 0o7777;
-            }
-            match std::fs::read(&input_name) {
-                Ok(bytes) => {
-                    let text = crate::bytes::decode(&bytes);
-                    // GetLineFromStream joins lines with "\n" and keeps a
-                    // trailing separator after the last line.
-                    let mut out = String::new();
-                    let mut sep = "";
-                    let mut lines: Vec<&str> = text.split('\n').collect();
-                    if lines.last() == Some(&"") {
-                        lines.pop();
-                    }
-                    for line in lines {
+    for (_, files) in files_by_directory(interp) {
+        for file in files {
+            let dir_backtrace = ctx.dir_backtrace(file.dir);
+            // cmGeneratorExpressionEvaluationFile::Generate(lg): read the input
+            // once, before the (language, config) loop.
+            let mut permissions = file.permissions;
+            let content = if file.input_is_content {
+                file.input.clone()
+            } else {
+                let input_name = input_file_name(ctx, file, &dir_backtrace, true);
+                // cmMakefile::AddCMakeDependFile, reached from
+                // cmGeneratorExpressionEvaluationFile::Generate.  Inputs are
+                // generation-time dependencies rather than configure-time list
+                // files, so collect them with the other generation-time inputs.
+                ctx.cmake_depend_files
+                    .borrow_mut()
+                    .push((file.dir, input_name.clone()));
+                if permissions == 0
+                    && let Ok(meta) = std::fs::metadata(&input_name)
+                {
+                    permissions = crate::platform::metadata_mode(&meta) & 0o7777;
+                }
+                match std::fs::read(&input_name) {
+                    Ok(bytes) => {
+                        let text = crate::bytes::decode(&bytes);
+                        // GetLineFromStream joins lines with "\n" and keeps a
+                        // trailing separator after the last line.
+                        let mut out = String::new();
+                        let mut sep = "";
+                        let mut lines: Vec<&str> = text.split('\n').collect();
+                        if lines.last() == Some(&"") {
+                            lines.pop();
+                        }
+                        for line in lines {
+                            out.push_str(sep);
+                            out.push_str(line.strip_suffix('\r').unwrap_or(line));
+                            sep = "\n";
+                        }
                         out.push_str(sep);
-                        out.push_str(line.strip_suffix('\r').unwrap_or(line));
-                        sep = "\n";
+                        out
                     }
-                    out.push_str(sep);
-                    out
-                }
-                Err(_) => {
-                    ctx.error(
-                        dir_backtrace.clone(),
-                        format!("Evaluation file \"{input_name}\" cannot be read."),
-                    );
-                    continue;
-                }
-            }
-        };
-        let target = if file.target.is_empty() {
-            None
-        } else {
-            ctx.target_at(file.dir, &file.target)
-                .map(|target| ctx.target_key(target))
-        };
-        // `outputFiles`: names produced by this command's Generate, and the
-        // content each carried — used to catch conflicting writes.
-        let mut outputs: BTreeMap<String, String> = BTreeMap::new();
-        // `geef->Files`: every output name produced, for the cross-command
-        // conflict check below.
-        let mut files: BTreeSet<String> = BTreeSet::new();
-        for language in &languages {
-            let language = Some(language.as_str());
-            // GetGeneratorConfigs(IncludeEmptyConfig): the build type, or
-            // every multi-config configuration.
-            for config in &ctx.configs {
-                let top = ctx.for_config(config);
-                let view = top.for_directory(file.dir);
-                let ctx = &*view;
-                if !file.condition.is_empty() {
-                    let result = ctx.genex_full(
-                        &file.condition,
-                        file.dir,
-                        target.as_deref(),
-                        language,
-                        false,
-                        &file.backtrace,
-                    );
-                    if result == "0" {
+                    Err(_) => {
+                        ctx.error(
+                            dir_backtrace.clone(),
+                            format!("Evaluation file \"{input_name}\" cannot be read."),
+                        );
                         continue;
                     }
-                    if result != "1" {
-                        ctx.error(
+                }
+            };
+            let target = if file.target.is_empty() {
+                None
+            } else {
+                ctx.target_at(file.dir, &file.target)
+                    .map(|target| ctx.target_key(target))
+            };
+            // `outputFiles`: names produced by this command's Generate, and the
+            // content each carried — used to catch conflicting writes.
+            let mut outputs: BTreeMap<String, String> = BTreeMap::new();
+            // `geef->Files`: every output name produced, for the cross-command
+            // conflict check below.
+            let mut files: BTreeSet<String> = BTreeSet::new();
+            for language in &languages {
+                let language = Some(language.as_str());
+                // GetGeneratorConfigs(IncludeEmptyConfig): the build type, or
+                // every multi-config configuration.
+                for config in &ctx.configs {
+                    let top = ctx.for_config(config);
+                    let view = top.for_directory(file.dir);
+                    let ctx = &*view;
+                    if !file.condition.is_empty() {
+                        let result = ctx.genex_full(
+                            &file.condition,
+                            file.dir,
+                            target.as_deref(),
+                            language,
+                            false,
+                            &file.backtrace,
+                        );
+                        if result == "0" {
+                            continue;
+                        }
+                        if result != "1" {
+                            ctx.error(
                             dir_backtrace.clone(),
                             format!(
                                 "Evaluation file condition \"{}\" did not evaluate to valid content. Got \"{result}\".",
                                 file.condition
                             ),
                         );
-                        continue;
+                            continue;
+                        }
                     }
-                }
-                let (output, _) =
-                    output_file_name(ctx, file, target.as_deref(), language, &dir_backtrace);
-                let value = ctx.genex_full(
-                    &content,
-                    file.dir,
-                    target.as_deref(),
-                    language,
-                    false,
-                    &file.backtrace,
-                );
-                if let Some(existing) = outputs.get(&output) {
-                    if *existing != value {
-                        ctx.error(
+                    let (output, _) =
+                        output_file_name(ctx, file, target.as_deref(), language, &dir_backtrace);
+                    let value = ctx.genex_full(
+                        &content,
+                        file.dir,
+                        target.as_deref(),
+                        language,
+                        false,
+                        &file.backtrace,
+                    );
+                    if let Some(existing) = outputs.get(&output) {
+                        if *existing != value {
+                            ctx.error(
                             dir_backtrace.clone(),
                             format!(
                                 "Evaluation file to be written multiple times with different content. This is generally caused by the content evaluating the configuration type, language, or location of object files:\n {output}"
                             ),
                         );
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                files.insert(output.clone());
-                outputs.insert(output.clone(), value.clone());
-                ctx.cmake_output_files
-                    .borrow_mut()
-                    .push((file.dir, output.clone()));
-                let mut text = String::new();
-                let mut lines: Vec<&str> = value.split('\n').collect();
-                let trailing = lines.last() == Some(&"");
-                if trailing {
-                    lines.pop();
-                }
-                let count = lines.len();
-                for (index, line) in lines.into_iter().enumerate() {
-                    text.push_str(line);
-                    let has_newline = index + 1 < count || trailing;
-                    if !file.newline.is_empty() {
-                        text.push_str(&file.newline);
-                    } else if has_newline {
-                        text.push('\n');
+                    files.insert(output.clone());
+                    outputs.insert(output.clone(), value.clone());
+                    ctx.cmake_output_files
+                        .borrow_mut()
+                        .push((file.dir, output.clone()));
+                    let mut text = String::new();
+                    let mut lines: Vec<&str> = value.split('\n').collect();
+                    let trailing = lines.last() == Some(&"");
+                    if trailing {
+                        lines.pop();
                     }
-                }
-                let path = std::path::Path::new(&output);
-                // Binary when NEWLINE_STYLE gave the newline characters.
-                let written = if file.newline.is_empty() {
-                    crate::fsutil::write_if_different(path, &text)
-                } else {
-                    crate::fsutil::write_if_different_binary(path, &crate::bytes::encode(&text))
-                };
-                if written.is_err() {
-                    ctx.error(
-                        dir_backtrace.clone(),
-                        format!("Could not open file for write in copy operation {output}"),
-                    );
-                    continue;
-                }
-                if permissions != 0 {
-                    let _ = crate::platform::set_permissions(&output, permissions);
+                    let count = lines.len();
+                    for (index, line) in lines.into_iter().enumerate() {
+                        text.push_str(line);
+                        let has_newline = index + 1 < count || trailing;
+                        if !file.newline.is_empty() {
+                            text.push_str(&file.newline);
+                        } else if has_newline {
+                            text.push('\n');
+                        }
+                    }
+                    let path = std::path::Path::new(&output);
+                    // Binary when NEWLINE_STYLE gave the newline characters.
+                    let written = if file.newline.is_empty() {
+                        crate::fsutil::write_if_different(path, &text)
+                    } else {
+                        crate::fsutil::write_if_different_binary(path, &crate::bytes::encode(&text))
+                    };
+                    if written.is_err() {
+                        ctx.error(
+                            dir_backtrace.clone(),
+                            format!("Could not open file for write in copy operation {output}"),
+                        );
+                        continue;
+                    }
+                    if permissions != 0 {
+                        let _ = crate::platform::set_permissions(&output, permissions);
+                    }
                 }
             }
+            // cmLocalGenerator::ProcessEvaluationFiles: outputs of different
+            // commands must not collide.
+            let intersection: Vec<String> = files.intersection(&generated).cloned().collect();
+            if !intersection.is_empty() {
+                let wrapped = intersection
+                    .iter()
+                    .map(|name| format!("\"{name}\""))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                ctx.system_error(format!(
+                    "Files to be generated by multiple different commands: {wrapped}"
+                ));
+                return;
+            }
+            generated.extend(files);
         }
-        // cmLocalGenerator::ProcessEvaluationFiles: outputs of different
-        // commands must not collide.
-        let intersection: Vec<String> = files.intersection(&generated).cloned().collect();
-        if !intersection.is_empty() {
-            let wrapped = intersection
-                .iter()
-                .map(|name| format!("\"{name}\""))
-                .collect::<Vec<_>>()
-                .join(" ");
-            ctx.system_error(format!(
-                "Files to be generated by multiple different commands: {wrapped}"
-            ));
-            return;
-        }
-        generated.extend(files);
     }
 }
