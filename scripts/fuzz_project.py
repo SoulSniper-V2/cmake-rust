@@ -33,6 +33,9 @@ spec.loader.exec_module(treediff)
 GENEX_DEFS = ["D{n}", "$<$<CONFIG:Debug>:DBG{n}>", "$<$<COMPILE_LANGUAGE:C>:CLANG{n}>",
               "$<$<COMPILE_LANGUAGE:CXX>:CXXLANG{n}>", "$<$<COMPILE_LANG_AND_ID:CXX,GNU>:GXX{n}>",
               "$<$<BOOL:ON>:ON{n}>", "V{n}=\"x y\"", "$<TARGET_PROPERTY:NAME>_{n}"]
+FEATURE_DEFS = ["$<$<COMPILE_FEATURES:c_std_11>:CF11_{n}>", "$<$<COMPILE_FEATURES:c_std_23>:CF23_{n}>"]
+CXX_FEATURE_DEFS = ["$<$<COMPILE_FEATURES:cxx_std_14>:XF14_{n}>", "$<$<COMPILE_FEATURES:cxx_std_20>:XF20_{n}>",
+                    "$<$<COMPILE_FEATURES:cxx_constexpr>:XFC_{n}>"]
 OPTIONS = ["-Wall", "$<$<CONFIG:Release>:-O2>", "-fno-common", "$<$<C_COMPILER_ID:GNU>:-Wextra>",
            "$<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions>", "$<$<CXX_COMPILER_ID:GNU>:-Wpedantic>"]
 KINDS = ["STATIC", "SHARED", "OBJECT", "INTERFACE", "MODULE", "EXE", "EXE", "STATIC"]
@@ -87,7 +90,8 @@ class Gen:
         sc = lambda: scope or rng.choice(["PUBLIC", "PRIVATE", "INTERFACE"])
         n = rng.randrange(100)
         if rng.random() < 0.6:
-            defs = " ".join(rng.choice(GENEX_DEFS).format(n=n + k) for k in range(rng.randint(1, 3)))
+            pool = GENEX_DEFS + FEATURE_DEFS + (CXX_FEATURE_DEFS if self.cxx else [])
+            defs = " ".join(rng.choice(pool).format(n=n + k) for k in range(rng.randint(1, 3)))
             lines.append(f"target_compile_definitions({name} {sc()} {defs})")
         if rng.random() < 0.4:
             lines.append(f"target_compile_options({name} {sc()} {rng.choice(OPTIONS)})")
@@ -136,6 +140,11 @@ class Gen:
                 item = dep
                 if dkind == "STATIC" and rng.random() < 0.2:
                     item = f"$<LINK_ONLY:{dep}>"
+                elif rng.random() < 0.08:
+                    # Link items conditional on the standard the target's
+                    # link implementation sees (MaxLanguageStandards).
+                    feature = rng.choice(["c_std_99", "c_std_11"] + (["cxx_std_14", "cxx_std_17"] if self.cxx else []))
+                    item = f"$<$<COMPILE_FEATURES:{feature}>:{dep}>"
                 if dkind == "OBJECT" and kind not in ("INTERFACE", "OBJECT") and rng.random() < 0.5:
                     self.dirs[d].append(f"target_sources({name} PRIVATE $<TARGET_OBJECTS:{dep}>)")
                     continue
