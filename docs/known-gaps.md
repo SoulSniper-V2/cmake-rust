@@ -179,6 +179,31 @@ as `GetLinkInterface` -> `ComputeLinkInterface` does
 Ninja Multi-Config).  The epoch ends by clearing only non-imported targets
 (each local generator's `GeneratorTargets`), so an imported target's link
 interface is resolved only once (`link/deprecation_imported_interface`).
+An imported target's `IMPORTED_LINK_DEPENDENT_LIBRARIES` are resolved in
+its memoized interface after the libraries
+(`link/deprecation_imported_shared_deps`).
+
+`scripts/fuzz_project.py --deprecation` marks one or two random targets
+deprecated, so each fuzz case compares the full warning sequence.  Seeds
+15000 and 16000 (150 cases each, `--cxx`) found differences that were traced
+with gdb backtraces of `cmake::IssueMessage` in the unstripped oracle, and
+fixed:
+
+- `cmComputeLinkDepends` evaluates `LINK_LIBRARY_OVERRIDE` (constructing its
+  DAG checker and the custom-transitive closure lookups) only when the
+  property is set (`link/deprecation_unset_link_override`).
+- `AddPchDependencies` applies each language's `AddSource` calls, and their
+  cache clears, before the next language's `GetPchSource`, and
+  `GetPchFile` with `CMAKE_LINK_PCH` names the object from the real sources
+  (`link/deprecation_pch_languages`, `link/deprecation_link_pch`).
+- `CheckTargetsForMissingSources` computes every configuration of each
+  target in one loop (`link/deprecation_all_config_sources`).
+- `ComputeLinkClosure` runs for targets with `LINKER_LANGUAGE` or `HAS_CXX`;
+  those only skip the selection and the second pass
+  (`link/deprecation_linker_language_closure`).
+
+After these, both seeds give 0 failures with Ninja, Ninja Multi-Config and
+Unix Makefiles.
 
 More surgical oracle data points from earlier probing (single-config,
 deprecated target is a static library in all cases): executable PRIVATE 7,
