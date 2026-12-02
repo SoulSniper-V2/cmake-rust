@@ -650,24 +650,20 @@ fn copy_pch_compile_pdb(
         for output in &command.outputs {
             crate::commands::target::mark_generated(interp, dir, output);
         }
-        crate::commands::custom_actions::run_action(
+        // AddCustomCommandToOutput returns the source carrying the command:
+        // with no main dependency, the `<output>.rule` file.  It is not
+        // scanned for modules and becomes a source of the target.
+        let Some(index) = crate::commands::custom_actions::add_output_command(
             interp,
             &mut super::expand_output_genex,
-            crate::state::GeneratorAction::Output {
-                command,
-                replace: false,
-            },
-        );
-        // The copy rule's output: not scanned for modules, and a target source.
-        // A per-configuration output stays a generator expression, which the
-        // target's sources evaluate for each configuration.
-        let rule = if output.contains("$<") {
-            output.clone()
-        } else {
-            crate::util::collapse_full_path(&output, &current_binary)
+            command,
+            false,
+        ) else {
+            return;
         };
-        let source = crate::commands::target::get_or_create_source(interp, dir, &rule);
+        let source = &mut interp.ext.sources.get_mut(&dir).expect("sources")[index];
         source.props.set("CXX_SCAN_FOR_MODULES", "0".to_owned());
+        let rule = format!("{}/{}", source.location.directory, source.location.name);
         // Sources injected at generate time carry the makefile's persistent
         // file-scope frame (cmLocalGenerator::DirectoryBacktrace).
         let makefile = &interp.makefiles[dir];

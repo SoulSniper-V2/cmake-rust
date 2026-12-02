@@ -117,6 +117,18 @@ pub(crate) fn run_action(
     }
 }
 
+/// `cmLocalGenerator::AddCustomCommandToOutput` from the generator: the
+/// index of the source carrying the command (the main dependency or the
+/// `<output>.rule` file).
+pub(crate) fn add_output_command(
+    interp: &mut Interp,
+    expand: &mut ExpandOutputGenex,
+    command: CustomCommand,
+    replace: bool,
+) -> Option<usize> {
+    add_custom_command(interp, expand, command, replace)
+}
+
 /// `cmLocalGenerator::GetSourceFileWithOutput` / `GetSourcesWithOutput` for
 /// full paths: the producer of `name` in directory `dir`.  Byproduct entries
 /// are returned only with `include_byproducts`.
