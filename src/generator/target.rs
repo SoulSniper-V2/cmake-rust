@@ -2737,6 +2737,7 @@ pub fn check_targets_for_missing_sources(ctx: &GenCtx) -> bool {
     // targets get the "No SOURCES" check.  sources() records the diagnostics;
     // evaluation files are still written afterwards (cmGlobalGenerator::
     // Generate runs ProcessEvaluationFiles even when the fatal flag is set).
+    let mut failed = false;
     for makefile in 0..ctx.interp.makefiles.len() {
         for key in &ctx.interp.makefiles[makefile].targets {
             let Some(target) = ctx.interp.ext.targets.get(key) else {
@@ -2747,40 +2748,31 @@ pub fn check_targets_for_missing_sources(ctx: &GenCtx) -> bool {
                 continue;
             }
             let local = ctx.for_directory(makefile);
-            sources(&local, target, &local.config);
-        }
-    }
-    let mut missing = Vec::new();
-    for makefile in 0..ctx.interp.makefiles.len() {
-        for key in &ctx.interp.makefiles[makefile].targets {
-            let Some(target) = ctx.interp.ext.targets.get(key) else {
-                continue;
-            };
             if !can_compile_sources(target) || is_on_opt(target.props.get("ghs_integrity_app")) {
+                sources(&local, target, &local.config);
                 continue;
             }
-            // GetAllConfigSources: the sources of every configuration of
-            // the target's own directory.
-            let local = ctx.for_directory(makefile);
-            let empty = |config: &String| {
-                if *config == local.config {
-                    sources(&local, target, config).is_empty()
+            // GetAllConfigSources: ComputeAllConfigSources computes (and
+            // diagnoses) the sources of every configuration of the target's
+            // own directory, one target at a time, and the target's error
+            // follows its own computation.
+            let mut empty = true;
+            for config in &local.configs {
+                let configured = if *config == local.config {
+                    sources(&local, target, config)
                 } else {
-                    sources(&local.for_config(config), target, config).is_empty()
-                }
-            };
-            if local.configs.iter().all(empty) {
-                missing.push(target);
+                    sources(&local.for_config(config), target, config)
+                };
+                empty &= configured.is_empty();
+            }
+            if empty {
+                ctx.error(
+                    target.backtrace.clone(),
+                    format!("No SOURCES given to target: {}", target.name),
+                );
+                failed = true;
             }
         }
-    }
-    let mut failed = false;
-    for target in missing {
-        ctx.error(
-            target.backtrace.clone(),
-            format!("No SOURCES given to target: {}", target.name),
-        );
-        failed = true;
     }
     failed
 }
