@@ -142,7 +142,14 @@ multi-architecture install diagnostic still failing.
 
 Xcode shell phases now follow the source dependencies discovered during
 generation. Custom commands with DEPFILE get a stable per-configuration
-dependency file in the project consumed by Xcode. Native checks are pending.
+dependency file in the project consumed by Xcode. On `d971a26c`, both
+binaries completed the full `Tests/Framework` build, including
+ExternalProject, and both rebuilt a two-stage custom rule after an input
+discovered through its depfile changed.
+
+The Xcode Swift path emits native Swift sources, compiler flags,
+compilation conditions, language version, and whole-module settings.
+Native validation is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

@@ -279,6 +279,12 @@ fn project_settings(ctx: &GenCtx, config: &str) -> Attributes {
     if ctx.interp.in_try_compile {
         attrs.insert("CODE_SIGNING_ALLOWED".to_owned(), "NO".into());
     }
+    if ctx.interp.langs.enabled.iter().any(|lang| lang == "Swift") {
+        let version = ctx
+            .var(0, "CMAKE_Swift_LANGUAGE_VERSION")
+            .unwrap_or_else(|| "4.0".to_owned());
+        attrs.insert("SWIFT_VERSION".to_owned(), version.into());
+    }
     if !config.eq_ignore_ascii_case("Debug")
         && ctx
             .var_safe(0, "CMAKE_Swift_COMPILATION_MODE_DEFAULT")
@@ -381,16 +387,20 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
                 attrs.insert("GCC_OPTIMIZATION_LEVEL".to_owned(), optimization.into());
                 parts.remove(index);
             }
-            let key = if matches!(lang.as_str(), "CXX" | "OBJCXX") {
-                "OTHER_CPLUSPLUSFLAGS"
-            } else {
-                "OTHER_CFLAGS"
+            let key = match lang.as_str() {
+                "CXX" | "OBJCXX" => "OTHER_CPLUSPLUSFLAGS",
+                "Swift" => "OTHER_SWIFT_FLAGS",
+                _ => "OTHER_CFLAGS",
             };
             let mut text = parts.join(" ");
             if !compile.includes.is_empty() {
                 flags::append(&mut text, &compile.includes);
             }
             attrs.insert(key.to_owned(), inherited(text));
+            if lang == "Swift" {
+                swift_settings(&ctx, target, config, &mut attrs);
+                continue;
+            }
             for (definition, _) in flags::compile_define_items(&ctx, target, config, &lang) {
                 let definition =
                     crate::outconv::escape_for_shell(&definition, crate::outconv::FLAG_IS_UNIX);
@@ -509,6 +519,37 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
         );
     }
     attrs
+}
+
+fn swift_settings(ctx: &GenCtx, target: &Target, config: &str, attrs: &mut Attributes) {
+    let conditions = flags::compile_define_items(ctx, target, config, "Swift")
+        .into_iter()
+        .map(|(definition, _)| match definition.split_once('=') {
+            Some((name, _)) => name.to_owned(),
+            None => definition,
+        });
+    attrs.insert(
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS".to_owned(),
+        scalar_list(conditions),
+    );
+    let default = ctx.var_safe(target.makefile, "CMAKE_Swift_COMPILATION_MODE_DEFAULT");
+    if !default.is_empty() {
+        let mode = target
+            .props
+            .get("Swift_COMPILATION_MODE")
+            .unwrap_or(&default);
+        match ctx.genex(mode, Some(target), Some("Swift")).as_str() {
+            "wholemodule" => {
+                attrs.insert("SWIFT_COMPILATION_MODE".to_owned(), "wholemodule".into());
+            }
+            "incremental" | "singlefile" => {}
+            _ => ctx.message(
+                crate::messages::MessageType::AuthorWarning,
+                ctx.dir_backtrace(target.makefile),
+                format!("Unknown Swift_COMPILATION_MODE on target '{}'", target.name),
+            ),
+        }
+    }
 }
 
 fn plist_path(ctx: &GenCtx, target: &Target) -> String {
@@ -674,6 +715,7 @@ fn file_sources(
             (gt::SourceKind::ObjectSource, "CXX") => ("Source Files", "sourcecode.cpp.cpp"),
             (gt::SourceKind::ObjectSource, "OBJC") => ("Source Files", "sourcecode.c.objc"),
             (gt::SourceKind::ObjectSource, "OBJCXX") => ("Source Files", "sourcecode.cpp.objcpp"),
+            (gt::SourceKind::ObjectSource, "Swift") => ("Source Files", "sourcecode.swift"),
             (gt::SourceKind::ExternalObject, _) => ("Object Files", "compiled.mach-o.objfile"),
             _ => ("", "text"),
         };
@@ -1020,7 +1062,10 @@ fn regeneration(ctx: &GenCtx) -> io::Result<()> {
 fn supported(ctx: &GenCtx, target: &Target) -> bool {
     let error = if gt::sources(ctx, target, &ctx.config).iter().any(|source| {
         (source.kind == gt::SourceKind::ObjectSource
-            && !matches!(source.language.as_str(), "C" | "CXX" | "OBJC" | "OBJCXX"))
+            && !matches!(
+                source.language.as_str(),
+                "C" | "CXX" | "OBJC" | "OBJCXX" | "Swift"
+            ))
             || source.kind == gt::SourceKind::CxxModuleSource
     }) {
         Some("this source language or generated source")
