@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 
-use super::super::{ctx::GenCtx, custom, flags, target as gt};
+use super::super::{ctx::GenCtx, custom, flags, link, target as gt};
 use super::pbx::{Graph, Index, Kind};
 use super::project::shell_phase;
 use super::use_effective_platform_name;
@@ -208,6 +208,9 @@ fn attached_command<'a>(ctx: &GenCtx<'a>, dir: usize, path: &str) -> Option<&'a 
     ctx.interp.ext.sources[&dir][index].custom_command.as_ref()
 }
 
+type SourceIdentity = (usize, String);
+pub(super) type SourceCommand<'a> = (String, &'a CustomCommand);
+
 /// cmGlobalXCodeGenerator::CreateRunScriptBuildPhases visits the producing
 /// commands of each source dependency before emitting the source's phase.
 fn visit_source<'a>(
@@ -215,13 +218,13 @@ fn visit_source<'a>(
     dir: usize,
     path: &str,
     dependencies: Option<&BTreeMap<String, Vec<String>>>,
-    seen: &mut BTreeSet<String>,
-    commands: &mut Vec<(String, &'a CustomCommand)>,
+    seen: &mut BTreeSet<SourceIdentity>,
+    commands: &mut Vec<SourceCommand<'a>>,
 ) {
     let Some(command) = attached_command(ctx, dir, path) else {
         return;
     };
-    if !seen.insert(path.to_owned()) {
+    if !seen.insert((dir, path.to_owned())) {
         return;
     }
     if let Some(inputs) = dependencies.and_then(|edges| edges.get(path)) {
@@ -232,30 +235,80 @@ fn visit_source<'a>(
     commands.push((path.to_owned(), command));
 }
 
+/// Commands already assigned to a dependency do not need another shell phase.
+/// Independent owners of one command are rejected by the modern build system.
+pub(super) fn plan_sources<'a>(
+    ctx: &GenCtx<'a>,
+    targets: &[&Target],
+) -> Option<BTreeMap<String, Vec<SourceCommand<'a>>>> {
+    let mut keys: Vec<_> = targets
+        .iter()
+        .map(|target| ctx.target_key(target))
+        .collect();
+    keys.sort_by_key(|key| ctx.interp.ext.targets[key].makefile);
+    let mut order = link::dependency_ordered_keys(ctx, &keys);
+    order.sort_by_key(|key| ctx.interp.ext.targets[key].makefile);
+    let mut visited = BTreeMap::<String, BTreeSet<SourceIdentity>>::new();
+    let mut owners = BTreeMap::<SourceIdentity, Vec<String>>::new();
+    let mut plan = BTreeMap::new();
+    for key in order {
+        let target = &ctx.interp.ext.targets[&key];
+        let mut seen = BTreeSet::new();
+        for dependency in link::target_depends(ctx, target).iter() {
+            if let Some(paths) = visited.get(&dependency.key) {
+                seen.extend(paths.iter().cloned());
+            }
+        }
+        let mut commands = Vec::new();
+        let dependencies = ctx.interp.ext.source_dependencies.get(&key);
+        for source in gt::sources(ctx, target, &ctx.config).iter() {
+            visit_source(
+                ctx,
+                target.makefile,
+                &source.path,
+                dependencies,
+                &mut seen,
+                &mut commands,
+            );
+        }
+        for (path, _) in &commands {
+            owners
+                .entry((target.makefile, path.clone()))
+                .or_default()
+                .push(target.name.clone());
+        }
+        visited.insert(key.clone(), seen);
+        plan.insert(key, commands);
+    }
+    for ((directory, path), targets) in owners {
+        if targets.len() > 1 {
+            let description = attached_command(ctx, directory, &path)
+                .and_then(|command| command.outputs.first())
+                .map_or_else(
+                    || format!("driven by\n  {path}"),
+                    |output| format!("generating\n  {output}"),
+                );
+            ctx.error(
+                ctx.dir_backtrace(directory),
+                format!(
+                    "The custom command {description}\nis attached to multiple targets:\n  {}\nbut none of these is a common dependency of the other(s).  This is not allowed by the Xcode \"new build system\".",
+                    targets.join("\n  "),
+                ),
+            );
+            return None;
+        }
+    }
+    Some(plan)
+}
+
 pub(super) fn source_phases(
     graph: &mut Graph,
     ctx: &GenCtx,
     target: &Target,
+    commands: &[SourceCommand<'_>],
 ) -> io::Result<Vec<Index>> {
     let directory = &ctx.interp.makefiles[target.makefile].binary_dir;
     let mut phases = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut commands = Vec::new();
-    let dependencies = ctx
-        .interp
-        .ext
-        .source_dependencies
-        .get(&ctx.target_key(target));
-    for source in gt::sources(ctx, target, &ctx.config).iter() {
-        visit_source(
-            ctx,
-            target.makefile,
-            &source.path,
-            dependencies,
-            &mut seen,
-            &mut commands,
-        );
-    }
     for (path, command) in commands {
         let key = format!("{}:{path}", target.name);
         let depfile = if command.depfile.is_empty() {
@@ -265,7 +318,7 @@ pub(super) fn source_phases(
         };
         let mut inputs = BTreeSet::new();
         let mut outputs = BTreeSet::new();
-        let script = render_script(ctx, &[command], |config, evaluated| {
+        let script = render_script(ctx, std::slice::from_ref(command), |config, evaluated| {
             if let Some(prefix) = &depfile
                 && !evaluated.command_lines.is_empty()
             {
@@ -289,7 +342,7 @@ pub(super) fn source_phases(
             outputs.extend(evaluated.byproducts.iter().cloned());
         });
         let title = outputs.first().map_or_else(
-            || filename_name(&path),
+            || filename_name(path),
             |path| format!("Generate {}", relative_if_under(directory, path)),
         );
         let symbolic = inputs.iter().chain(&outputs).any(|path| {

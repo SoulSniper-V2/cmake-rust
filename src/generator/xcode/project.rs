@@ -804,6 +804,7 @@ fn add_target(
     ctx: &GenCtx,
     target: Option<&Target>,
     name: &str,
+    source_commands: &[commands::SourceCommand<'_>],
 ) -> io::Result<GeneratedTarget> {
     let tree = &ctx.interp.home_binary;
     let dir = target.map_or(tree.as_str(), |target| {
@@ -819,7 +820,12 @@ fn add_target(
             target,
             CustomCommandKind::PreBuild,
         )?);
-        phases.extend(commands::source_phases(graph, ctx, target)?);
+        phases.extend(commands::source_phases(
+            graph,
+            ctx,
+            target,
+            source_commands,
+        )?);
         let (group, external_objects) = file_sources(graph, ctx, target, &mut phases)?;
         phases.extend(commands::target_phase(
             graph,
@@ -1094,6 +1100,9 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
     if targets.iter().any(|target| !supported(ctx, target)) {
         return Ok(());
     }
+    let Some(source_commands) = commands::plan_sources(ctx, &targets) else {
+        return Ok(());
+    };
     let regen = !ctx.interp.is_on("CMAKE_SUPPRESS_REGENERATION");
     let install = install_enabled(ctx);
     let mut graph = Graph::default();
@@ -1167,7 +1176,10 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         .chain(regen.then_some((ZERO, None)))
         .chain(install.then_some((INSTALL, None)))
     {
-        let target_node = add_target(&mut graph, ctx, target, target_name)?;
+        let commands = target
+            .and_then(|target| source_commands.get(&ctx.target_key(target)))
+            .map_or(&[][..], Vec::as_slice);
+        let target_node = add_target(&mut graph, ctx, target, target_name, commands)?;
         if ctx.interp.in_try_compile
             || target.is_some_and(|target| is_on_opt(target.props.get("XCODE_GENERATE_SCHEME")))
         {

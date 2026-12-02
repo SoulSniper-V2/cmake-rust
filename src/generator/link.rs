@@ -377,6 +377,42 @@ pub fn target_depends(ctx: &GenCtx, target: &Target) -> std::rc::Rc<Vec<TargetDe
     target_graph::direct_depends(ctx, target)
 }
 
+fn visit_target_order(
+    ctx: &GenCtx,
+    key: &str,
+    wanted: &HashSet<String>,
+    visiting: &mut HashSet<String>,
+    emitted: &mut HashSet<String>,
+    ordered: &mut Vec<String>,
+) {
+    if emitted.contains(key) || !visiting.insert(key.to_owned()) {
+        return;
+    }
+    if let Some(target) = ctx.interp.ext.targets.get(key) {
+        for depend in target_depends(ctx, target).iter() {
+            visit_target_order(ctx, &depend.key, wanted, visiting, emitted, ordered);
+        }
+    }
+    visiting.remove(key);
+    emitted.insert(key.to_owned());
+    if wanted.contains(key) {
+        ordered.push(key.to_owned());
+    }
+}
+
+/// `cmGlobalGenerator::GetLocalGeneratorTargetsInOrder`: target creation
+/// order, rearranged so direct dependencies are generated first.
+pub(super) fn dependency_ordered_keys(ctx: &GenCtx, keys: &[String]) -> Vec<String> {
+    let wanted: HashSet<String> = keys.iter().cloned().collect();
+    let mut visiting = HashSet::new();
+    let mut emitted = HashSet::new();
+    let mut ordered = Vec::new();
+    for key in keys {
+        visit_target_order(ctx, key, &wanted, &mut visiting, &mut emitted, &mut ordered);
+    }
+    ordered
+}
+
 /// `cmGlobalGenerator::CheckTargetLinkLibraries` +
 /// `cmGeneratorTarget::CheckLinkLibraries`: verify the memoized link
 /// structures at the end of generation. Implementation items are verified

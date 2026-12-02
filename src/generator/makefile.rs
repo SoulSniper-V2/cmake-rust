@@ -533,42 +533,6 @@ impl<'a> MakefileGenerator<'a> {
         self.write_top_makefile();
     }
 
-    fn visit_target_order(
-        &self,
-        key: &str,
-        wanted: &HashSet<String>,
-        visiting: &mut HashSet<String>,
-        emitted: &mut HashSet<String>,
-        ordered: &mut Vec<String>,
-    ) {
-        if emitted.contains(key) || !visiting.insert(key.to_owned()) {
-            return;
-        }
-        if let Some(target) = self.ctx.interp.ext.targets.get(key) {
-            for depend in super::link::target_depends(self.ctx, target).iter() {
-                self.visit_target_order(&depend.key, wanted, visiting, emitted, ordered);
-            }
-        }
-        visiting.remove(key);
-        emitted.insert(key.to_owned());
-        if wanted.contains(key) {
-            ordered.push(key.to_owned());
-        }
-    }
-
-    /// `cmGlobalGenerator::GetLocalGeneratorTargetsInOrder`: target creation
-    /// order, rearranged so direct dependencies are generated first.
-    fn dependency_ordered_keys(&self, keys: &[String]) -> Vec<String> {
-        let wanted: HashSet<String> = keys.iter().cloned().collect();
-        let mut visiting = HashSet::new();
-        let mut emitted = HashSet::new();
-        let mut ordered = Vec::new();
-        for key in keys {
-            self.visit_target_order(key, &wanted, &mut visiting, &mut emitted, &mut ordered);
-        }
-        ordered
-    }
-
     fn seed_commands_visited(&mut self, dir: usize, key: &str, target: &Target) {
         let mut seed = HashSet::new();
         for depend in super::link::target_depends(self.ctx, target).iter() {
@@ -588,7 +552,7 @@ impl<'a> MakefileGenerator<'a> {
     fn generate_directory(&mut self, dir: usize) {
         self.write_directory_information(dir);
         let keys = self.ctx.interp.makefiles[dir].targets.clone();
-        for key in self.dependency_ordered_keys(&keys) {
+        for key in super::link::dependency_ordered_keys(self.ctx, &keys) {
             let Some(target) = self.ctx.interp.ext.targets.get(&key) else {
                 continue;
             };

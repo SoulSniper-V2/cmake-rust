@@ -146,10 +146,20 @@ dependency file in the project consumed by Xcode. On `d971a26c`, both
 binaries completed the full `Tests/Framework` build, including
 ExternalProject, and both rebuilt a two-stage custom rule after an input
 discovered through its depfile changed.
+ExternalProject reached 60/63, up from 14/63 on `ef2d2a7`. The three
+remaining cases emitted multiple commands for the same output.
 
 The Xcode Swift path emits native Swift sources, compiler flags,
 compilation conditions, language version, and whole-module settings.
-Native validation is pending.
+On `b65bef96`, both CMake binaries built and tested a Swift executable
+linked to a Swift static library in Debug and Release. Swift passed 7/7
+and CheckSourceCompiles passed 12/12 in Xcode. CheckCompilerFlag passed
+9/10 with the header-padding workaround case remaining.
+
+The modern Xcode generator assigns shared custom commands to targets
+in dependency order. Targets inherit commands already handled by their
+dependencies, and unrelated targets claiming the same command receive
+the oracle's duplicate-owner diagnostic. Native validation is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set
