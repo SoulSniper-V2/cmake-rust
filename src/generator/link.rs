@@ -311,7 +311,12 @@ pub(crate) fn ispc_dependency_include_dirs(
         })
     };
     let mut result = Vec::new();
-    for item in implementation(&query, head) {
+    let libraries = implementation(&query, head);
+    // The ISPC_HEADER_DIRECTORY DAG checker: its constructor's
+    // IsTransitiveProperty builds the head's custom transitive build
+    // property map (both link implementation closures) for `config`.
+    ctx.genex_with_dag("", head, head, "ISPC_HEADER_DIRECTORY", None);
+    for item in libraries {
         let Some(dependency) = item.target else {
             continue;
         };

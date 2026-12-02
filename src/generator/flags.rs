@@ -312,15 +312,12 @@ impl Flags<'_, '_> {
         &self,
         items: Vec<crate::genex::UsageItem>,
     ) -> Vec<crate::genex::UsageItem> {
+        // Upstream runs this for every target that compiles sources, ISPC
+        // enabled or not: the all-config compile languages, the compile-use
+        // link implementation and the ISPC_HEADER_DIRECTORY DAG checker are
+        // real (memoized, diagnosed) computations.
         if !super::target::can_compile_sources(self.target)
             || matches!(self.lang, "Swift" | "Fortran")
-            || !self
-                .ctx
-                .interp
-                .langs
-                .enabled
-                .iter()
-                .any(|lang| lang == "ISPC")
         {
             return items;
         }
