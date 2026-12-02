@@ -79,5 +79,5 @@ Re-measured after rebasing onto main with Swift 6.4.3: projdiff 573/573 with
 (`conformance/swift-u3`) and 29/29 Ninja Multi-Config (`swiftnmc-u3`).  The
 oracle failed one case in each lane (the nondeterministic
 `IncrementalSwift-second`), which the harness excludes rather than scores.
-The same counts were re-measured on `df1e01d` (`swift-rw11`, `swiftnmc-rw11`);
+The same counts were re-measured on `cdc4f7b` (`swift-rw12`, `swiftnmc-rw12`);
 older evidence trees have been pruned.

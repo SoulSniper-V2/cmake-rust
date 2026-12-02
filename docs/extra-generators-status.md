@@ -18,7 +18,7 @@ missing toolchains) passes in full for each generator:
 | Eclipse CDT4 - Ninja, Eclipse CDT4 - Unix Makefiles | 606/606 each |
 
 The RunCMake lanes score the extra generators as additional generators
-(`full-rw11`: 6287/6287, `make-rw11`: 5567/5567).
+(re-measured on `cdc4f7b`: `full-rw12` 6287/6287, `make-rw12` 5567/5567).
 
 ## Fuzzing and real projects
 
