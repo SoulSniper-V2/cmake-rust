@@ -725,13 +725,31 @@ fn check_build_database_targets(interp: &mut Interp) -> bool {
 
         // ModuleCompilationDatabaseTargetAction: a utility target whose
         // custom command only depends on the merge output.
-        let mut target = crate::state::Target::new(name, crate::state::TargetKind::Utility, 0);
-        target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
-        let key = crate::state::register_target(interp, target);
+        // cmMakefile::AddNewUtilityTarget(name, true) on the top directory
+        // at generate time: its final variables initialize the properties.
+        let key = interp.with_final_directory(0, |interp| {
+            let key = crate::commands::target::create_target(
+                interp,
+                name,
+                crate::state::TargetKind::Utility,
+                false,
+                false,
+            );
+            interp
+                .ext
+                .targets
+                .get_mut(&key)
+                .expect("build database target")
+                .props
+                .set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+            key
+        });
+        let backtrace = target::directory_backtrace(&ctx::GenCtx::new(interp), 0);
         let command = crate::state::CustomCommand {
             makefile: 0,
             depends: vec![output],
             working_directory: home_binary.clone(),
+            backtrace,
             ..Default::default()
         };
         interp
