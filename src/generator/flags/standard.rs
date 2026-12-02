@@ -40,6 +40,42 @@ pub(crate) fn level(standards: &[&str], value: &str) -> Option<usize> {
         .position(|standard| strtol(standard, 10).0 == number)
 }
 
+/// `cmGeneratorTarget::GetLanguageStandard`: the `LanguageStandardMap`
+/// entry `ComputeCompileFeatures` records for the target directory's
+/// configurations, otherwise the `<LANG>_STANDARD` property.  A query made
+/// while that entry is being computed (a `$<COMPILE_FEATURES>` in the link
+/// implementation) sees the property, as the entry is not yet stored.
+pub(in crate::generator) fn language_standard(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    lang: &str,
+) -> Option<String> {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang,
+    };
+    let property = || inputs.prop(&format!("{lang}_STANDARD")).map(str::to_owned);
+    if !features_computed(ctx, target, config) {
+        return property();
+    }
+    let guard = format!(
+        "language-standard-computing\0{}\0{}",
+        ctx.target_key(target),
+        config.to_ascii_uppercase()
+    );
+    if ctx.memo.borrow().contains_key(&guard) {
+        return property();
+    }
+    ctx.memo.borrow_mut().insert(guard.clone(), String::new());
+    let default = inputs.lang_var("STANDARD_DEFAULT").unwrap_or_default();
+    let standard = requested_standard(&inputs, &default);
+    ctx.memo.borrow_mut().remove(&guard);
+    standard
+}
+
 /// `cmGeneratorTarget::GetExplicitStandardLevel`: the highest level among the
 /// `<LANG>_STANDARD` property and the compile features.
 pub(in crate::generator) fn explicit_level(

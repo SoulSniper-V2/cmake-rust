@@ -1063,6 +1063,16 @@ impl<'a> GenCtx<'a> {
         let mut host = super::genex_host::CtxHost::new(self, owner.makefile);
         let result = crate::genex::evaluate(&compiled, &mut ectx, &mut host);
         if property == "LINK_LIBRARIES" && std::ptr::eq(owner, head) {
+            // cmGeneratorTarget::ComputeLinkImplementationLibraries records
+            // the standards `$<COMPILE_FEATURES>` saw for the head target.
+            self.memo.borrow_mut().extend(
+                ectx.max_language_standard
+                    .iter()
+                    .filter(|((target, _), _)| *target == *head_key)
+                    .map(|((_, lang), standard)| {
+                        (max_language_standard_key(&head_key, lang), standard.clone())
+                    }),
+            );
             self.memo.borrow_mut().extend(
                 ectx.seen_target_properties
                     .iter()
@@ -1359,4 +1369,9 @@ impl<'a> GenCtx<'a> {
 /// the first-pass linker language of the head target.
 pub(super) fn second_pass_key(head_key: &str) -> String {
     format!("linker-language-second-pass\0{head_key}")
+}
+
+/// The memo key of `cmGeneratorTarget::MaxLanguageStandards[lang]`.
+pub(super) fn max_language_standard_key(target_key: &str, lang: &str) -> String {
+    format!("max-language-standard\0{target_key}\0{lang}")
 }

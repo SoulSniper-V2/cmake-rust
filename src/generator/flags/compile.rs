@@ -670,12 +670,75 @@ fn append_compile_options_tail(flags: &mut String, inputs: &Flags<'_, '_>) {
         append(flags, raw);
         append_options(flags, options);
     }
+    if !max_language_standards_hold(inputs) {
+        return;
+    }
     // cmLocalGenerator::AddCompileOptions honours --compile-no-warning-as-error.
     if !inputs.ctx.interp.ignore_compile_warning_as_error
         && is_on_opt(inputs.prop("COMPILE_WARNING_AS_ERROR"))
     {
         inputs.append_feature(flags, "WARNING_AS_ERROR");
     }
+}
+
+/// `cmLocalGenerator::AddCompileOptions`: the standard a target's compile
+/// features resolve to may not exceed the one `$<COMPILE_FEATURES>` saw while
+/// its link implementation was computed.
+fn max_language_standards_hold(inputs: &Flags<'_, '_>) -> bool {
+    let ctx = inputs.ctx;
+    let key = ctx.target_key(inputs.target);
+    for lang in ["C", "CUDA", "CXX", "HIP", "OBJC", "OBJCXX"] {
+        let recorded = ctx
+            .memo
+            .borrow()
+            .get(&crate::generator::ctx::max_language_standard_key(
+                &key, lang,
+            ))
+            .cloned();
+        let Some(recorded) = recorded else {
+            continue;
+        };
+        let Some(standard) =
+            super::standard::language_standard(ctx, inputs.target, inputs.config, lang)
+        else {
+            continue;
+        };
+        let standards = super::levels(lang);
+        let later = matches!(
+            (
+                super::level(standards, &standard),
+                super::level(standards, &recorded)
+            ),
+            (Some(lhs), Some(rhs)) if lhs > rhs
+        );
+        // The generators compute each language's target flags once per
+        // configuration (cmCommonTargetGenerator::GetFlags caches them).
+        let reported = format!(
+            "max-language-standard-reported\0{key}\0{}\0{lang}",
+            inputs.config
+        );
+        if later
+            && ctx
+                .memo
+                .borrow_mut()
+                .insert(reported, String::new())
+                .is_some()
+        {
+            return false;
+        }
+        if later {
+            ctx.message(
+                crate::messages::MessageType::FatalError,
+                crate::generator::target::directory_backtrace(ctx, inputs.target.makefile),
+                format!(
+                    "The COMPILE_FEATURES property of target \"{}\" was evaluated when computing the link implementation, and the \"{lang}_STANDARD\" was \"{recorded}\" for that computation.  Computing the COMPILE_FEATURES based on the link implementation resulted in a higher \"{lang}_STANDARD\" \"{standard}\".  This is not permitted. The COMPILE_FEATURES may not both depend on and be depended on by the link implementation.\n",
+                    inputs.target.name
+                ),
+            );
+            return false;
+        }
+    }
+    true
 }
 
 /// cmLocalGenerator::AddCompileOptions uses Windows tokenization for the

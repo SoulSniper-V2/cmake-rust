@@ -8,6 +8,7 @@ use crate::genex::{
     ArtifactComponent, ArtifactKind, Backtrace, GenexError, GenexHost, LinkDependency,
     PropertyEntry, Usage,
 };
+use crate::messages::MessageType;
 use crate::policy::{self, PolicyStatus};
 use crate::state::{Target, TargetKind};
 
@@ -469,6 +470,78 @@ impl GenexHost for CtxHost<'_, '_> {
         config: &str,
     ) -> Result<Vec<String>, String> {
         self.object_paths(target, config, true)
+    }
+
+    /// `cmStandardLevelResolver::HaveStandardAvailable`: whether the
+    /// target's current standard (or the compiler default) is at least the
+    /// level that provides `feature`.  `Err` carries that current standard.
+    fn standard_for_feature(
+        &self,
+        name: &str,
+        config: &str,
+        language: &str,
+        feature: &str,
+        link_libraries: bool,
+    ) -> Result<(), String> {
+        let Some(target) = self.find(name) else {
+            return Ok(());
+        };
+        let standards = super::flags::levels(language);
+        let backtrace = || gt::directory_backtrace(self.ctx, self.dir);
+        let Some(default) = self.variable(&format!("CMAKE_{language}_STANDARD_DEFAULT")) else {
+            self.ctx.message(
+                MessageType::InternalError,
+                backtrace(),
+                format!(
+                    "CMAKE_{language}_STANDARD_DEFAULT is not set.  COMPILE_FEATURES support not fully configured for this compiler."
+                ),
+            );
+            return Ok(());
+        };
+        if super::flags::level(standards, &default).is_none() {
+            self.ctx.message(
+                MessageType::InternalError,
+                backtrace(),
+                format!(
+                    "The CMAKE_{language}_STANDARD_DEFAULT variable contains an invalid value: \"{default}\"."
+                ),
+            );
+            return Err(default);
+        }
+        // Link implementations are computed by ComputeCompileFeatures itself
+        // (or earlier), before it stores any LanguageStandardMap entry.
+        let existing = if link_libraries {
+            target
+                .props
+                .get(&format!("{language}_STANDARD"))
+                .map(str::to_owned)
+        } else {
+            super::flags::standard::language_standard(self.ctx, target, config, language)
+        }
+        .unwrap_or(default);
+        let Some(existing_level) = super::flags::level(standards, &existing) else {
+            self.ctx.message(
+                MessageType::FatalError,
+                backtrace(),
+                format!(
+                    "The {language}_STANDARD property on target \"{name}\" contained an invalid value: \"{existing}\"."
+                ),
+            );
+            return Err(existing);
+        };
+        let needed = standards.iter().rposition(|standard| {
+            self.variable(&format!("CMAKE_{language}{standard}_COMPILE_FEATURES"))
+                .is_some_and(|items| {
+                    crate::util::expand_list(&items, false)
+                        .iter()
+                        .any(|item| item == feature)
+                })
+        });
+        if needed.is_none_or(|needed| needed <= existing_level) {
+            Ok(())
+        } else {
+            Err(existing)
+        }
     }
 
     fn variable(&self, name: &str) -> Option<String> {
