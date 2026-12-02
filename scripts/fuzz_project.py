@@ -249,16 +249,24 @@ class Gen:
 BUILD_TYPES = ["Debug", "Release", "RelWithDebInfo", "MinSizeRel", ""]
 
 
-def make_case(seed, index, cxx=False, build_types=False):
+def make_case(seed, index, cxx=False, build_types=False, deprecation=False):
     rng = random.Random(f"{seed}:{index}")
     # A separate stream, so cases without --build-types are unchanged.
     brng = random.Random(f"{seed}:{index}:build-types")
+    drng = random.Random(f"{seed}:{index}:deprecation")
     gen = Gen(rng, cxx)
     for i in range(rng.randint(2, 9)):
         name, kind, d = gen.target(i)
         gen.usage(name, kind, d)
     gen.links()
     gen.extras()
+    if deprecation:
+        # Deprecated link targets: each resolution of a link item naming
+        # one warns, so the warning count and order expose which link
+        # computations run, in which phase, and how they are cached.
+        candidates = [t for t in gen.targets if t[1] != "EXE"] or gen.targets
+        for name, _, d in drng.sample(candidates, min(len(candidates), drng.randint(1, 2))):
+            gen.dirs[d].append(f"set_property(TARGET {name} PROPERTY DEPRECATION \"{name} is old\")")
     files = dict(gen.files)
     head = f"cmake_minimum_required(VERSION 3.20)\nproject(fz C{' CXX' if cxx else ''})\n"
     if build_types and brng.random() < 0.5:
@@ -329,7 +337,7 @@ def run_side(cmake, src, build, do_build, generator="Ninja"):
 
 
 def check(args, index):
-    files = make_case(args.seed, index, args.cxx, args.build_types)
+    files = make_case(args.seed, index, args.cxx, args.build_types, args.deprecation)
     root = Path(tempfile.mkdtemp(prefix="fp-", dir=args.work))
     try:
         src = root / "src"
@@ -381,6 +389,8 @@ def main():
     parser.add_argument("--cxx", action="store_true", help="mix C++ sources and features in")
     parser.add_argument("--build-types", action="store_true",
                         help="set CMAKE_BUILD_TYPE in the top directory and subdirectories")
+    parser.add_argument("--deprecation", action="store_true",
+                        help="mark one or two targets DEPRECATION")
     parser.add_argument("--out", default="fuzz-project-out")
     args = parser.parse_args()
     Path(args.out).mkdir(parents=True, exist_ok=True)
