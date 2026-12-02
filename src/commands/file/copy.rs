@@ -648,6 +648,9 @@ impl Copier {
             .as_ref()
             .map(|installer| installer.mode)
             .unwrap_or_default();
+        // A failed *_OR_COPY symlink falls back to cmFileCopier::InstallFile
+        // with the symlink text (newFromFile), not the original source.
+        let mut fallback = None;
         if let InstallMode::Link {
             try_relative,
             require_relative,
@@ -668,6 +671,15 @@ impl Copier {
             let target = candidate.as_deref().unwrap_or(source);
             if round_trips || !require_relative {
                 if let Err(error) = self.install_link(interp, target, destination) {
+                    // cmSystemTools::CreateSymlink reports the failure
+                    // before the installer decides whether to copy.
+                    super::super::legacy_fs::raw_error(
+                        interp,
+                        &format!(
+                            "failed to create symbolic link '{destination}': {}",
+                            crate::platform::status_text(&error)
+                        ),
+                    );
                     if !or_copy {
                         return err(format!(
                             "{} cannot create symlink to \"{target}\" at \"{destination}\": {}\".",
@@ -675,6 +687,7 @@ impl Copier {
                             system_error(&error)
                         ));
                     }
+                    fallback = Some(target.to_owned());
                 } else {
                     return Ok(());
                 }
@@ -686,6 +699,7 @@ impl Copier {
                 ));
             }
         }
+        let source = fallback.as_deref().unwrap_or(source);
         let time = |path| {
             fs::metadata(path)
                 .and_then(|metadata| metadata.modified())
