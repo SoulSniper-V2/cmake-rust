@@ -237,8 +237,13 @@ class Gen:
                 root.append("export(EXPORT ex NAMESPACE ns:: FILE exTargets.cmake)")
 
 
-def make_case(seed, index, cxx=False):
+BUILD_TYPES = ["Debug", "Release", "RelWithDebInfo", "MinSizeRel", ""]
+
+
+def make_case(seed, index, cxx=False, build_types=False):
     rng = random.Random(f"{seed}:{index}")
+    # A separate stream, so cases without --build-types are unchanged.
+    brng = random.Random(f"{seed}:{index}:build-types")
     gen = Gen(rng, cxx)
     for i in range(rng.randint(2, 9)):
         name, kind, d = gen.target(i)
@@ -247,6 +252,8 @@ def make_case(seed, index, cxx=False):
     gen.extras()
     files = dict(gen.files)
     head = f"cmake_minimum_required(VERSION 3.20)\nproject(fz C{' CXX' if cxx else ''})\n"
+    if build_types and brng.random() < 0.5:
+        head += f"set(CMAKE_BUILD_TYPE \"{brng.choice(BUILD_TYPES)}\")\n"
     subdirs = [d for d in ("sub1", "sub2") if d in gen.dirs]
     body = "\n".join(gen.dirs[""])
     # Subdirectories come first so the root can link their targets.
@@ -255,7 +262,13 @@ def make_case(seed, index, cxx=False):
         # Sometimes a sub-project (its own project(): extra generators then
         # write a project file for it too).
         sub_project = f"project({d}p C)\n" if rng.random() < 0.3 else ""
-        files[f"{d}/CMakeLists.txt"] = sub_project + "\n".join(gen.dirs[d]) + "\n"
+        lines = list(gen.dirs[d])
+        if build_types and brng.random() < 0.7:
+            # A directory's own build type: the final value is the one its
+            # local generator uses, wherever it is set.
+            at = brng.choice([0, len(lines)])
+            lines.insert(at, f"set(CMAKE_BUILD_TYPE \"{brng.choice(BUILD_TYPES)}\")")
+        files[f"{d}/CMakeLists.txt"] = sub_project + "\n".join(lines) + "\n"
     for d in ("", "sub1", "sub2"):
         files[f"{d}/inc/x.h" if d else "inc/x.h"] = "#define X 1\n"
     return files
@@ -307,7 +320,7 @@ def run_side(cmake, src, build, do_build, generator="Ninja"):
 
 
 def check(args, index):
-    files = make_case(args.seed, index, args.cxx)
+    files = make_case(args.seed, index, args.cxx, args.build_types)
     root = Path(tempfile.mkdtemp(prefix="fp-", dir=args.work))
     try:
         src = root / "src"
@@ -357,6 +370,8 @@ def main():
     parser.add_argument("--build", action="store_true")
     parser.add_argument("--generator", default="Ninja")
     parser.add_argument("--cxx", action="store_true", help="mix C++ sources and features in")
+    parser.add_argument("--build-types", action="store_true",
+                        help="set CMAKE_BUILD_TYPE in the top directory and subdirectories")
     parser.add_argument("--out", default="fuzz-project-out")
     args = parser.parse_args()
     Path(args.out).mkdir(parents=True, exist_ok=True)
