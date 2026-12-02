@@ -1222,7 +1222,14 @@ fn configure_args_with(argv: &[String], cwd: &str, no_progress: bool) -> Result<
                 return Ok(1);
             }
         }
-        options.generator = cache.value("CMAKE_GENERATOR").map(str::to_owned);
+        // The cached CMAKE_GENERATOR/CMAKE_EXTRA_GENERATOR pair names the
+        // generator (cmake::CreateGlobalGenerator from the cache).
+        options.generator = cache.value("CMAKE_GENERATOR").map(|global| {
+            crate::generator::extra::create_full_generator_name(
+                global,
+                cache.value("CMAKE_EXTRA_GENERATOR").unwrap_or(""),
+            )
+        });
         options.platform = cache.value("CMAKE_GENERATOR_PLATFORM").map(str::to_owned);
         options.toolset = cache.value("CMAKE_GENERATOR_TOOLSET").map(str::to_owned);
     }
