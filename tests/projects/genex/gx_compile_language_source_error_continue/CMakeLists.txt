@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 4.1)
+project(x C)
+add_executable(app main.c)
+target_sources(app PRIVATE "$<$<COMPILE_LANGUAGE:C>:extra.c>")
+file(GENERATE OUTPUT out.txt CONTENT "ok\n")

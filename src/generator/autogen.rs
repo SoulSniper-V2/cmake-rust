@@ -566,22 +566,13 @@ pub fn initialize(
         *caches = ctx.into_caches();
         (found, globals, diagnostics)
     };
-    // The constructor's all-config compile-language probe resolves target
-    // sources only to populate the source-cache epoch.  A resolution error is
-    // a generation error, but it is not an AUTOGEN initialization failure:
-    // upstream still reaches CheckTargetsForMissingSources, which adds its
-    // own diagnostic.  Genuine initializer failures below still use flush's
-    // failure result.
-    let source_resolution =
-        |diagnostic: &Diagnostic| diagnostic.text().starts_with("Cannot find source file:");
+    // The constructor's all-config compile-language probe has no failure
+    // result: source resolution and usage-requirement errors diagnosed while
+    // it populates the target caches are generation errors, but upstream still
+    // reaches CheckTargetsForMissingSources and Generate.  Genuine
+    // initializer failures below still use their own failure result.
     let probe_diagnosed = !diagnostics.is_empty();
-    let autogen_failed = diagnostics.iter().any(|diagnostic| {
-        !source_resolution(diagnostic) && diagnostic.is_error(interp.dev_warnings_as_errors)
-    });
     flush(interp, diagnostics);
-    if autogen_failed {
-        return None;
-    }
     // AUTOGEN_BETTER_GRAPH_MULTI_CONFIG is set explicitly because it is read
     // by the Qt library.
     for init in &found {
