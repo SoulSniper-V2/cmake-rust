@@ -446,7 +446,12 @@ pub fn full_name_components(
         suffix.clear();
     }
     let mut base = output_name(ctx, target, config, artifact);
-    base.push_str(postfix(ctx, target, config));
+    let config_postfix = postfix(ctx, target, config);
+    if target.is_framework_on_apple() && ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        suffix.insert_str(0, config_postfix);
+    } else {
+        base.push_str(config_postfix);
+    }
     if target.kind == TargetKind::SharedLibrary
         && !import
         && let Some(version) = target.props.get("SOVERSION")

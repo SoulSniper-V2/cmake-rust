@@ -310,6 +310,7 @@ fn inherited(value: String) -> Value {
 
 fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &str) -> Attributes {
     let ctx = ctx.for_config(config);
+    let mut framework_dirs = Vec::new();
     let mut defs = vec![format!("'CMAKE_INTDIR=\"{CONFIGURATION}\"'")];
     let mut attrs = attributes([
         ("ALWAYS_SEARCH_USER_PATHS", "NO".into()),
@@ -466,13 +467,10 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
                 attrs.insert("LIBRARY_STYLE".to_owned(), "STATIC".into());
             }
         } else {
-            let libraries = link::xcode_link_line(&ctx, target, config, &language);
+            let (libraries, dirs) = link::xcode_link_line(&ctx, target, config, &language);
+            framework_dirs = dirs;
             let mut ld = String::new();
-            for text in [
-                &libraries.link_path,
-                &libraries.framework_path,
-                &libraries.libraries,
-            ] {
+            for text in [&libraries.link_path, &libraries.libraries] {
                 flags::append(&mut ld, text);
             }
             if !ld.is_empty() {
@@ -517,6 +515,17 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
             "XCODE_ATTRIBUTE_",
             Some(target),
         );
+    }
+    if !framework_dirs.is_empty() {
+        let key = "FRAMEWORK_SEARCH_PATHS";
+        let mut paths = match attrs.remove(key) {
+            Some(Value::List(paths)) => paths,
+            Some(path) => vec![path],
+            None => Vec::new(),
+        };
+        paths.extend(framework_dirs.iter().map(|path| escape_path(path).into()));
+        paths.push("$(inherited)".into());
+        attrs.insert(key.to_owned(), Value::List(paths));
     }
     attrs
 }

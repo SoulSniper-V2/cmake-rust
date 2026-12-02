@@ -51,7 +51,7 @@ impl Default for SourceFileFlags {
 /// `cmGlobalGenerator::ShouldStripResourcePath`
 /// (`cmMakefile::PlatformIsAppleEmbedded`).
 fn should_strip_resource_path(ctx: &GenCtx, target: &Target) -> bool {
-    gt::apple_embedded(ctx, target)
+    gt::apple_embedded(ctx, target) || ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
 }
 
 /// `cmSourceFile::ResolveFullPath`: ambiguous directories resolve

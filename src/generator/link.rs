@@ -105,14 +105,19 @@ pub(crate) fn xcode_link_line(
     target: &Target,
     config: &str,
     language: &str,
-) -> LinkLine {
+) -> (LinkLine, Vec<String>) {
     let query = Query {
         base_computer: true,
         xcode_build_settings: true,
         ..Query::new(ctx, config, language)
     };
     link_information(ctx, target, config, language)
-        .map(|info| information::line(&query, target, &info))
+        .map(|info| {
+            (
+                information::line(&query, target, &info),
+                info.framework_paths.clone(),
+            )
+        })
         .unwrap_or_default()
 }
 

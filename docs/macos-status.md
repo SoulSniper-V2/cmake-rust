@@ -159,7 +159,14 @@ and CheckSourceCompiles passed 12/12 in Xcode. CheckCompilerFlag passed
 The modern Xcode generator assigns shared custom commands to targets
 in dependency order. Targets inherit commands already handled by their
 dependencies, and unrelated targets claiming the same command receive
-the oracle's duplicate-owner diagnostic. Native validation is pending.
+the oracle's duplicate-owner diagnostic. On `ec4ccdbd`, both binaries
+emitted one phase for the shared output and built the transitive
+consumer. Both rejected the independent-owner variant.
+
+The Xcode framework changes place configuration postfixes on the
+framework executable, copy deep resources relative to Xcode's resource
+directory, and emit framework search paths for compilation and linking.
+Native validation is pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set
