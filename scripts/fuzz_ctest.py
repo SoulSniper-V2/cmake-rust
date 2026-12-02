@@ -245,6 +245,8 @@ class Project:
             choice = rng.random()
             if choice < 0.22:
                 command = ['"${CMAKE_COMMAND}"', "-E", rng.choice(["echo", "echo_append"]), cmake_quote(text.rstrip("\\n"))]
+                if self.multi_config and choice < 0.11:
+                    command.append(cmake_quote("config-$<CONFIG>"))
                 code = 0
             elif choice < 0.30:
                 command = ['"${CMAKE_COMMAND}"', "-E", rng.choice(["true", "false"])]
