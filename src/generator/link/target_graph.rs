@@ -850,8 +850,13 @@ impl<'i> Collector<'_, '_, 'i> {
     /// `cmComputeTargetDepends::AddObjectDepends`.
     fn add_object_source(&mut self, path: &str) {
         let directory = self.head.makefile;
-        if let Some(library) = target::target_object_library(self.query.ctx, directory, path)
-            .and_then(|name| self.query.resolve(directory, &name))
+        let library = target::target_object_library(self.query.ctx, directory, path)
+            .and_then(|name| self.query.resolve(directory, &name));
+        // ResolveLinkItem runs for every object before the emitted check.
+        if let Some(library) = library {
+            super::warn_deprecated(self.query.ctx, library, Vec::new());
+        }
+        if let Some(library) = library
             && self.emitted.insert(std::ptr::from_ref(library) as usize)
         {
             // AddObjectDepends records a utility dependency captured after

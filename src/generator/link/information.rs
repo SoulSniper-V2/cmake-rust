@@ -180,6 +180,7 @@ pub(super) fn compute(query: &Query<'_, '_>, head: &Target) -> Option<LinkInform
     };
     builder.set_type(end);
     builder.add_implicit();
+    add_external_object_targets(query, head);
     super::super::compatible::check_declarations(
         query.ctx,
         head,
@@ -187,6 +188,26 @@ pub(super) fn compute(query: &Query<'_, '_>, head: &Target) -> Option<LinkInform
         builder.linked.iter().copied(),
     );
     Some(builder.info)
+}
+
+/// `cmComputeLinkInformation::AddExternalObjectTargets`: each object
+/// library providing `$<TARGET_OBJECTS>` sources is resolved once.
+fn add_external_object_targets(query: &Query<'_, '_>, head: &Target) {
+    let mut emitted = std::collections::HashSet::new();
+    for source in target::sources(query.ctx, head, query.config).iter() {
+        if source.kind != target::SourceKind::ExternalObject {
+            continue;
+        }
+        let Some(library) = target::target_object_library(query.ctx, head.makefile, &source.path)
+        else {
+            continue;
+        };
+        if emitted.insert(library.clone())
+            && let Some(target) = query.resolve(head.makefile, &library)
+        {
+            super::warn_deprecated(query.ctx, target, Vec::new());
+        }
+    }
 }
 
 /// The `cmLinkLineComputer` view of the link information of `head`.

@@ -718,33 +718,44 @@ impl GeneratorQueries for Generator {
     }
 }
 
-/// `cmGeneratorTarget::ComputeTargetManifest` of every target.
+/// `cmLocalGenerator::ComputeTargetManifest` of every local generator, in
+/// `cmGlobalGenerator::Compute` after `TraceDependencies`: each directory's
+/// targets in each of that directory's configurations.  Computing the
+/// target names computes executables' linker languages.
+pub(super) fn compute_manifest(ctx: &GenCtx) {
+    let contents = manifest(ctx);
+    *ctx.directory_contents.borrow_mut() = Some(Rc::new(RefCell::new(contents)));
+}
+
 fn manifest(ctx: &GenCtx) -> DirectoryContents {
     let mut contents = DirectoryContents::default();
-    for target in ctx.targets_in_order() {
-        if target.imported
-            || !matches!(
-                target.kind,
-                TargetKind::Executable
-                    | TargetKind::StaticLibrary
-                    | TargetKind::SharedLibrary
-                    | TargetKind::ModuleLibrary
-            )
-        {
-            continue;
-        }
-        for config in &ctx.configs {
-            let ctx = ctx.for_config(config);
-            let names = target::names(&ctx, target, config);
-            let dir = target::directory(&ctx, target, config, ArtifactType::Runtime);
-            for name in [names.output, names.shared_object, names.real, names.pdb] {
-                contents.add(&dir, name);
+    for dir in 0..ctx.interp.makefiles.len() {
+        let directory = ctx.for_directory(dir).into_owned();
+        for target in ctx.directory_targets(dir).iter() {
+            if target.imported
+                || !matches!(
+                    target.kind,
+                    TargetKind::Executable
+                        | TargetKind::StaticLibrary
+                        | TargetKind::SharedLibrary
+                        | TargetKind::ModuleLibrary
+                )
+            {
+                continue;
             }
-            let imports = [names.import_output, names.import_library, names.import_real];
-            if imports.iter().any(|name| !name.is_empty()) {
-                let dir = target::directory(&ctx, target, config, ArtifactType::Import);
-                for name in imports {
+            for config in &directory.configs {
+                let ctx = directory.for_config(config);
+                let names = target::names(&ctx, target, config);
+                let dir = target::directory(&ctx, target, config, ArtifactType::Runtime);
+                for name in [names.output, names.shared_object, names.real, names.pdb] {
                     contents.add(&dir, name);
+                }
+                let imports = [names.import_output, names.import_library, names.import_real];
+                if imports.iter().any(|name| !name.is_empty()) {
+                    let dir = target::directory(&ctx, target, config, ArtifactType::Import);
+                    for name in imports {
+                        contents.add(&dir, name);
+                    }
                 }
             }
         }
@@ -1158,22 +1169,12 @@ fn plain_items_bt<'i>(
                     return items;
                 }
             }
+            if let Some(target) = target {
+                warn_deprecated(query.ctx, target, backtrace.to_vec());
+            }
             let target = target.filter(|target| {
                 target.kind != TargetKind::Executable || on(target, "ENABLE_EXPORTS")
             });
-            // cmGeneratorTarget::ResolveLinkItem: deprecation warning at
-            // the link item's backtrace.
-            if let Some(deprecation) = target
-                .and_then(|target| target.props.get("DEPRECATION"))
-                .filter(|value| !value.is_empty())
-            {
-                let name = target.map_or(name.to_owned(), |target| target.name.clone());
-                query.ctx.message(
-                    MessageType::AuthorWarning,
-                    backtrace.to_vec(),
-                    format!("The library that is being linked to, {name}, is marked as being deprecated by the owner.  The message provided by the developer is: \n{deprecation}\n"),
-                );
-            }
             let mut item = Item::new(name, target, &feature);
             item.backtrace = Rc::from(backtrace);
             item.object =
@@ -1182,6 +1183,26 @@ fn plain_items_bt<'i>(
         }
     }
     items
+}
+
+/// `cmGeneratorTarget::ResolveLinkItem`: resolving a name to a target whose
+/// `DEPRECATION` is set warns at the item's backtrace, before executables
+/// without exports are set aside.
+pub(super) fn warn_deprecated(ctx: &GenCtx, target: &Target, backtrace: Vec<Frame>) {
+    if let Some(deprecation) = target
+        .props
+        .get("DEPRECATION")
+        .filter(|value| !value.is_empty())
+    {
+        ctx.message(
+            MessageType::AuthorWarning,
+            backtrace,
+            format!(
+                "The library that is being linked to, {}, is marked as being deprecated by the owner.  The message provided by the developer is: \n{deprecation}\n",
+                target.name
+            ),
+        );
+    }
 }
 
 /// `cmGeneratorTarget::VerifyLinkItemColons` and `VerifyLinkItemIsTarget`
