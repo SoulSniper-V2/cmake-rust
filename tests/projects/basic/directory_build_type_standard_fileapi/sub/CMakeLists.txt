@@ -1,0 +1,6 @@
+set(CMAKE_BUILD_TYPE Debug)
+add_library(t STATIC ../a.cpp)
+target_compile_features(t PRIVATE cxx_std_20)
+set_property(TARGET t PROPERTY CXX_STANDARD 17)
+add_library(u STATIC ../a.cpp)
+target_compile_features(u PRIVATE cxx_std_20)

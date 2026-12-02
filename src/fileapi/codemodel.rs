@@ -1881,7 +1881,12 @@ fn language_standard(
     let standards = flags::levels(lang);
     let mut mapped: Option<String> = None;
     let mut bts: Vec<Vec<Frame>> = Vec::new();
-    if !standards.is_empty() {
+    // LanguageStandardMap only has entries for the configurations
+    // cmLocalGenerator::ComputeTargetCompileFeatures computed: those of the
+    // target's own directory.  Any other configuration (the top directory's,
+    // which the File API reports) reads the property.
+    let computed = flags::features_computed(ctx, target, config);
+    if !standards.is_empty() && computed {
         let default = ctx
             .var(target.makefile, &format!("CMAKE_{lang}_STANDARD_DEFAULT"))
             .filter(|value| !value.is_empty());

@@ -5,6 +5,17 @@ use crate::policy::PolicyStatus;
 use crate::state::Target;
 use crate::util::{expand_list, is_on_opt, strtol};
 
+/// Whether `cmLocalGenerator::ComputeTargetCompileFeatures` computed
+/// `config` for `target`: only its own directory's configurations get
+/// `LanguageStandardMap`/`ExplicitStandardLevel` entries.  Any other
+/// configuration reads the plain `<LANG>_STANDARD` property.
+pub(crate) fn features_computed(ctx: &GenCtx, target: &Target, config: &str) -> bool {
+    ctx.for_directory(target.makefile)
+        .configs
+        .iter()
+        .any(|computed| computed.eq_ignore_ascii_case(config))
+}
+
 pub(crate) fn levels(language: &str) -> &'static [&'static str] {
     match language {
         "C" | "OBJC" => &["90", "99", "11", "17", "23"],
@@ -37,6 +48,9 @@ pub(in crate::generator) fn explicit_level(
     config: &str,
     lang: &str,
 ) -> Option<usize> {
+    if !features_computed(ctx, target, config) {
+        return None;
+    }
     let inputs = Flags {
         ctx,
         target,
@@ -140,6 +154,11 @@ fn paired_prop<'a>(inputs: &'a Flags<'_, '_>, suffix: &str) -> Option<&'a str> {
 }
 
 fn requested_standard(inputs: &Flags<'_, '_>, default: &str) -> Option<String> {
+    if !features_computed(inputs.ctx, inputs.target, inputs.config) {
+        return inputs
+            .prop(&format!("{}_STANDARD", inputs.lang))
+            .map(str::to_owned);
+    }
     let raise = |language: &str, default: &str| {
         let current = inputs.prop(&format!("{language}_STANDARD"));
         let standards = levels(language);

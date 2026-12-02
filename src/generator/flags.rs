@@ -1310,7 +1310,7 @@ pub(crate) fn link_dir_items(
 }
 
 pub(crate) use link::{codemodel_link_flags, resolve_linker_wrapper_joined};
-pub(crate) use standard::{level, levels};
+pub(crate) use standard::{features_computed, level, levels};
 
 /// `usage_items` values + backtraces for File API consumers (e.g. the
 /// `COMPILE_FEATURES` entries behind `languageStandard.backtraces`).
