@@ -2997,9 +2997,10 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
     if !can_compile_sources(target) {
         return String::new();
     }
-    if let Some(language) = fixed_linker_language(target) {
-        return language.to_owned();
-    }
+    // HAS_CXX or LINKER_LANGUAGE seed the LinkerLanguage member and skip
+    // the selection and the second pass, but ComputeLinkClosure still
+    // computes the link implementation and visits the linked targets.
+    let hard_coded = fixed_linker_language(target);
     let key = memo_key("linker-language", target, config);
     if let Some(value) = ctx.memo.borrow().get(&key) {
         return value.clone();
@@ -3017,6 +3018,7 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
         .borrow()
         .get(&member_key)
         .cloned()
+        .or_else(|| hard_coded.map(str::to_owned))
         .unwrap_or_default();
     let compute = |second_pass: bool| {
         let closure = super::link::link_language_targets(ctx, target, config);
@@ -3036,7 +3038,7 @@ fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> Strin
     let (language, sensitive) = compute(false);
     ctx.memo.borrow_mut().insert(member_key, language.clone());
     ctx.memo.borrow_mut().insert(key, language.clone());
-    if sensitive {
+    if sensitive && hard_coded.is_none() {
         let pass_key = super::ctx::second_pass_key(&ctx.target_key(target));
         ctx.memo
             .borrow_mut()
