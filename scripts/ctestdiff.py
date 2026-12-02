@@ -114,6 +114,7 @@ def cases():
         ("json", ["--show-only=json-v1"]),
     ):
         yield "fuzzinvalid", name, [flags], {}
+    yield "fuzzresource", "missing-generated", [["-V"]], {}
     for name, flags in (
         ("present", ["-R", "^allocated$"]),
         ("all", ["--resource-spec-file", "resources.json", "-V"]),

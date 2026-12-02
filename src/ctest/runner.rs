@@ -402,13 +402,16 @@ impl Session<'_> {
                 }
                 Err(error) => {
                     generated_error = Some(error);
+                    // cmCTestRunTest::EndTest attempts to load the generated
+                    // spec even when the test never started, and records this
+                    // reason independently of the NOT_RUN status.
+                    result.reason = "Invalid resource spec file".into();
                     if !result.status.not_run() && result.status != Status::Timeout {
                         result.status = if test.enabled("WILL_FAIL") {
                             Status::Passed
                         } else {
                             Status::Failed
                         };
-                        result.reason = "Invalid resource spec file".into();
                     }
                 }
             }
