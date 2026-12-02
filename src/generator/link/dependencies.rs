@@ -373,16 +373,8 @@ impl<'i> LinkGraph<'_, '_, 'i> {
                 .extend(iface.libraries.iter().cloned().map(|item| (index, item)));
         }
         let shared = if target.imported {
-            plain_items(
-                self.query,
-                target,
-                import_property(
-                    target,
-                    self.query.config,
-                    "IMPORTED_LINK_DEPENDENT_LIBRARIES",
-                )
-                .unwrap_or_default(),
-            )
+            // The SharedDeps resolved with the imported link interface.
+            iface.shared_deps.clone()
         } else if matches!(
             target.kind,
             TargetKind::StaticLibrary | TargetKind::SharedLibrary

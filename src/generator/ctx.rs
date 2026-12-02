@@ -66,6 +66,8 @@ pub(super) struct StoredLinkInterface {
     pub libraries: Vec<StoredLinkItem>,
     pub include: Vec<StoredLinkItem>,
     pub exclude: Vec<StoredLinkItem>,
+    /// `cmLinkInterface::SharedDeps` of an imported target.
+    pub shared_deps: Vec<StoredLinkItem>,
     pub had_head_sensitive: bool,
     pub had_context_sensitive: bool,
     pub had_link_language_sensitive: bool,

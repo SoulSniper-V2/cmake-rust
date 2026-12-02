@@ -1068,6 +1068,9 @@ pub(crate) struct Interface<'a> {
     pub(crate) libraries: Vec<Item<'a>>,
     pub(crate) include: Vec<Item<'a>>,
     pub(crate) exclude: Vec<Item<'a>>,
+    /// `cmLinkInterface::SharedDeps`: an imported target's
+    /// `IMPORTED_LINK_DEPENDENT_LIBRARIES`, resolved with the interface.
+    pub(crate) shared_deps: Vec<Item<'a>>,
     sensitivity: Sensitivity,
 }
 
@@ -1101,14 +1104,15 @@ struct ComputedInterface<'a> {
 
 fn plain_items<'i>(query: &Query<'_, 'i>, owner: &Target, value: &str) -> Vec<Item<'i>> {
     let mut directory = owner.makefile;
-    plain_items_bt(query, owner, value, &[], &mut directory, None)
+    plain_items_bt(query, owner, value, &[], &mut directory, None, false)
 }
 
 /// `plain_items` tagging each produced item with `backtrace`; `directory`
 /// persists across calls so `::@` markers in earlier entries keep applying.
 /// `self_check` is `Some(head)` while scanning head's own LINK_LIBRARIES
 /// entries, where cmGeneratorTarget::ComputeLinkImplementationLibraries
-/// raises the "links to itself" diagnostic.
+/// raises the "links to itself" diagnostic.  `skip_self` drops entries
+/// naming the owner before they are resolved (`LookupSelf::No`).
 fn plain_items_bt<'i>(
     query: &Query<'_, 'i>,
     owner: &Target,
@@ -1116,6 +1120,7 @@ fn plain_items_bt<'i>(
     backtrace: &[crate::messages::Frame],
     directory: &mut usize,
     self_check: Option<&Target>,
+    skip_self: bool,
 ) -> Vec<Item<'i>> {
     let mut feature = DEFAULT.to_owned();
     let mut items = Vec::new();
@@ -1149,7 +1154,9 @@ fn plain_items_bt<'i>(
         if name != entry {
             query.error_at(owner.backtrace.clone(), format!("Target \"{}\" links to item \"{}\" which has leading or trailing whitespace.  This is now an error according to policy CMP0004.", owner.name, entry));
         }
-        if !name.is_empty() {
+        // LookupLinkItem with LookupSelf::No drops the owner's own name.
+        let skipped = name.is_empty() || (skip_self && name == owner.name);
+        if !skipped {
             let target = query.resolve(*directory, name);
             if let Some(head) = self_check {
                 // ComputeLinkImplementationLibraries: under CMP0108 NEW the
@@ -1281,6 +1288,7 @@ fn provenanced_items<'i>(
             &backtrace,
             &mut directory,
             self_check,
+            false,
         ));
         result.sensitivity.add(&evaluated);
     }
@@ -1322,6 +1330,7 @@ fn materialize_interface<'i>(ctx: &GenCtx<'i>, stored: &StoredLinkInterface) -> 
         libraries: materialize_items(ctx, &stored.libraries),
         include: materialize_items(ctx, &stored.include),
         exclude: materialize_items(ctx, &stored.exclude),
+        shared_deps: materialize_items(ctx, &stored.shared_deps),
         sensitivity: Sensitivity {
             head: stored.had_head_sensitive,
             context: stored.had_context_sensitive,
@@ -1628,6 +1637,7 @@ fn interface_impl<'i>(
         libraries: store_items(query.ctx, &computed.interface.libraries),
         include: store_items(query.ctx, &computed.interface.include),
         exclude: store_items(query.ctx, &computed.interface.exclude),
+        shared_deps: store_items(query.ctx, &computed.interface.shared_deps),
         had_head_sensitive: computed.sensitivity.head,
         had_context_sensitive: computed.sensitivity.context,
         had_link_language_sensitive: computed.sensitivity.link_language,
@@ -1846,6 +1856,22 @@ fn compute_interface<'i>(
     owner: &Target,
     head: &Target,
 ) -> ComputedInterface<'i> {
+    let mut sensitivity = Sensitivity::default();
+    let direct = |sensitivity: &mut Sensitivity, property| {
+        let evaluated = provenanced_items(query, owner, head, property);
+        sensitivity.head |= evaluated.sensitivity.head;
+        sensitivity.context |= evaluated.sensitivity.context;
+        sensitivity.link_language |= evaluated.sensitivity.link_language;
+        evaluated.items
+    };
+    // cmGeneratorTarget::GetImportLinkInterface expands the direct entries
+    // before the libraries; ComputeLinkInterfaceLibraries after them.
+    let mut early_direct = owner.imported.then(|| {
+        (
+            direct(&mut sensitivity, "INTERFACE_LINK_LIBRARIES_DIRECT"),
+            direct(&mut sensitivity, "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE"),
+        )
+    });
     let (value, property) = match owner.props.get("INTERFACE_LINK_LIBRARIES") {
         Some(value) => (Some(value), "INTERFACE_LINK_LIBRARIES"),
         None => (
@@ -1855,7 +1881,6 @@ fn compute_interface<'i>(
             "IMPORTED_LINK_INTERFACE_LIBRARIES",
         ),
     };
-    let mut sensitivity = Sensitivity::default();
     let (mut libraries, library_sensitivity) = if property == "INTERFACE_LINK_LIBRARIES" {
         let evaluated = provenanced_items(query, owner, head, property);
         (evaluated.items, evaluated.sensitivity)
@@ -1876,24 +1901,29 @@ fn compute_interface<'i>(
         item.target
             .is_none_or(|target| !std::ptr::eq(target, owner))
     });
-    let include = provenanced_items(query, owner, head, "INTERFACE_LINK_LIBRARIES_DIRECT");
-    sensitivity.head |= include.sensitivity.head;
-    sensitivity.context |= include.sensitivity.context;
-    sensitivity.link_language |= include.sensitivity.link_language;
-    let exclude = provenanced_items(
-        query,
-        owner,
-        head,
-        "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE",
-    );
-    sensitivity.head |= exclude.sensitivity.head;
-    sensitivity.context |= exclude.sensitivity.context;
-    sensitivity.link_language |= exclude.sensitivity.link_language;
+    let (include, exclude) = match early_direct.take() {
+        Some(direct) => direct,
+        None => (
+            direct(&mut sensitivity, "INTERFACE_LINK_LIBRARIES_DIRECT"),
+            direct(&mut sensitivity, "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE"),
+        ),
+    };
+    // The imported target's SharedDeps, looked up (with an empty backtrace)
+    // each time its link interface is computed.
+    let shared_deps = target::import_info(owner, query.config)
+        .map(|info| info.shared_deps)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            let mut directory = owner.makefile;
+            plain_items_bt(query, owner, value, &[], &mut directory, None, true)
+        })
+        .unwrap_or_default();
     ComputedInterface {
         interface: Interface {
             libraries,
-            include: include.items,
-            exclude: exclude.items,
+            include,
+            exclude,
+            shared_deps,
             sensitivity,
         },
         sensitivity,
