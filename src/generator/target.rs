@@ -1624,7 +1624,6 @@ fn resolve_source(
     property: &impl Fn(&str, &str) -> Option<String>,
 ) -> Option<(String, bool)> {
     let makefile = target.makefile;
-    let mf = &ctx.interp.makefiles[makefile];
     let sf = crate::commands::target::find_source(ctx.interp, makefile, source);
     let query_location = crate::state::SourceFileLocation::new(ctx.interp, makefile, source);
     let mut location = sf.map_or_else(|| query_location.clone(), |sf| sf.location.clone());
@@ -1642,14 +1641,64 @@ fn resolve_source(
             location.ambiguous_extension = false;
         }
     }
-    let lpath = location.path();
-
     // GetIsGenerated(CheckScope::GlobalAndLocal): the generated flag or the
     // locally stored GENERATED property (a value stored before CMP0118 /
     // CMP0163 became NEW still counts).
     let is_generated = sf.is_some_and(|sf| sf.generated)
         || is_on_opt(sf.and_then(|sf| sf.props.get("GENERATED")))
         || is_on_opt(property(source, "GENERATED").as_deref());
+    // cmSourceFile::FindFullPathFailed belongs to the cmSourceFile.
+    let key = sf.map_or_else(
+        || format!("{makefile}:{source}"),
+        |sf| format!("{:p}", std::ptr::from_ref(sf)),
+    );
+    find_full_path(
+        ctx,
+        makefile,
+        &location,
+        is_generated,
+        source,
+        &key,
+        backtrace,
+    )
+}
+
+/// `cmSourceFile::ResolveFullPath` for a source file stored in directory
+/// `makefile` (`cmMakefile::GetSourceFiles`): its full path, or "" after
+/// reporting it missing in the directory's context.
+pub(crate) fn resolve_stored_source(
+    ctx: &GenCtx,
+    makefile: usize,
+    sf: &crate::state::SourceFile,
+) -> String {
+    let is_generated = sf.generated || is_on_opt(sf.props.get("GENERATED"));
+    let key = format!("{:p}", std::ptr::from_ref(sf));
+    find_full_path(
+        ctx,
+        makefile,
+        &sf.location,
+        is_generated,
+        &sf.location.name,
+        &key,
+        &directory_backtrace(ctx, makefile),
+    )
+    .map(|(path, _)| path)
+    .unwrap_or_default()
+}
+
+/// `cmSourceFile::FindFullPath` for `location` in directory `makefile`.
+/// A failure is reported once per `key` (the cmSourceFile).
+fn find_full_path(
+    ctx: &GenCtx,
+    makefile: usize,
+    location: &crate::state::SourceFileLocation,
+    is_generated: bool,
+    source: &str,
+    key: &str,
+    backtrace: &[Frame],
+) -> Option<(String, bool)> {
+    let mf = &ctx.interp.makefiles[makefile];
+    let lpath = location.path();
     if is_generated {
         // DirectoryUseBinary for ambiguous directories.
         let mut loc = location.clone();
@@ -1718,13 +1767,12 @@ fn resolve_source(
     // cmSourceFile::FindFullPathFailed: the failure is reported only once
     // per source for the whole generation, even though resolution runs in
     // several passes (trace, missing-sources check, ninja write).
-    let key = format!("{makefile}:{source}");
     if ctx
         .interp
         .ext
         .reported_missing_sources
         .borrow_mut()
-        .insert(key)
+        .insert(key.to_owned())
     {
         ctx.error(backtrace.to_vec(), error);
     }

@@ -24,16 +24,39 @@ fn build_make_command(s: &Shared, make: &str, makefile: &str, target: &str) -> S
 }
 
 /// `cmExtraSublimeTextGenerator::AppendTarget`. The source-file flag map
-/// upstream computes is never emitted, so it is not reproduced here.
+/// it computes is never written, but computing it reports diagnostics.
 fn append_target(
     s: &Shared,
     out: &mut String,
     target_name: &str,
     dir: usize,
-    _target: Option<&Target>,
+    target: Option<&Target>,
     make: &str,
     first_target: bool,
 ) {
+    if let Some(target) = target {
+        let config = s.var_safe(dir, "CMAKE_BUILD_TYPE");
+        for source in s.target_sources(target, &config).iter() {
+            let properties = crate::commands::target::find_known_source(
+                s.ctx.interp,
+                target.makefile,
+                &source.path,
+            )
+            .map(|index| {
+                s.ctx.interp.ext.sources[&target.makefile][index]
+                    .props
+                    .clone()
+            })
+            .unwrap_or_default();
+            crate::generator::flags::evaluate_extra_object_flags(
+                s.ctx,
+                target,
+                &config,
+                source,
+                &properties,
+            );
+        }
+    }
     let makefile_name = if s.var_safe(0, "CMAKE_GENERATOR") == "Ninja" {
         "build.ninja"
     } else {

@@ -1,11 +1,12 @@
 //! `cmExtraKateGenerator`: `.kateproject` files.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::{GeneratorTarget, Shared, file_exists};
 use crate::generator::ctx::GenCtx;
 use crate::generator::ninja::GlobalTarget;
 use crate::state::TargetKind;
+use crate::util;
 
 /// `cmExtraKateGenerator::GetPathBasename`.
 fn path_basename(path: &str) -> &str {
@@ -100,35 +101,34 @@ fn generate_files_string(s: &Shared, dir: usize) -> String {
                 files.insert(list_file.clone());
             }
         }
-        for sf in s.ctx.interp.ext.sources.get(&d).into_iter().flatten() {
-            if sf.generated {
-                continue;
-            }
-            // sf->ResolveFullPath(): location directory + name, relative
-            // to the directory's source dir when not absolute.
-            let full = if sf.location.directory.starts_with('/') {
-                format!("{}/{}", sf.location.directory, sf.location.name)
-            } else if sf.location.directory.is_empty() {
-                format!("{}/{}", s.source_dir(d), sf.location.name)
-            } else {
-                format!(
-                    "{}/{}/{}",
-                    s.source_dir(d),
-                    sf.location.directory,
-                    sf.location.name
-                )
-            };
-            files.insert(full);
-        }
-        // Generation also made cmSourceFiles of this directory from every
+        // Generation made cmSourceFiles of this directory from every
         // evaluated source entry (generator expressions, INTERFACE_SOURCES,
-        // file sets) through cmMakefile::GetOrCreateSource.
+        // file sets) through cmMakefile::GetOrCreateSource, and resolving
+        // them marked those in the global generated-file registry
+        // (CMP0118/CMP0163) as generated.
         let build_type = s.build_type(d);
+        let mut generated = HashSet::new();
         for target in s.targets(d) {
             for sf in s.target_sources(target, &build_type).iter() {
-                if !sf.generated {
+                if sf.generated {
+                    // Object files of object libraries are their own
+                    // generated cmSourceFiles (cmMakefile::AddTargetObject).
+                    if sf.object_library.is_none() {
+                        generated.insert(sf.path.clone());
+                    }
+                } else {
                     files.insert(sf.path.clone());
                 }
+            }
+        }
+        for sf in s.ctx.interp.ext.sources.get(&d).into_iter().flatten() {
+            // cmSourceFile::GetIsGenerated(CheckScope::GlobalAndLocal).
+            if sf.generated || sf.props.get("GENERATED").is_some_and(util::is_on) {
+                continue;
+            }
+            let full = crate::generator::target::resolve_stored_source(s.ctx, d, sf);
+            if !generated.contains(&full) {
+                files.insert(full);
             }
         }
     }

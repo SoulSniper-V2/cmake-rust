@@ -1093,6 +1093,8 @@ impl ProgressGraph {
     }
 }
 
+type SourceFlagsCache = HashMap<(String, String, String), std::rc::Rc<flags::SourceRuleFlags>>;
+
 pub struct MakefileGenerator<'a> {
     ctx: &'a GenCtx<'a>,
     progress: Vec<(String, TargetProgress)>,
@@ -1113,6 +1115,10 @@ pub struct MakefileGenerator<'a> {
     /// and `IncludesByLanguage`: per target, configuration, language and
     /// architecture.
     target_vars: std::cell::RefCell<TargetVarsCache>,
+    /// `cmMakefileTargetGenerator::WriteObjectBuildFile` evaluates each
+    /// object's source properties once (per target, configuration and
+    /// source) for its rules and its `flags.make` comments.
+    source_flags: std::cell::RefCell<SourceFlagsCache>,
     /// Single-config directories whose `CMAKE_BUILD_TYPE` differs from the
     /// top directory's, with the context their local generator uses.
     directory_views: &'a [(usize, GenCtx<'a>)],
@@ -1146,6 +1152,7 @@ impl<'a> MakefileGenerator<'a> {
             target_order: None,
             progress_graph: std::cell::RefCell::new(None),
             target_vars: std::cell::RefCell::default(),
+            source_flags: std::cell::RefCell::default(),
             directory_views,
         }
     }
@@ -2330,14 +2337,46 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             .unwrap_or_default()
     }
 
+    /// The object's evaluated source properties (`flags::source_rule_flags`),
+    /// computed once.
+    fn source_rule_flags(
+        &self,
+        target: &Target,
+        config: &str,
+        source: &gt::SourceInfo,
+        properties: &crate::props::Props,
+    ) -> std::rc::Rc<flags::SourceRuleFlags> {
+        let key = (
+            self.ctx.target_key(target),
+            config.to_owned(),
+            source.path.clone(),
+        );
+        if let Some(found) = self.source_flags.borrow().get(&key) {
+            return found.clone();
+        }
+        let computed = std::rc::Rc::new(flags::source_rule_flags(
+            self.ctx, target, config, source, properties,
+        ));
+        self.source_flags.borrow_mut().insert(key, computed.clone());
+        computed
+    }
+
     fn object_defines_var(
         &self,
         target: &Target,
         source: &gt::SourceInfo,
         properties: &crate::props::Props,
     ) -> String {
-        let extra =
-            flags::source_define_flags(self.ctx, target, &self.ctx.config, source, properties);
+        let config = &self.ctx.config;
+        let rule_flags = self.source_rule_flags(target, config, source, properties);
+        let extra = flags::source_define_flags(
+            self.ctx,
+            target,
+            config,
+            source,
+            rule_flags.custom_defines.as_deref(),
+            rule_flags.custom_config_defines.as_deref(),
+        );
         let base = format!("$({}_DEFINES)", source.language);
         if extra.is_empty() {
             base
@@ -2352,8 +2391,15 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         source: &gt::SourceInfo,
         properties: &crate::props::Props,
     ) -> String {
-        let extra =
-            flags::source_include_flags(self.ctx, target, &self.ctx.config, source, properties);
+        let config = &self.ctx.config;
+        let rule_flags = self.source_rule_flags(target, config, source, properties);
+        let extra = flags::source_include_flags(
+            self.ctx,
+            target,
+            config,
+            source,
+            rule_flags.custom_includes.as_deref(),
+        );
         let base = format!("$({}_INCLUDES)", source.language);
         if extra.is_empty() {
             base
@@ -2368,11 +2414,10 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         source: &gt::SourceInfo,
         properties: &crate::props::Props,
     ) -> String {
-        let rule_flags =
-            flags::source_rule_flags(self.ctx, target, &self.ctx.config, source, properties);
+        let rule_flags = self.source_rule_flags(target, &self.ctx.config, source, properties);
         let mut parts = Vec::new();
         if !rule_flags.before_language.is_empty() {
-            parts.push(rule_flags.before_language);
+            parts.push(rule_flags.before_language.clone());
         }
         let mut filter_arch = String::new();
         for arch in super::pch::pch_archs(self.ctx, target, &self.ctx.config, &source.language) {
@@ -2385,7 +2430,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         }
         parts.push(format!("$({}_FLAGS{filter_arch})", source.language));
         if !rule_flags.after_language.is_empty() {
-            parts.push(rule_flags.after_language);
+            parts.push(rule_flags.after_language.clone());
         }
         parts.join(" ")
     }
@@ -4009,33 +4054,32 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
             .filter(|source| source.kind == SourceKind::ObjectSource)
         {
             let properties = self.source_props(target, &source.path);
-            let rule_flags =
-                flags::source_rule_flags(self.ctx, target, &config, source, &properties);
+            let rule_flags = self.source_rule_flags(target, &config, source, &properties);
             let obj_rel_cur = format!(
                 "{}/{}",
                 maybe_relative_cur(self.ctx, dir, &support),
                 source.object_name
             );
             let obj_rel_top = format!("{rel_home}{obj_rel_cur}");
-            if let Some(value) = rule_flags.custom_flags {
+            if let Some(value) = &rule_flags.custom_flags {
                 let _ = writeln!(out, "# Custom flags: {obj_rel_top}_FLAGS = {value}\n");
             }
-            if let Some(value) = rule_flags.custom_options {
+            if let Some(value) = &rule_flags.custom_options {
                 let _ = writeln!(out, "# Custom options: {obj_rel_top}_OPTIONS = {value}\n");
             }
-            if let Some(value) = rule_flags.pch_options {
+            if let Some(value) = &rule_flags.pch_options {
                 let _ = writeln!(out, "# PCH options: {obj_rel_top}_OPTIONS = {value}\n");
             }
-            if let Some(value) = rule_flags.custom_includes {
+            if let Some(value) = &rule_flags.custom_includes {
                 let _ = writeln!(
                     out,
                     "# Custom include directories: {obj_rel_top}_INCLUDE_DIRECTORIES = {value}\n"
                 );
             }
-            if let Some(value) = rule_flags.custom_defines {
+            if let Some(value) = &rule_flags.custom_defines {
                 let _ = writeln!(out, "# Custom defines: {obj_rel_top}_DEFINES = {value}\n");
             }
-            if let Some(value) = rule_flags.custom_config_defines {
+            if let Some(value) = &rule_flags.custom_config_defines {
                 let upper = self.ctx.config.to_ascii_uppercase();
                 let _ = writeln!(
                     out,

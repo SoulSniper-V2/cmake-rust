@@ -16,9 +16,9 @@ pub(crate) use compile::{
 };
 pub(crate) use compile::{FlagCls, classified_flags_for_source};
 pub use compile::{
-    compile_target_vars, compile_target_vars_for_arch, compile_vars_with_source_props,
-    source_define_flags, source_include_flags, source_rule_flags, target_compile_defines,
-    visual_studio_compile_flags,
+    SourceRuleFlags, compile_target_vars, compile_target_vars_for_arch,
+    compile_vars_with_source_props, evaluate_extra_object_flags, source_define_flags,
+    source_include_flags, source_rule_flags, target_compile_defines, visual_studio_compile_flags,
 };
 pub(super) use compile::{fortran_module_dir, fortran_preprocess, fortran_source_include};
 pub use link::{

@@ -65,14 +65,18 @@ pub fn compile_target_vars_for_arch(
         object_library: None,
         backtrace: Vec::new(),
     };
+    // cmMakefileTargetGenerator::WriteTargetLanguageFlags computes the
+    // defines, the includes, then the flags.
+    let defines = defines(&inputs, &Props::default())
+        .trim_matches(cmake_space)
+        .to_owned();
+    let includes = includes(&inputs, &dummy, &Props::default());
     let flags = target_flags(&inputs, filter_arch);
     CompileVars {
         flags_untrimmed: flags.clone(),
         flags: flags.trim_matches(cmake_space).to_owned(),
-        defines: defines(&inputs, &Props::default())
-            .trim_matches(cmake_space)
-            .to_owned(),
-        includes: includes(&inputs, &dummy, &Props::default()),
+        defines,
+        includes,
     }
 }
 
@@ -330,12 +334,14 @@ pub fn compile_vars_with_source_props(
     result
 }
 
+/// The include flags of an object's evaluated `INCLUDE_DIRECTORIES` source
+/// property (`SourceRuleFlags::custom_includes`).
 pub fn source_include_flags(
     ctx: &GenCtx,
     target: &Target,
     config: &str,
     source: &SourceInfo,
-    properties: &Props,
+    evaluated: Option<&str>,
 ) -> String {
     let inputs = Flags {
         ctx,
@@ -346,8 +352,8 @@ pub fn source_include_flags(
     let system = system_include_dirs(&inputs);
     let mut source_dirs = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(value) = properties.get("INCLUDE_DIRECTORIES") {
-        for dir in expand_list(&inputs.eval(value), false) {
+    if let Some(value) = evaluated {
+        for dir in expand_list(value, false) {
             if !crate::util::is_full_path(&dir) {
                 let name = Path::new(&source.path)
                     .file_name()
@@ -367,12 +373,16 @@ pub fn source_include_flags(
     include_flags(&inputs, &source_dirs, &system)
 }
 
+/// The define flags of an object's evaluated `COMPILE_DEFINITIONS` and
+/// `COMPILE_DEFINITIONS_<CONFIG>` source properties
+/// (`SourceRuleFlags::custom_defines` and `custom_config_defines`).
 pub fn source_define_flags(
     ctx: &GenCtx,
     target: &Target,
     config: &str,
     source: &SourceInfo,
-    properties: &Props,
+    defines: Option<&str>,
+    config_defines: Option<&str>,
 ) -> String {
     let inputs = Flags {
         ctx,
@@ -385,15 +395,62 @@ pub fn source_define_flags(
         names.push(format!("CMAKE_INTDIR=\"{}\"", inputs.config));
     }
     names.extend(
-        [
-            "COMPILE_DEFINITIONS".to_owned(),
-            format!("COMPILE_DEFINITIONS_{}", inputs.config.to_ascii_uppercase()),
-        ]
-        .iter()
-        .filter_map(|name| properties.get(name))
-        .flat_map(|value| expand_list(&inputs.eval(value), false)),
+        [defines, config_defines]
+            .into_iter()
+            .flatten()
+            .flat_map(|value| expand_list(value, false)),
     );
     render_defines(&inputs, &[names])
+}
+
+/// The diagnostics of `cmExtraSublimeTextGenerator::ComputeFlagsForObject`,
+/// `ComputeDefines` and `ComputeIncludes` for one source of `target`.
+/// Their flags are never written, but every call repeats
+/// `cmLocalGenerator::AddCompileOptions`'s standard check and evaluates the
+/// source's properties afresh; the target-level values are cached.
+pub fn evaluate_extra_object_flags(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    source: &SourceInfo,
+    properties: &Props,
+) {
+    let mut source = source.clone();
+    if source.language.is_empty() {
+        source.language = "C".to_owned();
+    }
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang: &source.language,
+    };
+    // GetTargetCompileFlags -> AddCompileOptions.
+    max_language_standards_hold(&inputs, false);
+    for name in ["COMPILE_FLAGS", "COMPILE_OPTIONS"] {
+        if let Some(value) = properties.get(name) {
+            inputs.eval(value);
+        }
+    }
+    let config_define = format!("COMPILE_DEFINITIONS_{}", config.to_ascii_uppercase());
+    let defines = properties
+        .get("COMPILE_DEFINITIONS")
+        .map(|value| inputs.eval(value));
+    let config_defines = properties
+        .get(&config_define)
+        .map(|value| inputs.eval(value));
+    source_define_flags(
+        ctx,
+        target,
+        config,
+        &source,
+        defines.as_deref(),
+        config_defines.as_deref(),
+    );
+    let includes = properties
+        .get("INCLUDE_DIRECTORIES")
+        .map(|value| inputs.eval(value));
+    source_include_flags(ctx, target, config, &source, includes.as_deref());
 }
 
 pub(crate) fn fortran_preprocess(target: &Target, source: &Props) -> Option<bool> {
@@ -670,7 +727,7 @@ fn append_compile_options_tail(flags: &mut String, inputs: &Flags<'_, '_>) {
         append(flags, raw);
         append_options(flags, options);
     }
-    if !max_language_standards_hold(inputs) {
+    if !max_language_standards_hold(inputs, true) {
         return;
     }
     // cmLocalGenerator::AddCompileOptions honours --compile-no-warning-as-error.
@@ -684,7 +741,9 @@ fn append_compile_options_tail(flags: &mut String, inputs: &Flags<'_, '_>) {
 /// `cmLocalGenerator::AddCompileOptions`: the standard a target's compile
 /// features resolve to may not exceed the one `$<COMPILE_FEATURES>` saw while
 /// its link implementation was computed.
-fn max_language_standards_hold(inputs: &Flags<'_, '_>) -> bool {
+/// With `once`, the generators' cached flag computation reports each
+/// violation once per configuration and language.
+fn max_language_standards_hold(inputs: &Flags<'_, '_>, once: bool) -> bool {
     let ctx = inputs.ctx;
     let key = ctx.target_key(inputs.target);
     for lang in ["C", "CUDA", "CXX", "HIP", "OBJC", "OBJCXX"] {
@@ -718,6 +777,7 @@ fn max_language_standards_hold(inputs: &Flags<'_, '_>) -> bool {
             inputs.config
         );
         if later
+            && once
             && ctx
                 .memo
                 .borrow_mut()
@@ -854,7 +914,6 @@ fn defines(inputs: &Flags<'_, '_>, properties: &Props) -> String {
 }
 
 fn defines_impl(inputs: &Flags<'_, '_>, properties: &Props, intdir: bool) -> String {
-    let direct = target_define_names(inputs);
     // CMP0043's OLD behavior was removed. Target and directory per-config
     // definitions are ignored, but Ninja still reads per-config source defs.
     // cmNinjaTargetGenerator::ComputeDefines: multi-config generators
@@ -872,6 +931,9 @@ fn defines_impl(inputs: &Flags<'_, '_>, properties: &Props, intdir: bool) -> Str
         .filter_map(|name| properties.get(name))
         .flat_map(|value| expand_list(&inputs.eval(value), false)),
     );
+    // The source properties are evaluated before the target's definitions
+    // (cmCommonTargetGenerator::GetDefines), which still come first.
+    let direct = target_define_names(inputs);
     render_defines(inputs, &[direct, source])
 }
 
