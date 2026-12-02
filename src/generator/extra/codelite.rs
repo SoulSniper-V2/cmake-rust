@@ -265,7 +265,7 @@ fn create_project_source_entries(
     }
     let mut relapath = String::new();
     if !output_path.is_empty() {
-        relapath = relative_path(project_path, &output_path);
+        relapath = s.system_relative_path(project_path, &output_path);
         xml.attribute("OutputFile", &format!("{relapath}/$(ProjectName)"));
     } else {
         xml.attribute("OutputFile", "$(IntermediateDirectory)/$(ProjectName)");
@@ -439,7 +439,7 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
                 let output_dir = s.binary_dir(dir);
                 let filename = format!("{output_dir}/{}.project", target.name);
                 project_names.push(target.name.clone());
-                let relafilename = relative_path(&workspace_path, &filename);
+                let relafilename = s.system_relative_path(&workspace_path, &filename);
                 let mut visualname = target.name.clone();
                 match target.kind {
                     TargetKind::SharedLibrary
@@ -478,7 +478,7 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
             let output_dir = s.binary_dir(dir);
             let project_name = s.project_name(dir);
             project_names.push(project_name.clone());
-            let filename = relative_path(
+            let filename = s.system_relative_path(
                 &workspace_path,
                 &format!("{output_dir}/{project_name}.project"),
             );

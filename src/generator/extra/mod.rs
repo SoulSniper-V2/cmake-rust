@@ -375,6 +375,23 @@ impl<'a> Shared<'a> {
         format!("{}/{}.dir", self.object_output_root(dir), target.name)
     }
 
+    /// `cmSystemTools::RelativePath(local, remote)`: both must be full
+    /// paths, or a bare `CMake Error:` is reported (the result is still
+    /// computed).
+    pub fn system_relative_path(&self, local: &str, remote: &str) -> String {
+        if !util::is_full_path(local) {
+            self.ctx.system_error(format!(
+                "RelativePath must be passed a full path to local: {local}"
+            ));
+        }
+        if !util::is_full_path(remote) {
+            self.ctx.system_error(format!(
+                "RelativePath must be passed a full path to remote: {remote}"
+            ));
+        }
+        relative_path(local, remote)
+    }
+
     /// `lg->MaybeRelativeToTopBinDir(path)`: `path` relative to the top
     /// binary dir when it is underneath it.
     pub fn maybe_relative_to_top_bin_dir(&self, path: &str) -> String {

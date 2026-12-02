@@ -5,8 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::xml::XmlWriter;
 use super::{
     HEADER_EXTENSIONS, Shared, file_exists, filename_name, filename_path,
-    filename_without_extension, is_c_like_source_extension, relative_path, source_extension,
-    write_file,
+    filename_without_extension, is_c_like_source_extension, source_extension, write_file,
 };
 use crate::generator::ctx::GenCtx;
 use crate::generator::ninja::GlobalTarget;
@@ -353,7 +352,7 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
                 }
                 // `it.second[0]->GetSourceDirectory()`: the top-level source
                 // directory, also for a sub-project.
-                let relative = relative_path(s.home_source(), list_file);
+                let relative = s.system_relative_path(s.home_source(), list_file);
                 // cmSystemTools::SplitPath: a leading empty root component.
                 let mut split: Vec<String> = vec![String::new()];
                 split.extend(relative.split('/').map(str::to_owned));
@@ -495,7 +494,7 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
                         is_c_file = is_c_like_source_extension(source_extension(&src.path));
                     }
                     let full_path = src.path.clone();
-                    let relative = relative_path(s.home_source(), &full_path);
+                    let relative = s.system_relative_path(s.home_source(), &full_path);
                     if s.var(dir, "CMAKE_CODEBLOCKS_EXCLUDE_EXTERNAL_FILES")
                         .is_some_and(|v| util::is_on(&v))
                         && relative.contains("..")

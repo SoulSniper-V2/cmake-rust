@@ -1,6 +1,6 @@
 //! `cmExtraSublimeTextGenerator`: `<project>.sublime-project` files.
 
-use super::{Shared, relative_path, write_file};
+use super::{Shared, write_file};
 use crate::generator::ctx::GenCtx;
 use crate::generator::ninja::GlobalTarget;
 use crate::state::{Target, TargetKind};
@@ -123,12 +123,12 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
         out.push_str("{\n\t\"folders\":\n\t[\n\t");
         // `lgs[0]->GetBinaryDirectory()` / `GetSourceDirectory()` are the
         // top-level directories, also for a sub-project's file.
-        let source_root_relative = relative_path(s.home_binary(), s.home_source());
+        let source_root_relative = s.system_relative_path(s.home_binary(), s.home_source());
         if !source_root_relative.is_empty() {
             out.push_str("\t{\n\t\t\t\"path\": \"");
             out.push_str(&source_root_relative);
             out.push('"');
-            let output_relative = relative_path(s.home_source(), s.home_binary());
+            let output_relative = s.system_relative_path(s.home_source(), s.home_binary());
             if !output_relative.is_empty()
                 && (output_relative.len() < 3 || !output_relative.starts_with("../"))
                 && exclude_build_folder
