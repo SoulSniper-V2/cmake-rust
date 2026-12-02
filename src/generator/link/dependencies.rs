@@ -47,10 +47,21 @@ pub(super) fn compute<'i>(query: &Query<'_, 'i>, head: &Target) -> Ordered<'i> {
             && !item.is_empty()
             && !value.is_empty()
         {
-            overrides.insert(item.to_owned(), query.eval(value, head, head, key));
+            // cmComputeLinkDepends names the DAG checker property
+            // LINK_LIBRARY_OVERRIDE for each per-item override too.
+            overrides.insert(
+                item.to_owned(),
+                query.eval(value, head, head, "LINK_LIBRARY_OVERRIDE"),
+            );
         }
     }
-    let combined = query.property(head, head, "LINK_LIBRARY_OVERRIDE");
+    // The global override is evaluated, and its DAG checker constructed,
+    // only when the property is set.
+    let combined = head
+        .props
+        .get("LINK_LIBRARY_OVERRIDE")
+        .map(|raw| query.eval(raw, head, head, "LINK_LIBRARY_OVERRIDE"))
+        .unwrap_or_default();
     let mut combined = combined.split(',').filter(|item| !item.is_empty());
     if let Some(feature) = combined.next() {
         for name in combined {
