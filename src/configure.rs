@@ -815,6 +815,20 @@ pub fn run_configure(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let generate_profile = project_profile_entry(options, "generate");
     let clock = instrumentation.timer();
     let code = crate::generator::generate(interp, options);
+    // Cache entries the generators added were saved with the cache.
+    let entries = interp.ext.generate_cache_entries.take();
+    if !entries.is_empty() {
+        for (name, value) in &entries {
+            interp.cache.add(
+                name,
+                Some(value),
+                Some(name),
+                crate::cache::CacheType::String,
+            );
+        }
+        let binary = options.binary_dir.clone();
+        save_cache(interp, &binary);
+    }
     instrumentation.write_snippet("generate", &options.command_args, clock, code);
     if let Some(api) = &mut file_api {
         let index_for = if code != 0 {
@@ -1198,6 +1212,18 @@ fn actual_configure(
         Ok(verify) => interp.ext.glob_verify = verify,
         Err(message) => system_error(Some(interp), &message),
     }
+    save_cache(interp, &binary);
+    if interp.error {
+        if let Some(api) = file_api {
+            api.write_replies(interp, crate::fileapi::IndexFor::FailedConfigure);
+        }
+        return -1;
+    }
+    0
+}
+
+/// `cmake::SaveCache` -> `cmCacheManager::SaveCache` for `binary`.
+fn save_cache(interp: &mut Interp, binary: &str) {
     // `cmCacheManager::OutputNewlineTruncationWarning` issues the
     // messenger warning while saving the cache.
     let newline_keys: Vec<String> = interp
@@ -1217,20 +1243,13 @@ fn actual_configure(
     let command = interp.cmake_command.clone();
     if let Err(error) = interp
         .cache
-        .save(std::path::Path::new(&binary), &command, version)
+        .save(std::path::Path::new(binary), &command, version)
     {
         system_error(
             Some(interp),
             &format!("Unable to open cache file for save. {binary}/CMakeCache.txt: {error}"),
         );
     }
-    if interp.error {
-        if let Some(api) = file_api {
-            api.write_replies(interp, crate::fileapi::IndexFor::FailedConfigure);
-        }
-        return -1;
-    }
-    0
 }
 
 fn same_file(lhs: &str, rhs: &str) -> bool {

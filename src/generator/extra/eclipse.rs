@@ -628,31 +628,46 @@ impl<'a, 'b> Eclipse<'a, 'b> {
         write_generated_file(&filename, &xml.out);
     }
 
-    /// `cmExtraEclipseCDT4Generator::AddEnvVar`.  The upstream version
-    /// additionally writes a `CMAKE_ECLIPSE_ENVVAR_<name>` cache entry and
-    /// saves the cache; that cache mutation is not possible here (the
-    /// generation context is read-only), so only the value selection is
-    /// mirrored.
+    /// `cmExtraEclipseCDT4Generator::AddEnvVar`.  An environment value the
+    /// cache does not hold yet becomes the `CMAKE_ECLIPSE_ENVVAR_<name>`
+    /// STRING cache entry, saved with the cache.
     fn add_env_var(&self, out: &mut String, env_var: &str) {
         let s = self.s;
         let env_var_value = std::env::var_os(env_var).map(|v| v.to_string_lossy().into_owned());
+        let cache_entry_name = format!("CMAKE_ECLIPSE_ENVVAR_{env_var}");
         let cache_value = s
             .ctx
             .interp
             .cache
-            .value(&format!("CMAKE_ECLIPSE_ENVVAR_{env_var}"))
+            .value(&cache_entry_name)
             .map(str::to_owned);
+        let store = |value: &str| {
+            s.ctx
+                .interp
+                .ext
+                .generate_cache_entries
+                .borrow_mut()
+                .push((cache_entry_name.clone(), value.to_owned()));
+        };
 
         // now we have both, decide which one to use
         let value_to_use = match (env_var_value, cache_value) {
             (None, None) => String::new(),
-            (Some(env), None) => env,
+            (Some(env), None) => {
+                store(&env);
+                env
+            }
             (None, Some(cache)) => cache,
             (Some(env), Some(cache)) => {
                 // It is both in the cache and in the env.
                 // Use the version from the env. except if the value from the
                 // env is completely contained in the value from the cache.
-                if cache.contains(&env) { cache } else { env }
+                if cache.contains(&env) {
+                    cache
+                } else {
+                    store(&env);
+                    env
+                }
             }
         };
 

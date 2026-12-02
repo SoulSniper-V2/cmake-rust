@@ -534,6 +534,11 @@ pub struct Ext {
     /// `CreateFileGenerateOutputs` and read by `TraceDependencies` to
     /// reject dependency loops.
     pub filename_target_depends: BTreeMap<String, BTreeSet<String>>,
+    /// Cache entries the generators add while generating
+    /// (`cmMakefile::AddCacheDefinition` + `cmake::SaveCache`, e.g. Eclipse's
+    /// `CMAKE_ECLIPSE_ENVVAR_<name>`): (name, value), applied and saved once
+    /// generation returns.
+    pub generate_cache_entries: std::cell::RefCell<Vec<(String, String)>>,
     /// `cmSourceFile::FindFullPathFailed`: full path resolution failures
     /// are reported only once per source across the whole generation.
     pub reported_missing_sources: std::cell::RefCell<BTreeSet<String>>,
