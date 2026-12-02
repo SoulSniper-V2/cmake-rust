@@ -88,14 +88,14 @@ pub(super) fn mode(permission: &str) -> Option<u32> {
     })
 }
 
+/// `cmSystemTools::MakeDirectory` -> `SystemTools::MakeDirectory`: each
+/// parent is created ignoring errors and only the final component's error
+/// is reported (a dangling symlink parent gives ENOENT, not EEXIST).
 pub(super) fn mkdir(path: &str) -> io::Result<()> {
     if path.is_empty() {
         return Ok(());
     }
-    if fs::metadata(path).is_ok_and(|m| !m.is_dir()) {
-        return Err(crate::platform::errno_error(libc::EEXIST));
-    }
-    fs::create_dir_all(path)
+    crate::kwsys_copy::make_directory(path)
 }
 
 /// Bytes as written through a C/C++ text stream. Windows text mode expands
