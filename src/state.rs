@@ -534,6 +534,10 @@ pub struct Ext {
     /// `CreateFileGenerateOutputs` and read by `TraceDependencies` to
     /// reject dependency loops.
     pub filename_target_depends: BTreeMap<String, BTreeSet<String>>,
+    /// `cmGeneratorTarget::LanguageStandardMap`, keyed by target, config and
+    /// language: filled as each target's compile features are computed and
+    /// read by every later generation-time consumer, the File API included.
+    pub language_standards: std::cell::RefCell<std::collections::HashMap<String, String>>,
     /// Cache entries the generators add while generating
     /// (`cmMakefile::AddCacheDefinition` + `cmake::SaveCache`, e.g. Eclipse's
     /// `CMAKE_ECLIPSE_ENVVAR_<name>`): (name, value), applied and saved once

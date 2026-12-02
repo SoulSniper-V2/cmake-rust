@@ -74,7 +74,11 @@ pub(in crate::generator) fn record_language_standards(ctx: &GenCtx, target: &Tar
             recorded.push((language_standard_key(ctx, target, config, lang), standard));
         }
     }
-    ctx.memo.borrow_mut().extend(recorded);
+    ctx.interp
+        .ext
+        .language_standards
+        .borrow_mut()
+        .extend(recorded);
 }
 
 /// `cmGeneratorTarget::GetLanguageStandard`: the `LanguageStandardMap`
@@ -87,7 +91,9 @@ pub(in crate::generator) fn language_standard(
     config: &str,
     lang: &str,
 ) -> Option<String> {
-    ctx.memo
+    ctx.interp
+        .ext
+        .language_standards
         .borrow()
         .get(&language_standard_key(ctx, target, config, lang))
         .cloned()
