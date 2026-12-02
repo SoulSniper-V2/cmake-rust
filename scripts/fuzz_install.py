@@ -1121,6 +1121,15 @@ def snapshot_manifests(build: Path, norm, extra_replacements: list[tuple[bytes, 
     return out
 
 
+SOURCE_TIME = 978307200  # 2001-01-01T00:00:00Z
+
+
+def backdate_tree(src: Path) -> None:
+    for path in sorted(src.rglob("*"), reverse=True):
+        os.utime(path, (SOURCE_TIME, SOURCE_TIME), follow_symlinks=False)
+    os.utime(src, (SOURCE_TIME, SOURCE_TIME))
+
+
 def run_side(cmake: Path, src: Path, root: Path, case: dict) -> dict:
     build = root / "b"
     inst_default = root / "inst_default"
@@ -1130,6 +1139,12 @@ def run_side(cmake: Path, src: Path, root: Path, case: dict) -> dict:
     for p in (build, inst_default, inst_override, destdir, home):
         wipe(p)
     home.mkdir(parents=True)
+    # Both sides share one source tree, and file(INSTALL) treats files whose
+    # times differ by less than a second as up to date.  After a
+    # CMAKE_INSTALL_ALWAYS run (which does not copy file times) the next
+    # incremental run would depend on how long ago the tree was written, so
+    # give every source the same old time before each side runs.
+    backdate_tree(src)
 
     env = base_env(home)
     generator = case["generator"]
