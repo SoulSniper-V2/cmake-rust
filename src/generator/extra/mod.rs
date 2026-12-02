@@ -18,6 +18,14 @@ use super::target::{self, SourceInfo};
 use crate::state::Target;
 use crate::util;
 
+/// One entry of `lg->GetGeneratorTargets()`.
+#[derive(Clone, Copy)]
+pub(super) enum GeneratorTarget<'a> {
+    Target(&'a Target),
+    /// A GLOBAL_TARGET copy (`edit_cache`, `install`, ...).
+    Global(&'a str),
+}
+
 /// `cmExternalMakefileProjectGeneratorFactory` registry entry.
 pub struct ExtraGeneratorInfo {
     pub name: &'static str,
@@ -330,13 +338,37 @@ impl<'a> Shared<'a> {
             .map(str::to_owned)
     }
 
-    /// `lg->GetGeneratorTargets()`: the directory's real targets followed by
-    /// its GLOBAL_TARGET copies (names only; they have no `Target` entry).
+    /// The `Target`s of `lg->GetGeneratorTargets()`: the directory's
+    /// configured targets, then those the generator added (autogen, header
+    /// set verification, ...). Imported targets are not among them.
     pub fn targets(&self, dir: usize) -> Vec<&'a Target> {
-        let mf = &self.ctx.interp.makefiles[dir];
-        mf.targets
-            .iter()
-            .filter_map(|name| self.ctx.target(name))
+        let targets = self.ctx.directory_targets(dir);
+        targets
+            .configured
+            .into_iter()
+            .chain(targets.generated)
+            .filter(|target| !target.imported)
+            .collect()
+    }
+
+    /// `lg->GetGeneratorTargets()` in order: the configured targets, the
+    /// GLOBAL_TARGET copies (names only; they have no `Target` entry), then
+    /// the targets the generator added. Imported targets are not among them.
+    pub fn generator_targets(&self, dir: usize) -> Vec<GeneratorTarget<'a>> {
+        let targets = self.ctx.directory_targets(dir);
+        let real = |targets: Vec<&'a Target>| {
+            targets
+                .into_iter()
+                .filter(|target| !target.imported)
+                .map(GeneratorTarget::Target)
+        };
+        real(targets.configured)
+            .chain(
+                self.global_target_names(dir)
+                    .into_iter()
+                    .map(GeneratorTarget::Global),
+            )
+            .chain(real(targets.generated))
             .collect()
     }
 

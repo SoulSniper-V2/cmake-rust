@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use super::xml::XmlWriter;
-use super::{Shared, file_is_dir, filename_name, filename_path, write_file};
+use super::{GeneratorTarget, Shared, file_is_dir, filename_name, filename_path, write_file};
 use crate::cmregex::Regex;
 use crate::generator::ctx::GenCtx;
 use crate::generator::flags;
@@ -1353,12 +1353,19 @@ impl<'a, 'b> Eclipse<'a, 'b> {
             // makes them Normal targets at the end of configure, so they
             // carry the directory's INCLUDE_DIRECTORIES and the
             // CMAKE_INCLUDE_CURRENT_DIR entries too.
-            let globals: Vec<Target> = s
-                .global_target_names(dir)
-                .into_iter()
-                .map(|name| global_target(s, dir, name))
+            let entries = s.generator_targets(dir);
+            let globals: Vec<Target> = entries
+                .iter()
+                .filter_map(|entry| match entry {
+                    GeneratorTarget::Global(name) => Some(global_target(s, dir, name)),
+                    GeneratorTarget::Target(_) => None,
+                })
                 .collect();
-            let targets = s.targets(dir).into_iter().chain(globals.iter());
+            let mut globals = globals.iter();
+            let targets = entries.iter().filter_map(|entry| match entry {
+                GeneratorTarget::Target(target) => Some(*target),
+                GeneratorTarget::Global(_) => globals.next(),
+            });
             for target in targets {
                 if target.kind == TargetKind::InterfaceLibrary {
                     continue;
@@ -1417,7 +1424,18 @@ impl<'a, 'b> Eclipse<'a, 'b> {
                 subdir.clear();
             }
 
-            for target in s.targets(dir) {
+            for entry in s.generator_targets(dir) {
+                let target = match entry {
+                    GeneratorTarget::Target(target) => target,
+                    // The per-directory GLOBAL_TARGET copies (edit_cache,
+                    // rebuild_cache, install, ...) only from CMAKE_BINARY_DIR.
+                    GeneratorTarget::Global(name) => {
+                        if subdir.is_empty() {
+                            append_target(&mut xml, name, &make, &make_args, &subdir, ": ", None);
+                        }
+                        continue;
+                    }
+                };
                 let target_name = target.name.as_str();
                 match target.kind {
                     // Only add the global targets from CMAKE_BINARY_DIR,
@@ -1529,14 +1547,6 @@ impl<'a, 'b> Eclipse<'a, 'b> {
                         }
                     }
                     _ => {}
-                }
-            }
-
-            // the per-directory GLOBAL_TARGET copies (edit_cache,
-            // rebuild_cache, install, ...) — only from CMAKE_BINARY_DIR.
-            if subdir.is_empty() {
-                for name in s.global_target_names(dir) {
-                    append_target(&mut xml, name, &make, &make_args, &subdir, ": ", None);
                 }
             }
 

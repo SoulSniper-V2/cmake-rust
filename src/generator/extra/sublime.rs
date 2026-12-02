@@ -1,6 +1,6 @@
 //! `cmExtraSublimeTextGenerator`: `<project>.sublime-project` files.
 
-use super::{Shared, write_file};
+use super::{GeneratorTarget, Shared, write_file};
 use crate::generator::ctx::GenCtx;
 use crate::generator::ninja::GlobalTarget;
 use crate::state::{Target, TargetKind};
@@ -64,7 +64,17 @@ fn append_all_targets(s: &Shared, out: &mut String, lgs: &[usize], make: &str) {
         append_target(s, out, "clean", lgs[0], None, make, false);
     }
     for &dir in lgs {
-        for target in s.targets(dir) {
+        for entry in s.generator_targets(dir) {
+            let target = match entry {
+                GeneratorTarget::Target(target) => target,
+                // Only the top-level directory's global targets.
+                GeneratorTarget::Global(name) => {
+                    if s.binary_dir(dir) == s.home_binary() {
+                        append_target(s, out, name, dir, None, make, false);
+                    }
+                    continue;
+                }
+            };
             match target.kind {
                 // Only the global targets from the top-level directory
                 // (lg->GetCurrentBinaryDirectory() is the home output
@@ -93,13 +103,6 @@ fn append_all_targets(s: &Shared, out: &mut String, lgs: &[usize], make: &str) {
                     append_target(s, out, &fast, dir, Some(target), make, false);
                 }
                 _ => {}
-            }
-        }
-        // The generator's global targets (listed after the directory's own
-        // targets) get the same top-level-only filter.
-        if s.binary_dir(dir) == s.home_binary() {
-            for name in s.global_target_names(dir) {
-                append_target(s, out, name, dir, None, make, false);
             }
         }
     }

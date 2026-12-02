@@ -4,8 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::xml::XmlWriter;
 use super::{
-    HEADER_EXTENSIONS, Shared, file_exists, filename_path, filename_without_extension,
-    is_known_source_extension, relative_path, source_extension, write_file,
+    GeneratorTarget, HEADER_EXTENSIONS, Shared, file_exists, filename_path,
+    filename_without_extension, is_known_source_extension, relative_path, source_extension,
+    write_file,
 };
 use crate::generator::ctx::GenCtx;
 use crate::generator::ninja::GlobalTarget;
@@ -351,12 +352,14 @@ fn create_project_file_by_map(s: &Shared, lgs: &[usize], filename: &str) {
     let mut other_files: BTreeSet<String> = BTreeSet::new();
     let mut project_type = String::new();
     for lg in lgs {
-        for target in s.targets(*lg) {
-            project_type = collect_source_files(s, target, &mut c_files, &mut other_files);
-        }
-        // GLOBAL_TARGET copies return "" for the type, like upstream.
-        for _ in s.global_target_names(*lg) {
-            project_type = String::new();
+        for entry in s.generator_targets(*lg) {
+            project_type = match entry {
+                GeneratorTarget::Target(target) => {
+                    collect_source_files(s, target, &mut c_files, &mut other_files)
+                }
+                // GLOBAL_TARGET copies return "" for the type, like upstream.
+                GeneratorTarget::Global(_) => String::new(),
+            };
         }
     }
     let project_path = filename_path(filename).to_owned();
@@ -435,7 +438,16 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
     if use_targets {
         // CreateProjectsByTarget
         for dir in 0..s.makefile_count() {
-            for target in s.targets(dir) {
+            for entry in s.generator_targets(dir) {
+                let target = match entry {
+                    GeneratorTarget::Target(target) => target,
+                    // The generator's global targets are named in the build
+                    // matrix but get no project file.
+                    GeneratorTarget::Global(name) => {
+                        project_names.push(name.to_owned());
+                        continue;
+                    }
+                };
                 let output_dir = s.binary_dir(dir);
                 let filename = format!("{output_dir}/{}.project", target.name);
                 project_names.push(target.name.clone());
@@ -463,12 +475,6 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
                     }
                     _ => {}
                 }
-            }
-            // The generator's global targets (GLOBAL_TARGET rows at the end
-            // of every directory's target list) are named in the build
-            // matrix but get no project file.
-            for name in s.global_target_names(dir) {
-                project_names.push(name.to_owned());
             }
         }
     } else {

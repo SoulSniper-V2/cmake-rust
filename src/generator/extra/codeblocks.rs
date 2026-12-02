@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::xml::XmlWriter;
 use super::{
-    HEADER_EXTENSIONS, Shared, file_exists, filename_name, filename_path,
+    GeneratorTarget, HEADER_EXTENSIONS, Shared, file_exists, filename_name, filename_path,
     filename_without_extension, is_c_like_source_extension, source_extension, write_file,
 };
 use crate::generator::ctx::GenCtx;
@@ -397,27 +397,16 @@ pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
         append_target(&s, &mut xml, "all", None, &make, dir, &compiler, &make_args);
         for lg in &lgs {
             let dir = *lg;
-            // cmLocalGenerator::GetGeneratorTargets: the configured targets,
-            // the GLOBAL_TARGET copies, then the targets the generator added.
-            // Only the top-level directory's global targets are listed.
-            let targets = s.ctx.directory_targets(dir);
-            let globals = if dir == 0 {
-                s.global_target_names(dir)
-            } else {
-                Vec::new()
-            };
-            let entries = targets
-                .configured
-                .iter()
-                .map(|target| Ok(*target))
-                .chain(globals.iter().map(|name| Err(*name)))
-                .chain(targets.generated.iter().map(|target| Ok(*target)))
-                .filter(|entry| entry.as_ref().map_or(true, |target| !target.imported));
-            for entry in entries {
+            for entry in s.generator_targets(dir) {
                 let target = match entry {
-                    Ok(target) => target,
-                    Err(name) => {
-                        append_target(&s, &mut xml, name, None, &make, dir, &compiler, &make_args);
+                    GeneratorTarget::Target(target) => target,
+                    // Only the top-level directory's global targets.
+                    GeneratorTarget::Global(name) => {
+                        if dir == 0 {
+                            append_target(
+                                &s, &mut xml, name, None, &make, dir, &compiler, &make_args,
+                            );
+                        }
                         continue;
                     }
                 };

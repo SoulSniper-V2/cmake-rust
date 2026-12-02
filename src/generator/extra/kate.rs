@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Shared, file_exists};
+use super::{GeneratorTarget, Shared, file_exists};
 use crate::generator::ctx::GenCtx;
 use crate::generator::ninja::GlobalTarget;
 use crate::state::TargetKind;
@@ -257,7 +257,38 @@ fn create_kate_project_file(s: &Shared, dir: usize, project_name: &str, use_ninj
         // lg->GetCurrentBinaryDirectory() == lg->GetBinaryDirectory(): the
         // directory is the top-level binary directory.
         let top_level = current_dir == s.home_binary();
-        for target in s.targets(d) {
+        for entry in s.generator_targets(d) {
+            let target = match entry {
+                GeneratorTarget::Target(target) => target,
+                // Only the top-level directory's global targets.
+                GeneratorTarget::Global(name) => {
+                    if top_level {
+                        let mut insert = true;
+                        // Only add "edit_cache" if it is not ccmake, which does not
+                        // work within the IDE.
+                        if name == "edit_cache" {
+                            let edit = s.var(d, "CMAKE_EDIT_COMMAND");
+                            if edit.as_deref().is_none_or(|e| e.contains("ccmake")) {
+                                insert = false;
+                            }
+                        }
+                        if insert {
+                            append_target(
+                                &mut out,
+                                &mut sep,
+                                name,
+                                &configs,
+                                &make,
+                                &make_args,
+                                current_dir,
+                                home_output_dir,
+                                use_ninja,
+                            );
+                        }
+                    }
+                    continue;
+                }
+            };
             match target.kind {
                 TargetKind::GlobalTarget => {
                     let mut insert = top_level;
@@ -332,34 +363,6 @@ fn create_kate_project_file(s: &Shared, dir: usize, project_name: &str, use_ninj
                     }
                 }
                 _ => {}
-            }
-        }
-        // The generator's global targets (GLOBAL_TARGET rows, last in the
-        // directory's target list) only for the top-level directory.
-        if top_level {
-            for name in s.global_target_names(d) {
-                let mut insert = true;
-                // Only add "edit_cache" if it is not ccmake, which does not
-                // work within the IDE.
-                if name == "edit_cache" {
-                    let edit = s.var(d, "CMAKE_EDIT_COMMAND");
-                    if edit.as_deref().is_none_or(|e| e.contains("ccmake")) {
-                        insert = false;
-                    }
-                }
-                if insert {
-                    append_target(
-                        &mut out,
-                        &mut sep,
-                        name,
-                        &configs,
-                        &make,
-                        &make_args,
-                        current_dir,
-                        home_output_dir,
-                        use_ninja,
-                    );
-                }
             }
         }
         // Ninja local generators have no per-object file targets.
