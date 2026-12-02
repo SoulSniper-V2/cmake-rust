@@ -149,8 +149,7 @@ pub(super) fn clear_sources_cache(ctx: &GenCtx, target: &Target) {
             .computed_sources
             .borrow_mut()
             .remove(&sources);
-        let language = memo_key("linker-language", target, config);
-        ctx.memo.borrow_mut().remove(&language);
+        // LinkClosureMap (and so the linker language) is never cleared.
     }
     ctx.link_caches
         .borrow_mut()
@@ -2467,7 +2466,23 @@ fn collect_sources(
                         );
                     }
                 }
-                if !objects.is_empty() {
+                // TargetObjectsNode with EvaluateForBuildsystem: imported
+                // objects and per-config object directories (generators
+                // supporting cross-config builds) are context sensitive;
+                // otherwise the object library's own
+                // HasContextDependentSources decides.
+                if library.imported
+                    || ctx
+                        .interp
+                        .get_def("CMAKE_GENERATOR")
+                        .is_some_and(|generator| generator == "Ninja Multi-Config")
+                    || ctx
+                        .source_contexts
+                        .borrow()
+                        .get(&ctx.target_key(library))
+                        .and_then(|state| state.context_dependent)
+                        == Some(true)
+                {
                     context_dependent = true;
                 }
                 entries.push(
@@ -2989,6 +3004,21 @@ pub fn linker_language_with_link_closure(
         || select_linker_language(ctx, target, config, sources, link_closure),
         str::to_owned,
     )
+}
+
+/// The current value of the mutable `cmGeneratorTarget::LinkerLanguage`
+/// member: `HAS_CXX`/`LINKER_LANGUAGE` from the constructor, then the
+/// language of the last link closure computed.  Link-library evaluation
+/// (`ComputeLinkImplementationLibraries`) reads it without computing a
+/// closure.
+pub fn linker_language_member(ctx: &GenCtx, target: &Target) -> String {
+    let member_key = format!("linker-language-member\0{}", ctx.target_key(target));
+    ctx.memo
+        .borrow()
+        .get(&member_key)
+        .cloned()
+        .or_else(|| fixed_linker_language(target).map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> String {

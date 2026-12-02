@@ -451,6 +451,16 @@ pub struct EvaluationFile {
 }
 
 /// Extension state for command implementations.
+/// [`Ext::generation_caches`].
+#[derive(Default)]
+pub struct GenerationCaches(pub Option<crate::generator::ctx::Caches>);
+
+impl std::fmt::Debug for GenerationCaches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GenerationCaches")
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Ext {
     pub(crate) ctest_discovery: Option<crate::ctest::testfile::Discovery>,
@@ -543,6 +553,10 @@ pub struct Ext {
     /// `CMAKE_ECLIPSE_ENVVAR_<name>`): (name, value), applied and saved once
     /// generation returns.
     pub generate_cache_entries: std::cell::RefCell<Vec<(String, String)>>,
+    /// The memoized state of the generator targets once generation
+    /// finished: the File API's codemodel reads the same
+    /// `cmGeneratorTarget` objects, so it continues with these caches.
+    pub generation_caches: std::cell::RefCell<GenerationCaches>,
     /// `cmSourceFile::FindFullPathFailed`: full path resolution failures
     /// are reported only once per source across the whole generation.
     pub reported_missing_sources: std::cell::RefCell<BTreeSet<String>>,

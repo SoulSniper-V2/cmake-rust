@@ -66,7 +66,9 @@ pub struct LinkLine {
 }
 
 /// The link line of `target` with the base `cmLinkLineComputer`, as
-/// `cmake::FindPackage` computes it for its dummy executable.
+/// `cmake::FindPackage` computes it for its dummy executable and the File
+/// API for non-Ninja generators, from the target's memoized
+/// `GetLinkInformation(config)`.
 pub(crate) fn base_link_line(
     ctx: &GenCtx,
     target: &Target,
@@ -78,9 +80,21 @@ pub(crate) fn base_link_line(
         local_binary: Some(target.makefile),
         ..Query::new(ctx, config, language)
     };
-    information::compute(&query, target)
+    link_information(ctx, target, config, language)
         .map(|info| information::line(&query, target, &info))
         .unwrap_or_default()
+}
+
+/// `cmGeneratorTarget::GetLinkInformation(config)` for its side effects:
+/// `cmLocalGenerator::GetTargetFlags` computes it first for every target
+/// kind, static libraries included.
+pub(crate) fn compute_link_information(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+) {
+    link_information(ctx, target, config, language);
 }
 
 /// The link line written to a Unix Makefiles `link.txt` shell script.
@@ -688,8 +702,10 @@ trait GeneratorQueries {
         target::object_directory(ctx, target, config)
     }
 
-    fn language(&self, ctx: &GenCtx, target: &Target, config: &str) -> String {
-        target::linker_language(ctx, target, config)
+    fn language(&self, ctx: &GenCtx, target: &Target, _config: &str) -> String {
+        // CollectTargetDepends calls GetLinkImplementation, which evaluates
+        // the link libraries with the LinkerLanguage member as it stands.
+        target::linker_language_member(ctx, target)
     }
 }
 

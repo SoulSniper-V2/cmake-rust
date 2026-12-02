@@ -284,6 +284,8 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
         let ctx = ctx::GenCtx::with_caches(interp, generation_caches);
         let (computed, generated) = ctx.check_and_generate(&autogen);
         let depend_files = ctx.cmake_depend_files.borrow().clone();
+        let caches = ctx.into_final_caches();
+        interp.ext.generation_caches.borrow_mut().0 = Some(caches);
         (computed, generated, depend_files)
     };
     // Generation-time ConfigureFile/file(GENERATE) input reads are
@@ -604,7 +606,7 @@ fn expand_output_genex(
 /// Without the experimental gate upstream fails generation silently
 /// (`return {};`), which is mirrored.
 /// Reports diagnostics a generation context collected.
-pub(super) fn issue_diagnostics(interp: &mut Interp, diagnostics: Vec<ctx::Diagnostic>) {
+pub(crate) fn issue_diagnostics(interp: &mut Interp, diagnostics: Vec<ctx::Diagnostic>) {
     for diagnostic in diagnostics {
         match diagnostic {
             ctx::Diagnostic::Message(kind, backtrace, message) => {

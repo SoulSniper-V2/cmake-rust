@@ -836,7 +836,8 @@ pub fn run_configure(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
         } else {
             crate::fileapi::IndexFor::Success
         };
-        api.write_replies(interp, index_for);
+        let diagnostics = api.write_replies(interp, index_for);
+        crate::generator::issue_diagnostics(interp, diagnostics);
     }
     drop(generate_profile);
     if code != 0 {
@@ -1215,7 +1216,8 @@ fn actual_configure(
     save_cache(interp, &binary);
     if interp.error {
         if let Some(api) = file_api {
-            api.write_replies(interp, crate::fileapi::IndexFor::FailedConfigure);
+            let diagnostics = api.write_replies(interp, crate::fileapi::IndexFor::FailedConfigure);
+            crate::generator::issue_diagnostics(interp, diagnostics);
         }
         return -1;
     }
@@ -1498,7 +1500,8 @@ pub fn try_compile_project(
         } else {
             crate::fileapi::IndexFor::Success
         };
-        api.write_replies(&inner, index_for);
+        let diagnostics = api.write_replies(&inner, index_for);
+        crate::generator::issue_diagnostics(&mut inner, diagnostics);
     }
     if generated != 0 {
         outer.issue(

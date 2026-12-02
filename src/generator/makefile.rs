@@ -4941,10 +4941,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
         if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
             // cmGlobalGenerator::IsExcluded expands the property in the
             // root makefile's configurations.
-            let value = self
-                .ctx
-                .for_directory(root)
-                .genex(value, Some(target), None);
+            let value = self.ctx.for_directory(root).genex_with_dag(
+                value,
+                target,
+                target,
+                "EXCLUDE_FROM_ALL",
+                None,
+            );
             return is_on(&value);
         }
         self.directory_is_excluded(root, target.makefile)
@@ -5424,7 +5427,13 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
                     // Evaluated in the local generator's configuration.
                     let directory = self.ctx.for_directory(index);
-                    excluded = is_on(&directory.genex(value, Some(target), None));
+                    excluded = is_on(&directory.genex_with_dag(
+                        value,
+                        target,
+                        target,
+                        "EXCLUDE_FROM_ALL",
+                        None,
+                    ));
                     if !excluded {
                         let mut parent = self.ctx.interp.makefiles[index].parent;
                         while let Some(dir) = parent {
@@ -5478,8 +5487,11 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         continue;
                     }
                     if rule == "preinstall" {
-                        let language = gt::linker_language(self.ctx, target, &self.ctx.config);
-                        if !need_relink_before_install(self.ctx, target, &language) {
+                        // NeedRelinkBeforeInstall(lg->GetConfigName()): the
+                        // directory's own configuration.
+                        let local = self.ctx.for_directory(dir);
+                        let language = gt::linker_language(&local, target, &local.config);
+                        if !need_relink_before_install(&local, target, &language) {
                             continue;
                         }
                     }

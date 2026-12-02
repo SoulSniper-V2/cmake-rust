@@ -441,6 +441,9 @@ fn tool_help(generator: &str, executable: &str, cache: &mut HelpCache) -> Result
 fn find_targets(ctx: &GenCtx) -> Vec<Initializer> {
     let mut found = Vec::new();
     for dir in 0..ctx.interp.makefiles.len() {
+        // ComputeAllConfigSources reads the configurations of the target's
+        // own directory (GetGeneratorConfigs).
+        let configs = ctx.for_directory(dir).configs.clone();
         for target in ctx.directory_targets(dir).iter() {
             if target.imported
                 || target.alias_of.is_some()
@@ -460,8 +463,8 @@ fn find_targets(ctx: &GenCtx) -> Vec<Initializer> {
             // reads the compile and link implementations (for interface
             // sources and object libraries), then ClearSourcesCache ends the
             // cache epoch even when AUTOGEN itself is disabled.
-            for config in ctx.configs.clone() {
-                gt::sources(&ctx.for_config(&config), target, &config);
+            for config in &configs {
+                gt::sources(&ctx.for_config(config), target, config);
             }
             gt::clear_sources_cache(ctx, target);
             let on = |name: &str| is_on_opt(target.props.get(name));

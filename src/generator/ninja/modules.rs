@@ -58,8 +58,17 @@ pub fn finalize_cxx_module_targets(
     // module target exists; that evaluation is observable through its
     // diagnostics.
     let mut cache = HashMap::new();
-    let configs = with_shared_caches(interp, caches, |ctx| ctx.configs.clone());
     for key in &keys {
+        // The configurations of the target's own directory
+        // (`tgt->Makefile->GetGeneratorConfigs`).
+        let configs = with_shared_caches(interp, caches, |ctx| {
+            ctx.interp
+                .ext
+                .targets
+                .get(key)
+                .map(|target| ctx.for_directory(target.makefile).configs.clone())
+                .unwrap_or_default()
+        });
         for config in &configs {
             discover_synthetic_targets(
                 interp,

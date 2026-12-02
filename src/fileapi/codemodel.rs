@@ -1574,6 +1574,8 @@ impl<'a, 'i> Codemodel<'a, 'i> {
     /// `DumpLinkCommandFragments` (flags/libraryPath/libraries roles).
     fn link_fragments(&self, graph: &mut BtGraph, target: &Target, language: &str) -> Json {
         let mut out = jarr();
+        // GetTargetFlags starts with GetLinkInformation(config).
+        link::compute_link_information(self.ctx, target, &self.config, language);
         let (language_flags, option_frags) =
             crate::generator::flags::codemodel_link_flags(self.ctx, target, &self.config, language);
         if !language_flags.is_empty() {
@@ -2001,7 +2003,13 @@ fn file_set_name(name: &str) -> &str {
 /// `Codemodel::Dump`: one `CodemodelConfig` per
 /// `GetGeneratorConfigs(IncludeEmptyConfig)` entry.
 pub(super) fn build(api: &mut FileApi, interp: &Interp) -> Json {
-    let ctx = GenCtx::new(interp);
+    // The generator targets keep their memoized link and source state from
+    // generation; what the dump computes anew is diagnosed then.
+    let caches = interp.ext.generation_caches.borrow_mut().0.take();
+    let ctx = match caches {
+        Some(caches) => GenCtx::with_caches(interp, caches),
+        None => GenCtx::new(interp),
+    };
     let configs = if ctx.multi_config {
         if ctx.configs.is_empty() {
             vec![String::new()]
@@ -2035,5 +2043,7 @@ pub(super) fn build(api: &mut FileApi, interp: &Interp) -> Json {
     }
     let mut codemodel = result.unwrap_or_else(jobj);
     codemodel.set("configurations", Json::Array(configurations));
+    api.diagnostics.append(&mut ctx.errors.take());
+    interp.ext.generation_caches.borrow_mut().0 = Some(ctx.into_final_caches());
     codemodel
 }

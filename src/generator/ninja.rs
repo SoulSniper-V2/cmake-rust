@@ -2236,13 +2236,15 @@ impl<'a> NinjaGenerator<'a> {
                     // directory's own CMAKE_BUILD_TYPE.
                     let directory = self.ctx.for_directory(index);
                     for config in &directory.configs {
-                        let value = if *config == directory.config {
-                            directory.genex(value, Some(target), None)
-                        } else {
-                            directory
-                                .for_config(config)
-                                .genex(value, Some(target), None)
-                        };
+                        // cmGeneratorExpressionInterpreter::Evaluate with
+                        // the EXCLUDE_FROM_ALL DAG checker.
+                        let value = directory.for_config(config).genex_with_dag(
+                            value,
+                            target,
+                            target,
+                            "EXCLUDE_FROM_ALL",
+                            None,
+                        );
                         if util::is_on(&value) {
                             excluded.push(config.clone());
                         }

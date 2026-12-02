@@ -185,6 +185,9 @@ pub struct FileApi {
     client_queries: BTreeMap<String, ClientQuery>,
     reply_index_objects: BTreeMap<Object, Json>,
     reply_index_for: IndexFor,
+    /// Diagnostics of the computations building the replies, issued by the
+    /// caller once the replies are written.
+    diagnostics: Vec<crate::generator::ctx::Diagnostic>,
 }
 
 /// `cmSystemTools::GetCMakeConfigDirectory`.
@@ -254,6 +257,7 @@ impl FileApi {
             client_queries: BTreeMap::new(),
             reply_index_objects: BTreeMap::new(),
             reply_index_for: IndexFor::Success,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -358,8 +362,14 @@ impl FileApi {
         q
     }
 
-    /// `WriteReplies`.
-    pub fn write_replies(&mut self, interp: &Interp, index_for: IndexFor) {
+    /// `WriteReplies`.  Returns the diagnostics the replies' computations
+    /// issued, for the caller to report.
+    #[must_use]
+    pub fn write_replies(
+        &mut self,
+        interp: &Interp,
+        index_for: IndexFor,
+    ) -> Vec<crate::generator::ctx::Diagnostic> {
         let success = index_for == IndexFor::Success;
         self.reply_index_for = index_for;
         if self.query_exists {
@@ -370,6 +380,7 @@ impl FileApi {
         if success {
             self.remove_old_reply_files();
         }
+        std::mem::take(&mut self.diagnostics)
     }
 
     fn remove_old_reply_files(&self) {

@@ -311,9 +311,38 @@ pub struct Caches {
     source_contexts: Rc<RefCell<HashMap<String, SourceContextCache>>>,
     usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
     link_caches: Rc<RefCell<LinkCaches>>,
+    /// The state only complete once generation finished; see
+    /// [`GenCtx::into_final_caches`].
+    finished: Option<FinishedGeneration>,
+}
+
+/// Memoized state that upstream keeps on the generator targets and the
+/// global generator after `Generate` (target dependencies, per-config link
+/// information, custom transitive closures), which later readers such as
+/// the File API reuse instead of recomputing.
+struct FinishedGeneration {
+    link_diagnostics: Rc<RefCell<std::collections::HashSet<String>>>,
+    link_dependencies: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::LinkDependency>>>>>,
+    transitive_closures: Rc<RefCell<HashMap<String, Rc<crate::genex::TransitiveClosures>>>>,
+    dep_graph: Rc<RefCell<Option<Rc<DepGraph>>>>,
+    link_information: Rc<RefCell<LinkInformationCache>>,
 }
 
 impl Caches {
+    /// The shared memoized maps, without the finished-generation state.
+    fn clone_shared(&self) -> Caches {
+        Caches {
+            memo: self.memo.clone(),
+            backtraces: self.backtraces.clone(),
+            target_objects: self.target_objects.clone(),
+            sources: self.sources.clone(),
+            source_contexts: self.source_contexts.clone(),
+            usage: self.usage.clone(),
+            link_caches: self.link_caches.clone(),
+            finished: None,
+        }
+    }
+
     /// Clear the source-derived and link-interface cache epochs for every
     /// target in `targets`.  This is the batch form of calling
     /// [`Caches::clear_sources_cache`] and
@@ -324,12 +353,10 @@ impl Caches {
         let target_set: std::collections::HashSet<&str> =
             targets.iter().map(String::as_str).collect();
         let mut source_prefixes = Vec::with_capacity(targets.len());
-        let mut language_prefixes = Vec::with_capacity(targets.len());
         for target in targets {
             if let Some(object) = interp.ext.targets.get(target) {
                 let prefix = format!("target:{{}}:{}:{}:", object.makefile, object.name);
                 source_prefixes.push(prefix.replace("{}", "sources"));
-                language_prefixes.push(prefix.replace("{}", "linker-language"));
             }
         }
         self.sources
@@ -339,12 +366,10 @@ impl Caches {
             .iter()
             .map(|target| crate::generator::ctx::second_pass_key(target))
             .collect();
-        self.memo.borrow_mut().retain(|key, _| {
-            !second_pass.contains(key)
-                && !language_prefixes
-                    .iter()
-                    .any(|prefix| key.starts_with(prefix))
-        });
+        // LinkClosureMap, and so the linker language, is never cleared.
+        self.memo
+            .borrow_mut()
+            .retain(|key, _| !second_pass.contains(key));
         self.usage.borrow_mut().retain(|key, _| {
             key.split_once('\0')
                 .is_none_or(|(target, _)| !target_set.contains(target))
@@ -445,10 +470,40 @@ impl<'a> GenCtx<'a> {
             source_contexts: self.source_contexts,
             usage: self.usage,
             link_caches: self.link_caches,
+            finished: None,
+        }
+    }
+
+    /// [`GenCtx::into_caches`] once generation finished: also the target
+    /// dependencies, link information and transitive closures, which no
+    /// longer change.
+    pub fn into_final_caches(self) -> Caches {
+        let finished = FinishedGeneration {
+            link_diagnostics: self.link_diagnostics.clone(),
+            link_dependencies: self.link_dependencies.clone(),
+            transitive_closures: self.transitive_closures.clone(),
+            dep_graph: self.dep_graph.clone(),
+            link_information: self.link_information.clone(),
+        };
+        Caches {
+            finished: Some(finished),
+            ..self.into_caches()
         }
     }
 
     pub fn with_caches(interp: &'a Interp, caches: Caches) -> GenCtx<'a> {
+        let mut ctx = Self::with_shared(interp, caches.clone_shared());
+        if let Some(finished) = caches.finished {
+            ctx.link_diagnostics = finished.link_diagnostics;
+            ctx.link_dependencies = finished.link_dependencies;
+            ctx.transitive_closures = finished.transitive_closures;
+            ctx.dep_graph = finished.dep_graph;
+            ctx.link_information = finished.link_information;
+        }
+        ctx
+    }
+
+    fn with_shared(interp: &'a Interp, caches: Caches) -> GenCtx<'a> {
         GenCtx {
             memo: caches.memo,
             backtraces: caches.backtraces,
@@ -1259,27 +1314,6 @@ impl<'a> GenCtx<'a> {
         if !super::autogen::write_info_files(self, autogen) {
             return self.errors.take();
         }
-        // The local generators' target generation (in directory order)
-        // reports targets without a linker language before the build
-        // export sets are written.
-        for dir in 0..self.interp.makefiles.len() {
-            for target in self.directory_targets(dir).iter() {
-                if !target.imported
-                    && target.alias_of.is_none()
-                    && matches!(
-                        target.kind,
-                        TargetKind::Executable
-                            | TargetKind::StaticLibrary
-                            | TargetKind::SharedLibrary
-                            | TargetKind::ModuleLibrary
-                            | TargetKind::ObjectLibrary
-                    )
-                {
-                    self.for_directory(dir)
-                        .report_unknown_linker_language(target);
-                }
-            }
-        }
         // cmGlobalGenerator::Generate order: each local generator's targets
         // (link computations and their diagnostics), then its install rules
         // and test files; after the loop the build export sets; then the
@@ -1311,6 +1345,28 @@ impl<'a> GenCtx<'a> {
         } else if super::visualstudio::is_visual_studio(
             self.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
         ) {
+            // The Visual Studio project writers run after the build export
+            // sets, so the local generators' linker-language check (in
+            // directory order) is made first.  The Makefile and Ninja
+            // generators report it while generating each target.
+            for dir in 0..self.interp.makefiles.len() {
+                for target in self.directory_targets(dir).iter() {
+                    if !target.imported
+                        && target.alias_of.is_none()
+                        && matches!(
+                            target.kind,
+                            TargetKind::Executable
+                                | TargetKind::StaticLibrary
+                                | TargetKind::SharedLibrary
+                                | TargetKind::ModuleLibrary
+                                | TargetKind::ObjectLibrary
+                        )
+                    {
+                        self.for_directory(dir)
+                            .report_unknown_linker_language(target);
+                    }
+                }
+            }
             // Local generation (install and test files) precedes the global
             // Visual Studio project writers, matching cmGlobalGenerator.
             for dir in 0..self.interp.makefiles.len() {
