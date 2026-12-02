@@ -93,6 +93,15 @@ def cases():
         yield "properties", name, [flags], {"CTEST_OUTPUT_ON_FAILURE": "ON"} if name.endswith("-env") else {}
     yield "properties", "stop-time-kathmandu", [["-R", "^pass$", "-V", "--stop-time", "00:00"]], {"TZ": "Asia/Kathmandu"}
     yield "properties", "rerun-failed", [["-R", "^(fail|pass)$"], ["--rerun-failed"]], {}
+    yield "selection", "random-dry-log", [["-N", "--schedule-random", "--schedule-random-seed", "257"]], {}
+    for name, flags in (
+        ("pre-post", []),
+        ("verbose-ignore", ["-V"]),
+        ("passed-truncation", ["-R", "^passing-output$", "-V"]),
+        ("failed-truncation", ["-R", "^failing-output$", "-V", "--output-on-failure"]),
+        ("json", ["--show-only=json-v1"]),
+    ):
+        yield "fuzzcustom", name, [flags], {}
     for name, flags in (
         ("present", ["-R", "^allocated$"]),
         ("all", ["--resource-spec-file", "resources.json", "-V"]),

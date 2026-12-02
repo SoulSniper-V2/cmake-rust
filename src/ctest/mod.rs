@@ -655,27 +655,69 @@ fn read_configuration(dir: &Path, log: &mut Log, verbose_config: bool) -> BTreeM
     config
 }
 
-fn read_custom(dir: &Path, log: &mut Log, memcheck: bool) -> Vec<String> {
+#[derive(Default)]
+struct CustomConfiguration {
+    ignore: Vec<String>,
+    pre_test: Vec<String>,
+    post_test: Vec<String>,
+    output_size_passed: Option<usize>,
+    output_size_failed: Option<usize>,
+    output_truncation: Option<String>,
+}
+
+fn read_custom(dir: &Path, log: &mut Log, memcheck: bool) -> CustomConfiguration {
     let file = ["CTestCustom.cmake", "CTestCustom.ctest"]
         .into_iter()
         .map(|filename| dir.join(filename))
         .find(|path| path.exists());
-    let Some(file) = file else { return Vec::new() };
+    let Some(file) = file else {
+        return CustomConfiguration::default();
+    };
     let mut interp = testfile::interpreter(dir);
+    interp.role = "CTEST";
     if !interp.read_list_file(&file.to_string_lossy()) || interp.error || interp.fatal {
         log.error(&format!(
             "Problem reading custom configuration: {}\n",
             file.display()
         ));
     }
-    expand_list(
-        &interp.get_safe(if memcheck {
+    let list = |name| expand_list(&interp.get_safe(name), false);
+    let integer = |name| {
+        interp
+            .get_def(name)
+            .map(|value| options::integer(value).max(0) as usize)
+    };
+    CustomConfiguration {
+        ignore: list(if memcheck {
             "CTEST_CUSTOM_MEMCHECK_IGNORE"
         } else {
             "CTEST_CUSTOM_TESTS_IGNORE"
         }),
-        false,
-    )
+        pre_test: list("CTEST_CUSTOM_PRE_TEST"),
+        post_test: list("CTEST_CUSTOM_POST_TEST"),
+        output_size_passed: integer("CTEST_CUSTOM_MAXIMUM_PASSED_TEST_OUTPUT_SIZE"),
+        output_size_failed: integer("CTEST_CUSTOM_MAXIMUM_FAILED_TEST_OUTPUT_SIZE"),
+        output_truncation: interp
+            .get_def("CTEST_CUSTOM_TEST_OUTPUT_TRUNCATION")
+            .map(str::to_owned),
+    }
+}
+
+fn run_custom_commands(commands: &[String], log: &mut Log) -> bool {
+    for command in commands {
+        log.verbose(&format!("Run command: {command}\n"));
+        let args = crate::commands::try_compile::parse_arguments(command);
+        let success = !args.is_empty()
+            && std::process::Command::new(&args[0])
+                .args(&args[1..])
+                .status()
+                .is_ok_and(|status| status.success());
+        if !success {
+            log.error(&format!("Problem running command: {command}\n"));
+            return false;
+        }
+    }
+    true
 }
 
 fn execute(dir: PathBuf, options: Options, log: &mut Log) -> i32 {
@@ -711,8 +753,20 @@ pub(in crate::ctest) fn execute_detailed(
     if options.dir.is_none() && binary.is_dir() && std::env::set_current_dir(&binary).is_ok() {
         dir = binary.clone();
     }
-    let mut ignore = read_custom(&binary, log, !options.memcheck_type.is_empty());
+    let custom = read_custom(&binary, log, !options.memcheck_type.is_empty());
+    let mut ignore = custom.ignore.clone();
     ignore.extend(options.memcheck_ignore.iter().cloned());
+    if !options.script {
+        if let Some(size) = custom.output_size_passed {
+            options.output_size_passed = Some(size);
+        }
+        if let Some(size) = custom.output_size_failed {
+            options.output_size_failed = Some(size);
+        }
+        if let Some(truncation) = &custom.output_truncation {
+            options.output_truncation = truncation.clone();
+        }
+    }
     if !options.script_quiet && options.memcheck_type.is_empty() {
         log.output(&format!("Test project {}\n", dir.display()));
     }
@@ -750,127 +804,152 @@ pub(in crate::ctest) fn execute_detailed(
     let instrument_ctest = instrument_tests && !options.script;
     let collect_post_test = instrument_ctest;
     let ctest_clock = instrumentation.timer();
-    let result = testfile::discover(&dir, &mut options, ignore, log).and_then(|all| {
-        let mut tests = testfile::select(&all, &options, &temporary, log)?;
-        let mut last_log = report::start_log();
-        let context = runner::RunContext {
-            options: &options,
-            all_count: all.len(),
-            temporary: &temporary,
-            config: &config,
-            started,
-        };
-        let results = match (options.show, options.print_labels) {
-            (_, true) => {
-                if options.show == Show::Run && runner::validate(&tests, &options, log).is_err() {
-                    let _ = std::fs::write(&last_path, crate::bytes::encode(&last_log));
-                    return Err(());
-                }
-                let labels: BTreeSet<_> =
-                    tests.iter().flat_map(|test| test.list("LABELS")).collect();
-                if labels.is_empty() {
-                    log.output("No Labels Exist\n");
-                } else {
-                    log.output("All Labels:\n");
-                    for label in labels {
-                        log.output(&format!("  {label}\n"));
-                    }
-                }
-                None
+    // cmCTestTestHandler::ProcessHandler opens LastTest.log before test
+    // discovery.  If discovery itself fails, the empty file it created
+    // remains behind.
+    let _ = std::fs::write(&last_path, b"");
+    let pre_test_ok = options.script || run_custom_commands(&custom.pre_test, log);
+    let result = if !pre_test_ok {
+        Err(())
+    } else {
+        testfile::discover(&dir, &mut options, ignore, log).and_then(|all| {
+            let mut tests = testfile::select(&all, &options, &temporary, log)?;
+            let mut last_log = report::start_log();
+            if options.random && (options.print_labels || options.show != Show::Run) {
+                let seed = options.seed.unwrap_or_else(|| {
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as u32
+                });
+                let _ = writeln!(last_log, "Test order random seed: {seed}");
             }
-            (Show::Human, false) => {
-                report::show_human(&tests, &options, log);
-                None
-            }
-            (Show::Json, false) => {
-                report::show_json(&tests, &options, log);
-                None
-            }
-            (Show::Run, false) => match runner::run(&mut tests, &context, log, &mut last_log) {
-                Ok(results) => Some(results),
-                Err(()) => {
-                    let _ = std::fs::write(&last_path, crate::bytes::encode(&last_log));
-                    return Err(());
-                }
-            },
-        };
-        if instrument_tests {
-            if let Some(results) = &results {
-                for (test, result) in tests
-                    .iter()
-                    .zip(results.iter())
-                    .filter_map(|(test, result)| result.as_ref().map(|result| (test, result)))
-                {
-                    if result.status.not_run() || result.actual.is_empty() {
-                        continue;
-                    }
-                    let mut command = Vec::with_capacity(result.args.len() + 1);
-                    command.push(result.actual.clone());
-                    command.extend(result.args.iter().cloned());
-                    instrumentation.write_snippet_fields(
-                        "test",
-                        &command,
-                        instrumentation.timer(),
-                        result.exit_value,
-                        serde_json::json!({
-                            "testName": test.name,
-                            "config": options.config,
-                        }),
-                    );
-                }
-            }
-        }
-        if !options.dashboard_tag.is_empty()
-            && let Some(results) = &results
-        {
-            if instrument_tests {
-                instrumentation.collect("prepareForCDash");
-            }
-            let _ = report::test_xml(&binary, &options, &config, &tests, results, start_epoch);
-        }
-        let _ = writeln!(last_log, "End testing: {}", report::clock("%b %d %H:%M %Z"));
-        if let Some(results) = &results {
-            no_tests = results
-                .iter()
-                .flatten()
-                .filter(|result| result.status != process::Status::Disabled)
-                .count()
-                == 0
-                && options.no_tests != "ignore";
-        }
-        let success = results.as_ref().is_none_or(|results| {
-            runner::summarize(
-                &tests,
-                results,
-                &options,
-                &temporary,
+            let context = runner::RunContext {
+                options: &options,
+                all_count: all.len(),
+                temporary: &temporary,
+                config: &config,
                 started,
-                log,
-                &mut last_log,
-            )
-        });
-        let _ = std::fs::write(&last_path, crate::bytes::encode(&last_log));
-        if let Some(path) = &options.junit {
-            let build = config.get("BuildName").map_or("", String::as_str);
-            let site = config.get("Site").map_or("", String::as_str);
-            if report::junit(
-                path,
-                &tests,
-                results.as_deref().unwrap_or(&[]),
-                build,
-                site,
-                &date,
-                started.elapsed().as_secs_f64(),
-                &options,
-            )
-            .is_err()
-            {
-                log.error(&format!("Problem opening file: {}\n", path.display()));
-                return Ok(true);
+            };
+            let results = match (options.show, options.print_labels) {
+                (_, true) => {
+                    if options.show == Show::Run && runner::validate(&tests, &options, log).is_err()
+                    {
+                        let _ = std::fs::write(&last_path, crate::bytes::encode(&last_log));
+                        return Err(());
+                    }
+                    let labels: BTreeSet<_> =
+                        tests.iter().flat_map(|test| test.list("LABELS")).collect();
+                    if labels.is_empty() {
+                        log.output("No Labels Exist\n");
+                    } else {
+                        log.output("All Labels:\n");
+                        for label in labels {
+                            log.output(&format!("  {label}\n"));
+                        }
+                    }
+                    None
+                }
+                (Show::Human, false) => {
+                    report::show_human(&tests, &options, log);
+                    None
+                }
+                (Show::Json, false) => {
+                    report::show_json(&tests, &options, log);
+                    None
+                }
+                (Show::Run, false) => match runner::run(&mut tests, &context, log, &mut last_log) {
+                    Ok(results) => Some(results),
+                    Err(()) => {
+                        let _ = std::fs::write(&last_path, crate::bytes::encode(&last_log));
+                        return Err(());
+                    }
+                },
+            };
+            if instrument_tests {
+                if let Some(results) = &results {
+                    for (test, result) in tests
+                        .iter()
+                        .zip(results.iter())
+                        .filter_map(|(test, result)| result.as_ref().map(|result| (test, result)))
+                    {
+                        if result.status.not_run() || result.actual.is_empty() {
+                            continue;
+                        }
+                        let mut command = Vec::with_capacity(result.args.len() + 1);
+                        command.push(result.actual.clone());
+                        command.extend(result.args.iter().cloned());
+                        instrumentation.write_snippet_fields(
+                            "test",
+                            &command,
+                            instrumentation.timer(),
+                            result.exit_value,
+                            serde_json::json!({
+                                "testName": test.name,
+                                "config": options.config,
+                            }),
+                        );
+                    }
+                }
             }
-        }
-        Ok(success)
-    });
+            if !options.dashboard_tag.is_empty()
+                && let Some(results) = &results
+            {
+                if instrument_tests {
+                    instrumentation.collect("prepareForCDash");
+                }
+                let _ = report::test_xml(&binary, &options, &config, &tests, results, start_epoch);
+            }
+            let _ = writeln!(last_log, "End testing: {}", report::clock("%b %d %H:%M %Z"));
+            if let Some(results) = &results {
+                no_tests = results
+                    .iter()
+                    .flatten()
+                    .filter(|result| result.status != process::Status::Disabled)
+                    .count()
+                    == 0
+                    && options.no_tests != "ignore";
+            }
+            let success = results.as_ref().is_none_or(|results| {
+                runner::summarize(
+                    &tests,
+                    results,
+                    &options,
+                    &temporary,
+                    started,
+                    log,
+                    &mut last_log,
+                )
+            });
+            let _ = std::fs::write(&last_path, crate::bytes::encode(&last_log));
+            if let Some(path) = &options.junit {
+                let build = config.get("BuildName").map_or("", String::as_str);
+                let site = config.get("Site").map_or("", String::as_str);
+                if report::junit(
+                    path,
+                    &tests,
+                    results.as_deref().unwrap_or(&[]),
+                    build,
+                    site,
+                    &date,
+                    started.elapsed().as_secs_f64(),
+                    &options,
+                )
+                .is_err()
+                {
+                    log.error(&format!("Problem opening file: {}\n", path.display()));
+                    return Ok(true);
+                }
+            }
+            Ok(success)
+        })
+    };
+    let result =
+        if result.is_ok() && !options.script && !run_custom_commands(&custom.post_test, log) {
+            Err(())
+        } else {
+            result
+        };
     if instrument_ctest {
         let command: Vec<String> = std::env::args_os()
             .map(|arg| crate::bytes::decode(arg.as_encoded_bytes()))
