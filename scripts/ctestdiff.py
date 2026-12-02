@@ -103,6 +103,11 @@ def cases():
     ):
         yield "fuzzcustom", name, [flags], {}
     for name, flags in (
+        ("verbose", ["-V"]),
+        ("json", ["--show-only=json-v1"]),
+    ):
+        yield "fuzzinvalid", name, [flags], {}
+    for name, flags in (
         ("present", ["-R", "^allocated$"]),
         ("all", ["--resource-spec-file", "resources.json", "-V"]),
         ("junit", ["--resource-spec-file", "resources.json", "--output-junit", "junit.xml"]),

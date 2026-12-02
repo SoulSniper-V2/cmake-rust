@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 4.1)
+project(CTestFuzzInvalid NONE)
+enable_testing()
+add_test(NAME ignored-before-error COMMAND ${CMAKE_COMMAND} -E true)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/CTestCustom.cmake" "set(CTEST_CUSTOM_TESTS_IGNORE \"ignored-before-error\")\n")
+add_subdirectory(sub)

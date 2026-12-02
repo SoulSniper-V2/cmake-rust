@@ -55,6 +55,7 @@ pub(crate) struct Discovery {
     directory: PathBuf,
     early_exclude: Option<Regex>,
     ignore: Vec<String>,
+    ignored: Vec<String>,
 }
 
 pub(super) fn interpreter(dir: &Path) -> Interp {
@@ -86,6 +87,7 @@ pub(super) fn discover(
         return Ok(Vec::new());
     };
     let mut interp = interpreter(dir);
+    interp.role = "CTEST";
     interp.set_def("CTEST_CONFIGURATION_TYPE", &options.config);
     interp.ext.ctest_discovery = Some(Discovery {
         directory: dir.into(),
@@ -102,7 +104,28 @@ pub(super) fn discover(
     interp.register("set_directory_properties", set_directory_properties);
     interp.register("subdirs", subdirs);
     interp.register("add_subdirectory", add_subdirectory);
-    if !interp.read_list_file(&filename.to_string_lossy()) || interp.error || interp.fatal {
+    // cmCTestTestHandler::GetListOfTests opens the top-level file by its
+    // literal relative name after changing into the test directory. Nested
+    // files are opened by absolute paths in ReadSubdirectory. Preserve that
+    // spelling in diagnostics while retaining an absolute fallback for
+    // scripted uses that did not change the process working directory.
+    let current = std::env::current_dir()
+        .ok()
+        .and_then(|path| path.canonicalize().ok());
+    let canonical = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let filename_input = if current.as_ref() == Some(&canonical) {
+        filename
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| filename.to_string_lossy().into_owned())
+    } else {
+        filename.to_string_lossy().into_owned()
+    };
+    let discovery_failed = !interp.read_list_file(&filename_input) || interp.error || interp.fatal;
+    for name in &interp.ext.ctest_discovery.as_ref().unwrap().ignored {
+        log.verbose(&format!("Ignore test: {name}\n"));
+    }
+    if discovery_failed {
         return Err(());
     }
     if options.resource_spec.is_none()
@@ -128,7 +151,11 @@ fn add_test(interp: &mut Interp, args: &[String]) -> CmdResult {
         return err("called with incorrect number of arguments");
     };
     let state = interp.ext.ctest_discovery.as_mut().unwrap();
-    if matches(&state.early_exclude, name) || state.ignore.contains(name) {
+    if matches(&state.early_exclude, name) {
+        return Ok(());
+    }
+    if state.ignore.contains(name) {
+        state.ignored.push(name.clone());
         return Ok(());
     }
     state.tests.push(Test {
