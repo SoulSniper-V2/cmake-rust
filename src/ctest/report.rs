@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::commands::string::json::{Json, write_json_multiline};
 use crate::fileapi::{JsonExt, jarr, jobj, jstr, juint};
@@ -1250,13 +1250,20 @@ fn subprojects_xml(options: &Options) -> String {
 }
 
 fn write_step_xml(
-    binary: &Path,
+    xml_file: &Path,
     options: &Options,
-    name: &str,
     body: String,
+    append: bool,
 ) -> std::io::Result<()> {
     let mut xml = String::from("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
     let mut header = site_xml_header(options);
+    if append {
+        header = header.replacen(
+            "\n\tCompilerName=\"",
+            "\n\tAppend=\"true\"\n\tCompilerName=\"",
+            1,
+        );
+    }
     if !options.change_id.is_empty() {
         header = header.replacen(
             "\n\t>\n",
@@ -1268,9 +1275,7 @@ fn write_step_xml(
     xml.push_str(&subprojects_xml(options));
     xml.push_str(&body);
     xml.push_str("</Site>\n");
-    let directory = binary.join("Testing").join(&options.dashboard_tag);
-    std::fs::create_dir_all(&directory)?;
-    std::fs::write(directory.join(format!("{name}.xml")), xml)
+    std::fs::write(xml_file, xml)
 }
 
 fn snippet_xml(path: &Path, indent: &str) -> Option<String> {
@@ -1429,7 +1434,9 @@ fn build_instrumentation_xml(binary: &Path) -> String {
     xml
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn configure_xml(
+    xml_file: &Path,
     binary: &Path,
     options: &Options,
     command: &str,
@@ -1437,6 +1444,7 @@ pub(super) fn configure_xml(
     status: i32,
     start_epoch: i64,
     end_epoch: i64,
+    append: bool,
 ) -> std::io::Result<()> {
     let body = format!(
         "\t<Configure>\n\t\t<StartDateTime>{}</StartDateTime>\n\t\t<StartConfigureTime>{}</StartConfigureTime>\n\t\t<ConfigureCommand>{}</ConfigureCommand>\n\t\t<Log>{}</Log>\n\t\t<ConfigureStatus>{}</ConfigureStatus>\n\t\t<EndDateTime>{}</EndDateTime>\n\t\t<EndConfigureTime>{}</EndConfigureTime>\n\t\t<ElapsedMinutes>{}</ElapsedMinutes>\n{}\t</Configure>\n",
@@ -1450,7 +1458,7 @@ pub(super) fn configure_xml(
         (end_epoch - start_epoch) / 60,
         configure_instrumentation_xml(binary),
     );
-    write_step_xml(binary, options, "Configure", body)
+    write_step_xml(xml_file, options, body, append)
 }
 
 #[derive(Debug)]
@@ -1460,38 +1468,123 @@ pub(super) struct BuildDiagnostic {
     pub text: String,
     pub pre_context: String,
     pub post_context: String,
+    pub source_file: String,
+    pub line_number: i32,
+}
+
+pub(super) struct BuildXmlInput<'a> {
+    pub command: &'a str,
+    pub diagnostics: &'a mut [BuildDiagnostic],
+    pub launch_dir: Option<&'a Path>,
+    pub start_epoch: i64,
+    pub end_epoch: i64,
+    pub max_errors: i32,
+    pub max_warnings: i32,
+    pub source_dir: &'a str,
+    pub build_cwd: &'a Path,
+    pub append: bool,
+}
+
+fn c_atoi(value: &str) -> i32 {
+    let bytes = value.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+        index += 1;
+    }
+    let negative = if bytes.get(index) == Some(&b'-') {
+        index += 1;
+        true
+    } else {
+        if bytes.get(index) == Some(&b'+') {
+            index += 1;
+        }
+        false
+    };
+    let mut number = 0i64;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        number = number * 10 + i64::from(bytes[index] - b'0');
+        index += 1;
+    }
+    (if negative { -number } else { number }) as i32
+}
+
+fn extract_source_line(diagnostic: &mut BuildDiagnostic, source_dir: &str, build_cwd: &Path) {
+    for item in super::build::error_warning_file_line_regexes() {
+        let Some(found) = item.regex.find(&diagnostic.text) else {
+            continue;
+        };
+        let Some(file) = found.text(&diagnostic.text, item.file_index) else {
+            continue;
+        };
+        let Some(line) = found.text(&diagnostic.text, item.line_index) else {
+            continue;
+        };
+        let mut source_file = file.replace('\\', "/");
+        if source_file.contains("/.../") {
+            source_file = source_file.replace("/.../", "");
+            if let Some(position) = source_file.find('/') {
+                source_file = source_file[position + 1..].to_owned();
+            }
+        } else {
+            source_file =
+                crate::util::collapse_full_path(&source_file, &build_cwd.to_string_lossy())
+                    .replace('\\', "/");
+            source_file = source_file.replace(source_dir, "");
+        }
+        diagnostic.source_file = source_file;
+        diagnostic.line_number = c_atoi(&line);
+        break;
+    }
 }
 
 pub(super) fn build_xml(
+    xml_file: &Path,
     binary: &Path,
     options: &Options,
-    command: &str,
-    diagnostics: &[BuildDiagnostic],
-    launch_dir: Option<&Path>,
-    start_epoch: i64,
-    end_epoch: i64,
-) -> std::io::Result<()> {
+    input: BuildXmlInput<'_>,
+) -> std::io::Result<(i32, i32)> {
+    let BuildXmlInput {
+        command,
+        diagnostics,
+        launch_dir,
+        start_epoch,
+        end_epoch,
+        max_errors,
+        max_warnings,
+        source_dir,
+        build_cwd,
+        append,
+    } = input;
     let mut body = format!(
-        "\t<Build>\n\t\t<StartDateTime>{}</StartDateTime>\n\t\t<StartBuildTime>{}</StartBuildTime>\n\t\t<BuildCommand>{}</BuildCommand>\n{}",
+        "\t<Build>\n\t\t<StartDateTime>{}</StartDateTime>\n\t\t<StartBuildTime>{}</StartBuildTime>\n\t\t<BuildCommand>{}</BuildCommand>\n",
         clock_at("%b %d %H:%M %Z", start_epoch),
         start_epoch,
         xml_content(command),
-        build_instrumentation_xml(binary),
     );
+    let mut total_errors = 0;
+    let mut total_warnings = 0;
     if let Some(launch_dir) = launch_dir {
-        let mut fragments: Vec<PathBuf> = std::fs::read_dir(launch_dir)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| {
-                path.file_name().is_some_and(|name| {
-                    let name = name.to_string_lossy();
-                    (name.starts_with("error-") || name.starts_with("warning-"))
-                        && name.ends_with(".xml")
-                })
-            })
-            .collect();
-        fragments.sort_by_key(|path| {
+        let mut selected = Vec::new();
+        let mut errors_allowed = max_errors;
+        let mut warnings_allowed = max_warnings;
+        if let Ok(entries) = std::fs::read_dir(launch_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                let is_error = name.starts_with("error-") && name.ends_with(".xml");
+                let is_warning = name.starts_with("warning-") && name.ends_with(".xml");
+                if is_error && errors_allowed != 0 {
+                    errors_allowed -= 1;
+                    selected.push(entry.path());
+                    total_errors += 1;
+                } else if is_warning && warnings_allowed != 0 {
+                    warnings_allowed -= 1;
+                    selected.push(entry.path());
+                    total_warnings += 1;
+                }
+            }
+        }
+        selected.sort_by_key(|path| {
             (
                 path.metadata()
                     .and_then(|metadata| metadata.modified())
@@ -1499,27 +1592,68 @@ pub(super) fn build_xml(
                 path.clone(),
             )
         });
-        for fragment in fragments.into_iter().take(100) {
+        for fragment in selected {
             if let Ok(contents) = std::fs::read_to_string(fragment) {
-                body.push_str(&contents);
+                // cmXMLWriter::FragmentFile splices the fragment at the
+                // writer's current element position.  The writer-generated
+                // leading newline is therefore not part of the payload.
+                let contents = contents.strip_prefix('\n').unwrap_or(&contents);
+                body.push_str(contents);
                 if !contents.ends_with('\n') {
                     body.push('\n');
                 }
             }
         }
     } else {
-        for diagnostic in diagnostics.iter().take(50) {
+        let mut errors_allowed = max_errors;
+        let mut warnings_allowed = max_warnings;
+        for diagnostic in diagnostics.iter_mut() {
+            if errors_allowed == 0 && warnings_allowed == 0 {
+                break;
+            }
+            if (diagnostic.error && errors_allowed == 0)
+                || (!diagnostic.error && warnings_allowed == 0)
+            {
+                continue;
+            }
+            if diagnostic.error {
+                errors_allowed -= 1;
+            } else {
+                warnings_allowed -= 1;
+            }
+            extract_source_line(diagnostic, source_dir, build_cwd);
             let tag = if diagnostic.error { "Error" } else { "Warning" };
+            let mut post_context = diagnostic.post_context.clone();
+            if (diagnostic.error && errors_allowed == 0)
+                || (!diagnostic.error && warnings_allowed == 0)
+            {
+                post_context.push_str(
+                    "\nThe maximum number of reported warnings or errors has been reached!!!\n",
+                );
+            }
             let _ = writeln!(
                 body,
-                "\t\t<{tag}>\n\t\t\t<BuildLogLine>{}</BuildLogLine>\n\t\t\t<Text>{}</Text>\n\t\t\t<PreContext>{}</PreContext>\n\t\t\t<PostContext>{}</PostContext>\n\t\t\t<RepeatCount>0</RepeatCount>\n\t\t</{tag}>",
+                "\t\t<{tag}>\n\t\t\t<BuildLogLine>{}</BuildLogLine>\n\t\t\t<Text>{}</Text>",
                 diagnostic.line,
                 xml_content(&diagnostic.text),
+            );
+            if !diagnostic.source_file.is_empty() && diagnostic.line_number >= 0 {
+                let _ = writeln!(
+                    body,
+                    "\t\t\t<SourceFile>{}</SourceFile>\n\t\t\t<SourceLineNumber>{}</SourceLineNumber>",
+                    xml_content(&diagnostic.source_file),
+                    diagnostic.line_number,
+                );
+            }
+            let _ = writeln!(
+                body,
+                "\t\t\t<PreContext>{}</PreContext>\n\t\t\t<PostContext>{}</PostContext>\n\t\t\t<RepeatCount>0</RepeatCount>\n\t\t</{tag}>",
                 xml_content(&diagnostic.pre_context),
-                xml_content(&diagnostic.post_context),
+                xml_content(&post_context),
             );
         }
     }
+    body.push_str(&build_instrumentation_xml(binary));
     let _ = writeln!(
         body,
         "\t\t<Log Encoding=\"base64\" Compression=\"bin/gzip\"/>\n\t\t<EndDateTime>{}</EndDateTime>\n\t\t<EndBuildTime>{}</EndBuildTime>\n\t\t<ElapsedMinutes>{}</ElapsedMinutes>\n\t</Build>",
@@ -1527,5 +1661,6 @@ pub(super) fn build_xml(
         end_epoch,
         (end_epoch - start_epoch) / 60,
     );
-    write_step_xml(binary, options, "Build", body)
+    write_step_xml(xml_file, options, body, append)?;
+    Ok((total_errors, total_warnings))
 }

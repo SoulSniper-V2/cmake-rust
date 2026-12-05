@@ -1,5 +1,6 @@
 //! Standalone CTest driver for generated CTest test files.
 
+mod build;
 mod buildandtest;
 mod jobserver;
 mod options;
@@ -126,10 +127,76 @@ pub(in crate::ctest) fn directory_error(dir: &Path) -> String {
 }
 
 fn xml_escape_launch(text: &str) -> String {
+    // cmXMLWriter escapes markup in element content, but not quotes.
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-        .replace('"', "&quot;")
+}
+
+fn launch_warning_regexes(
+    log_dir: &Path,
+) -> (Vec<crate::cmregex::Regex>, Vec<crate::cmregex::Regex>) {
+    let mut warnings = Vec::new();
+    for pattern in [
+        "(^|[ :])[Ww][Aa][Rr][Nn][Ii][Nn][Gg]",
+        "(^|[ :])[Rr][Ee][Mm][Aa][Rr][Kk]",
+        "(^|[ :])[Nn][Oo][Tt][Ee]",
+    ] {
+        if let Ok(regex) = crate::cmregex::Regex::new(pattern) {
+            warnings.push(regex);
+        }
+    }
+    let mut suppressions = Vec::new();
+    for (name, output) in [
+        ("CustomWarning.txt", &mut warnings),
+        ("CustomWarningSuppress.txt", &mut suppressions),
+    ] {
+        if let Ok(contents) = std::fs::read_to_string(log_dir.join(name)) {
+            for line in contents.lines() {
+                if let Ok(regex) = crate::cmregex::Regex::new(line) {
+                    output.push(regex);
+                }
+            }
+        }
+    }
+    (warnings, suppressions)
+}
+
+fn regex_any(line: &str, regexes: &[crate::cmregex::Regex]) -> bool {
+    regexes
+        .iter()
+        .any(|regex| regex.find_bytes(line.as_bytes(), 0, false).is_some())
+}
+
+fn launch_source_dir(log_dir: &Path) -> String {
+    let Ok(contents) = std::fs::read_to_string(log_dir.join("CTestLaunchConfig.cmake")) else {
+        return String::new();
+    };
+    for line in contents.lines() {
+        if let Some(rest) = line.strip_prefix("set(CTEST_SOURCE_DIRECTORY \"")
+            && let Some(value) = rest.strip_suffix("\")")
+        {
+            return value.replace('\\', "/");
+        }
+    }
+    String::new()
+}
+
+fn relative_launch_source(source_dir: &str, source: &str) -> String {
+    let mut source = source.replace('\\', "/");
+    let source_dir = source_dir.replace('\\', "/");
+    let full_source = source.starts_with('/');
+    let full_dir = source_dir.starts_with('/');
+    if full_source
+        && full_dir
+        && !source_dir.is_empty()
+        && (source == source_dir
+            || source.starts_with(&format!("{}/", source_dir.trim_end_matches('/'))))
+    {
+        let base = source_dir.trim_end_matches('/');
+        source = source[base.len()..].trim_start_matches('/').to_owned();
+    }
+    source
 }
 
 fn launcher_labels(current_build_dir: &str, target_name: &str, source: &str) -> Vec<String> {
@@ -178,6 +245,8 @@ struct LaunchReport<'a> {
     stdout: &'a str,
     stderr: &'a str,
     exit_code: i32,
+    exit_condition: Option<&'a str>,
+    cwd: &'a str,
 }
 
 fn launcher_xml(report: &LaunchReport) {
@@ -189,37 +258,58 @@ fn launcher_xml(report: &LaunchReport) {
     let stdout = report.stdout;
     let stderr = report.stderr;
     let exit_code = report.exit_code;
+    let (warning_regexes, suppress_regexes) = launch_warning_regexes(log_dir);
+    let filter = options.get("filter-prefix").map_or("", String::as_str);
     let write_output = |tag: &str, text: &str, xml: &mut String| {
-        xml.push_str(&format!("    <{tag}>"));
-        let filter = options.get("filter-prefix").map_or("", String::as_str);
-        let mut first = true;
+        let mut lines = Vec::new();
         for line in text.lines() {
             if !filter.is_empty() && line.starts_with(filter) {
                 continue;
             }
-            if !first {
-                xml.push('\n');
+            let mut line = line.to_owned();
+            if regex_any(&line, &suppress_regexes) {
+                line = format!("[CTest: warning suppressed] {line}");
+            } else if regex_any(&line, &warning_regexes) {
+                line = format!("[CTest: warning matched] {line}");
             }
-            first = false;
-            xml.push_str(&xml_escape_launch(line));
+            lines.push(xml_escape_launch(&line));
         }
-        xml.push_str(&format!("</{tag}>\n"));
+        if lines.is_empty() {
+            let _ = writeln!(xml, "\t\t\t\t<{tag}/>");
+        } else {
+            let _ = writeln!(xml, "\t\t\t\t<{tag}>{}</{tag}>", lines.join("\n"));
+        }
     };
-    let mut xml = String::new();
-    xml.push_str(&format!(
-        "  <Failure type=\"{}\">\n",
+
+    let mut xml = String::from("\n");
+    let _ = writeln!(
+        xml,
+        "\t\t<Failure type=\"{}\">",
         if error { "Error" } else { "Warning" }
-    ));
-    xml.push_str("    <Action>\n");
-    for (key, tag) in [
-        ("target-name", "TargetName"),
-        ("language", "Language"),
-        ("source", "SourceFile"),
-        ("output", "OutputFile"),
-    ] {
+    );
+    xml.push_str("\t\t\t<!-- Meta-information about the build action -->\n");
+    let action_start = xml.len();
+    xml.push_str("\t\t\t<Action>\n");
+    for (key, tag) in [("target-name", "TargetName"), ("language", "Language")] {
         if let Some(value) = options.get(key).filter(|value| !value.is_empty()) {
-            let _ = writeln!(xml, "      <{tag}>{}</{tag}>", xml_escape_launch(value));
+            let _ = writeln!(xml, "\t\t\t\t<{tag}>{}</{tag}>", xml_escape_launch(value));
         }
+    }
+    if let Some(source) = options.get("source").filter(|value| !value.is_empty()) {
+        let source_dir = launch_source_dir(log_dir);
+        let source = relative_launch_source(&source_dir, source);
+        let _ = writeln!(
+            xml,
+            "\t\t\t\t<SourceFile>{}</SourceFile>",
+            xml_escape_launch(&source)
+        );
+    }
+    if let Some(output) = options.get("output").filter(|value| !value.is_empty()) {
+        let _ = writeln!(
+            xml,
+            "\t\t\t\t<OutputFile>{}</OutputFile>",
+            xml_escape_launch(output)
+        );
     }
     let output_type = match options.get("target-type").map_or("", String::as_str) {
         "EXECUTABLE" => "executable",
@@ -235,37 +325,55 @@ fn launcher_xml(report: &LaunchReport) {
         _ => "",
     };
     if !output_type.is_empty() {
-        let _ = writeln!(xml, "      <OutputType>{output_type}</OutputType>");
+        let _ = writeln!(xml, "\t\t\t\t<OutputType>{output_type}</OutputType>");
     }
-    xml.push_str("    </Action>\n    <Command>\n");
-    if let Ok(cwd) = std::env::current_dir() {
+    if xml.len() == action_start + "\t\t\t<Action>\n".len() {
+        xml.truncate(action_start);
+        xml.push_str("\t\t\t<Action/>\n");
+    } else {
+        xml.push_str("\t\t\t</Action>\n");
+    }
+    xml.push_str("\t\t\t<!-- Details of command -->\n\t\t\t<Command>\n");
+    if !report.cwd.is_empty() {
         let _ = writeln!(
             xml,
-            "      <WorkingDirectory>{}</WorkingDirectory>",
-            xml_escape_launch(&cwd.to_string_lossy())
+            "\t\t\t\t<WorkingDirectory>{}</WorkingDirectory>",
+            xml_escape_launch(report.cwd)
         );
     }
     for arg in real_args {
-        let _ = writeln!(xml, "      <Argument>{}</Argument>", xml_escape_launch(arg));
+        let _ = writeln!(
+            xml,
+            "\t\t\t\t<Argument>{}</Argument>",
+            xml_escape_launch(arg)
+        );
     }
-    xml.push_str("    </Command>\n    <Result>\n");
+    xml.push_str("\t\t\t</Command>\n\t\t\t<!-- Result of command -->\n\t\t\t<Result>\n");
     write_output("StdOut", stdout, &mut xml);
     write_output("StdErr", stderr, &mut xml);
-    let _ = writeln!(xml, "      <ExitCondition>{exit_code}</ExitCondition>");
-    xml.push_str("    </Result>\n");
+    if let Some(condition) = report.exit_condition {
+        let _ = writeln!(
+            xml,
+            "\t\t\t\t<ExitCondition>{}</ExitCondition>",
+            xml_escape_launch(condition)
+        );
+    } else {
+        let _ = writeln!(xml, "\t\t\t\t<ExitCondition>{exit_code}</ExitCondition>");
+    }
+    xml.push_str("\t\t\t</Result>\n");
     let labels = launcher_labels(
         options.get("current-build-dir").map_or("", String::as_str),
         options.get("target-name").map_or("", String::as_str),
         options.get("source").map_or("", String::as_str),
     );
     if !labels.is_empty() {
-        xml.push_str("    <Labels>\n");
+        xml.push_str("\t\t\t<!-- Interested parties -->\n\t\t\t<Labels>\n");
         for label in labels {
-            let _ = writeln!(xml, "      <Label>{}</Label>", xml_escape_launch(&label));
+            let _ = writeln!(xml, "\t\t\t\t<Label>{}</Label>", xml_escape_launch(&label));
         }
-        xml.push_str("    </Labels>\n");
+        xml.push_str("\t\t\t</Labels>\n");
     }
-    xml.push_str("  </Failure>\n");
+    xml.push_str("\t\t</Failure>");
     let kind = if error { "error" } else { "warning" };
     let _ = std::fs::write(log_dir.join(format!("{kind}-{hash}.xml")), xml);
 }
@@ -377,6 +485,12 @@ fn launch(args: &[String], _instrument: bool) -> i32 {
             index += 1;
         }
     }
+    if options
+        .get("language")
+        .is_some_and(|language| language == "CXX")
+    {
+        options.insert("language".to_owned(), "C++".to_owned());
+    }
     let real_args: Vec<String> = command.to_vec();
     let launch_instrumentation = if true {
         let build_dir = options.get("build-dir").map_or("", String::as_str);
@@ -413,6 +527,17 @@ fn launch(args: &[String], _instrument: bool) -> i32 {
     }
     let log_dir = log_dir.unwrap();
     let _ = std::fs::create_dir_all(&log_dir);
+    use md5::Digest;
+    let mut hasher = md5::Md5::new();
+    let cwd = std::env::current_dir()
+        .map(|cwd| cwd.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    hasher.update(cwd.as_bytes());
+    for arg in &real_args {
+        hasher.update(arg.as_bytes());
+    }
+    let hash = format!("{:x}", hasher.finalize());
+    let base = format!("launch-{hash}");
     let mut child = match std::process::Command::new(&command[0])
         .args(&command[1..])
         .stdin(std::process::Stdio::inherit())
@@ -421,7 +546,30 @@ fn launch(args: &[String], _instrument: bool) -> i32 {
         .spawn()
     {
         Ok(child) => child,
-        Err(_) => return 1,
+        Err(error) => {
+            let error = crate::cmcmd::process_error(&error);
+            let _ = std::fs::write(log_dir.join(format!("{base}-out.txt")), "");
+            let _ = std::fs::write(log_dir.join(format!("{base}-err.txt")), "");
+            let condition = format!("Error administrating child process: {error}");
+            launcher_xml(&LaunchReport {
+                log_dir: &log_dir,
+                hash: &hash,
+                error: true,
+                options: &options,
+                real_args: &real_args,
+                stdout: "",
+                stderr: "",
+                exit_code: 1,
+                exit_condition: Some(&condition),
+                cwd: &cwd,
+            });
+            let _ = std::fs::remove_file(log_dir.join(format!("{base}-out.txt")));
+            let _ = std::fs::remove_file(log_dir.join(format!("{base}-err.txt")));
+            if let Some(instrumentation) = &launch_instrumentation {
+                instrument_launch(&real_args, &options, 1, clock, instrumentation);
+            }
+            return 1;
+        }
     };
     fn forward<R: std::io::Read + Send + 'static, W: std::io::Write + Send + 'static>(
         mut input: R,
@@ -465,23 +613,18 @@ fn launch(args: &[String], _instrument: bool) -> i32 {
         .unwrap_or_default();
     let stdout_text = crate::bytes::decode(&stdout);
     let stderr_text = crate::bytes::decode(&stderr);
-    use md5::Digest;
-    let mut hasher = md5::Md5::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        hasher.update(cwd.to_string_lossy().as_bytes());
-    }
-    for arg in &real_args {
-        hasher.update(arg.as_bytes());
-    }
-    let hash = format!("{:x}", hasher.finalize());
-    let base = format!("launch-{hash}");
     let _ = std::fs::write(log_dir.join(format!("{base}-out.txt")), &stdout);
     let _ = std::fs::write(log_dir.join(format!("{base}-err.txt")), &stderr);
+    let (warning_regexes, suppress_regexes) = launch_warning_regexes(&log_dir);
+    let filter = options.get("filter-prefix").map_or("", String::as_str);
     let warning = status == 0
-        && [&stdout_text, &stderr_text].into_iter().any(|text| {
+        && [&stderr_text, &stdout_text].into_iter().any(|text| {
             text.lines().any(|line| {
-                let lower = line.to_ascii_lowercase();
-                lower.contains("warning") || lower.contains("remark") || lower.contains("note")
+                if !filter.is_empty() && line.starts_with(filter) {
+                    false
+                } else {
+                    regex_any(line, &warning_regexes) && !regex_any(line, &suppress_regexes)
+                }
             })
         });
     if status != 0 || warning {
@@ -494,6 +637,8 @@ fn launch(args: &[String], _instrument: bool) -> i32 {
             stdout: &stdout_text,
             stderr: &stderr_text,
             exit_code: status,
+            exit_condition: None,
+            cwd: &cwd,
         });
     }
     let _ = std::fs::remove_file(log_dir.join(format!("{base}-out.txt")));

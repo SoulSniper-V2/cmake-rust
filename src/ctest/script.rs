@@ -1896,6 +1896,7 @@ fn ctest_start(interp: &mut Interp, args: &[String]) -> CmdResult {
         ),
         quiet,
     );
+    read_custom_tree(interp, Path::new(&binary_dir));
     if append_failed {
         return Ok(());
     }
@@ -2358,20 +2359,196 @@ fn split_options(value: &str) -> Vec<String> {
     crate::util::expand_list(value, false)
 }
 
-fn shell_command(command: &str, directory: &Path) -> (String, i32) {
-    let result = std::process::Command::new("/bin/sh")
-        .arg("-c")
-        .arg(format!("{command} 2>&1"))
-        .current_dir(directory)
-        .stdin(std::process::Stdio::null())
-        .output();
-    match result {
-        Ok(result) => (
-            crate::bytes::decode(&result.stdout),
-            result.status.code().unwrap_or(-1),
-        ),
-        Err(error) => (format!("{error}\n"), -1),
+fn handler_progress_output(interp: &Interp, text: &str, quiet: bool) {
+    let state = interp.ext.ctest_script.as_ref().unwrap();
+    append_output_log(state.options.output_log.as_deref(), text);
+    if state.options.extra_verbose || state.options.debug || quiet || state.options.quiet {
+        return;
     }
+    print!("{text}");
+    let _ = std::io::stdout().flush();
+}
+
+fn handler_verbose_output(interp: &Interp, text: &str, quiet: bool) {
+    let state = interp.ext.ctest_script.as_ref().unwrap();
+    append_output_log(state.options.output_log.as_deref(), text);
+    if (state.options.extra_verbose || state.options.debug) && !state.options.quiet && !quiet {
+        print!("{text}");
+        let _ = std::io::stdout().flush();
+    }
+}
+
+fn open_output_file(
+    interp: &mut Interp,
+    binary: &Path,
+    directory: &str,
+    name: &str,
+) -> Result<PathBuf, ()> {
+    let mut testing_dir = if binary.as_os_str().is_empty() {
+        PathBuf::from("/Testing")
+    } else {
+        binary.join("Testing")
+    };
+    if !directory.is_empty() {
+        testing_dir.push(directory);
+    }
+    if testing_dir.exists() {
+        if !testing_dir.is_dir() {
+            handler_error(
+                interp,
+                &format!(
+                    "File {} is in the place of the testing directory\n",
+                    testing_dir.display()
+                ),
+            );
+            interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+            return Err(());
+        }
+    } else if std::fs::create_dir_all(&testing_dir).is_err() {
+        handler_error(
+            interp,
+            &format!("Cannot create directory {}\n", testing_dir.display()),
+        );
+        interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+        return Err(());
+    }
+    let filename = testing_dir.join(name);
+    match std::fs::File::create(&filename) {
+        Ok(_) => Ok(filename),
+        Err(_) => {
+            handler_error(
+                interp,
+                &format!("Problem opening file: {}\n", filename.display()),
+            );
+            interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+            Err(())
+        }
+    }
+}
+
+fn start_log_file(
+    interp: &mut Interp,
+    binary: &Path,
+    tag: &str,
+    step: &str,
+    submit_index: i32,
+) -> Result<PathBuf, ()> {
+    let name = step_log_name(step, tag, submit_index);
+    match open_output_file(interp, binary, "Temporary", &name) {
+        Ok(path) => Ok(path),
+        Err(()) => {
+            handler_error(interp, &format!("Cannot create log file: {name}\n"));
+            interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+            Err(())
+        }
+    }
+}
+
+fn start_resulting_xml(
+    interp: &mut Interp,
+    binary: &Path,
+    tag: &str,
+    name: &str,
+    submit_index: i32,
+) -> Result<PathBuf, ()> {
+    let filename = if submit_index > 0 {
+        format!("{name}_{submit_index}.xml")
+    } else {
+        format!("{name}.xml")
+    };
+    if tag.is_empty() {
+        handler_error(
+            interp,
+            "Current Tag empty, this may mean NightlyStartTime / CTEST_NIGHTLY_START_TIME was not set correctly. Or maybe you forgot to call ctest_start() before calling ctest_configure().\n",
+        );
+        interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+        interp.fatal = true;
+        return Err(());
+    }
+    match open_output_file(interp, binary, tag, &filename) {
+        Ok(path) => Ok(path),
+        Err(()) => {
+            handler_error(
+                interp,
+                &format!("Cannot create resulting XML file: {filename}\n"),
+            );
+            interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+            Err(())
+        }
+    }
+}
+
+fn replay_make_events(
+    interp: &Interp,
+    events: &[super::build::OutputEvent],
+    quiet: bool,
+    verbose_suppressed: bool,
+) {
+    for event in events {
+        match event {
+            super::build::OutputEvent::Progress(text) => {
+                handler_progress_output(interp, text, quiet);
+            }
+            super::build::OutputEvent::Output(data) => {
+                handler_verbose_output(interp, &crate::bytes::decode(data), verbose_suppressed);
+            }
+        }
+    }
+}
+
+fn substitute_ctest_configuration_type(interp: &Interp, command: &mut String) {
+    let mut config_type = interp.get_safe("CTEST_CONFIGURATION_TYPE");
+    if config_type.is_empty() {
+        config_type = interp
+            .ext
+            .ctest_script
+            .as_ref()
+            .and_then(|state| {
+                state
+                    .configuration
+                    .get("DefaultCTestConfigurationType")
+                    .cloned()
+            })
+            .unwrap_or_default();
+    }
+    if config_type.is_empty() {
+        config_type = "Release".to_owned();
+    }
+    *command = command.replace("${CTEST_CONFIGURATION_TYPE}", &config_type);
+}
+
+fn verbose_run_command(interp: &Interp, command: &str, quiet: bool) {
+    let args = crate::commands::try_compile::parse_arguments(command);
+    let mut text = String::from("Run command:");
+    for arg in args {
+        let _ = write!(text, " \"{arg}\"");
+    }
+    text.push('\n');
+    handler_verbose_output(interp, &text, quiet);
+}
+
+fn simplify_directories(source: &str, build: &str) -> (String, String) {
+    let simplify = |directory: &str| {
+        if directory.len() <= 20 {
+            return String::new();
+        }
+        let with_slash = format!("{directory}/");
+        let bytes = with_slash.as_bytes();
+        if bytes.len() < 2 {
+            return String::new();
+        }
+        let mut index = bytes.len() - 2;
+        loop {
+            if bytes[index] == b'/' {
+                return with_slash[..index + 1].to_owned();
+            }
+            if index == 0 {
+                return String::new();
+            }
+            index -= 1;
+        }
+    };
+    (simplify(source), simplify(build))
 }
 
 fn dashboard_options(interp: &Interp, binary: &Path) -> Options {
@@ -2392,12 +2569,16 @@ fn dashboard_options(interp: &Interp, binary: &Path) -> Options {
     options
 }
 
-fn step_log_name(step: &str, tag: &str) -> String {
-    if tag.is_empty() {
-        format!("Last{step}.log")
-    } else {
-        format!("Last{step}_{tag}.log")
+fn step_log_name(step: &str, tag: &str, submit_index: i32) -> String {
+    let mut name = format!("Last{step}");
+    if submit_index > 0 {
+        let _ = write!(name, "_{submit_index}");
     }
+    if !tag.is_empty() {
+        let _ = write!(name, "_{tag}");
+    }
+    name.push_str(".log");
+    name
 }
 
 fn parse_handler_args(
@@ -2460,7 +2641,7 @@ fn ctest_configure(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     let (parsed, present) = match parse_handler_args(
         args,
-        &["BUILD", "SOURCE", "OPTIONS", "RETURN_VALUE", "SUBMIT_INDEX"],
+        &["BUILD", "RETURN_VALUE", "SOURCE", "OPTIONS", "SUBMIT_INDEX"],
         &["APPEND", "QUIET"],
     ) {
         Ok(parsed) => parsed,
@@ -2471,6 +2652,7 @@ fn ctest_configure(interp: &mut Interp, args: &[String]) -> CmdResult {
         Err(error) => return err(error),
     };
     let quiet = present.contains("QUIET");
+    let append = present.contains("APPEND");
     let mut command = interp.get_safe("CTEST_CONFIGURE_COMMAND");
     if command.is_empty() {
         let generator = interp.get_safe("CTEST_CMAKE_GENERATOR");
@@ -2526,56 +2708,89 @@ fn ctest_configure(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     handler_output(interp, "Configure project\n", quiet);
     let build_path = PathBuf::from(collapse_input(&build));
-    if let Err(error) = std::fs::create_dir_all(&build_path) {
-        return err(format!(
-            "cannot create directory {}: {error}",
-            build_path.display()
-        ));
+    if !build_path.exists() && std::fs::create_dir_all(&build_path).is_err() {
+        return err(format!("cannot create directory {}", build_path.display()));
     }
-    if interp
+    verbose_run_command(interp, &command, quiet);
+
+    let tag = interp
         .ext
         .ctest_script
         .as_ref()
-        .is_some_and(|state| state.options.extra_verbose)
-    {
-        handler_output(
+        .map_or_else(String::new, |state| state.tag.clone());
+    let output_binary = interp
+        .ext
+        .ctest_script
+        .as_ref()
+        .map_or_else(PathBuf::new, |state| PathBuf::from(&state.binary_dir));
+    let submit_index = parsed
+        .get("SUBMIT_INDEX")
+        .map_or(0, |value| super::build::c_atoi(value));
+    let log_path = start_log_file(interp, &output_binary, &tag, "Configure", submit_index).ok();
+
+    let start = epoch_now();
+    handler_progress_output(
+        interp,
+        "   Each . represents 1024 bytes of output\n    ",
+        quiet,
+    );
+    let mut result = super::build::run_make_command(&command, &build_path, true, None, None);
+    let end = epoch_now();
+    replay_make_events(interp, &result.events, quiet, false);
+    handler_progress_output(
+        interp,
+        &format!(" Size of output: {}K\n", result.output.len() / 1024),
+        quiet,
+    );
+    let process_output_len = result.output.len();
+    if let Some(error) = &result.spawn_error {
+        handler_error(interp, &format!("There was an error: {error}\n"));
+        interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+        result.output.extend_from_slice(
+            format!("\n*** ERROR executing: {error}\n***The build process failed.").as_bytes(),
+        );
+    } else {
+        handler_verbose_output(
             interp,
-            &format!("Configure with command: {command}\n"),
-            quiet,
+            &format!("Command exited with the value: {}\n", result.ret_val),
+            false,
         );
     }
-    let start = epoch_now();
-    let (output, status) = shell_command(&command, &build_path);
-    let end = epoch_now();
-    let state = interp.ext.ctest_script.as_ref().unwrap();
-    let temporary = build_path.join("Testing/Temporary");
-    let _ = std::fs::create_dir_all(&temporary);
-    let _ = std::fs::write(
-        temporary.join(step_log_name("Configure", &state.tag)),
-        crate::bytes::encode(&output),
-    );
-    let kib = output.len() / 1024;
-    let dots = output.len().div_ceil(1024);
-    handler_output(
-        interp,
-        &format!(
-            "   Each . represents 1024 bytes of output\n    {} Size of output: {kib}K\n",
-            ".".repeat(dots)
-        ),
-        false,
-    );
-    if status != 0 {
+    let output = crate::bytes::decode(&result.output);
+    if let Some(log_path) = &log_path {
+        // RunMakeCommand appends a spawn failure to its output string only;
+        // the already-open log stream does not receive that synthetic text.
+        let _ = std::fs::write(log_path, &result.output[..process_output_len]);
+    }
+    if result.ret_val != 0 {
         handler_error(interp, "Error(s) when configuring the project\n");
-    }
-    if let Some(variable) = parsed.get("RETURN_VALUE") {
-        interp.set_def(variable, status.to_string());
-    }
-    collect_instrumentation_for_xml(&build_path);
-    let options = dashboard_options(interp, &build_path);
-    let _ = report::configure_xml(&build_path, &options, &command, &output, status, start, end);
-    if status != 0 {
         interp.ext.ctest_script.as_mut().unwrap().had_error = true;
     }
+    if let Some(variable) = parsed.get("RETURN_VALUE") {
+        interp.set_def(variable, result.ret_val.to_string());
+    }
+
+    let xml_file =
+        match start_resulting_xml(interp, &output_binary, &tag, "Configure", submit_index) {
+            Ok(path) => path,
+            Err(()) => {
+                handler_error(interp, "Cannot open configure file\n");
+                return Ok(());
+            }
+        };
+    collect_instrumentation_for_xml(&build_path);
+    let options = dashboard_options(interp, &build_path);
+    let _ = report::configure_xml(
+        &xml_file,
+        &build_path,
+        &options,
+        &command,
+        &output,
+        result.ret_val,
+        start,
+        end,
+        append,
+    );
     Ok(())
 }
 
@@ -2595,6 +2810,7 @@ fn ctest_build(interp: &mut Interp, args: &[String]) -> CmdResult {
             "FLAGS",
             "PROJECT_NAME",
             "PARALLEL_LEVEL",
+            "SUBMIT_INDEX",
         ],
         &["APPEND", "QUIET"],
     ) {
@@ -2606,6 +2822,11 @@ fn ctest_build(interp: &mut Interp, args: &[String]) -> CmdResult {
         Err(error) => return err(error),
     };
     let quiet = present.contains("QUIET");
+    let append = present.contains("APPEND");
+    let build_path = PathBuf::from(collapse_input(&build));
+    let build_directory = build_path.to_string_lossy().into_owned();
+    let source_directory = collapse_input(&interp.get_safe("CTEST_SOURCE_DIRECTORY"));
+
     let mut command = interp.get_safe("CTEST_BUILD_COMMAND");
     if command.is_empty() {
         let generator = interp.get_safe("CTEST_CMAKE_GENERATOR");
@@ -2614,145 +2835,158 @@ fn ctest_build(interp: &mut Interp, args: &[String]) -> CmdResult {
                 "has no project to build. If this is a \"built with CMake\" project, verify that CTEST_CMAKE_GENERATOR is set. Otherwise, set CTEST_BUILD_COMMAND to build the project with a custom command line.",
             );
         }
-        let configuration = parsed
+        let mut configuration = parsed
             .get("CONFIGURATION")
             .cloned()
             .filter(|value| !value.is_empty())
-            .or_else(|| {
-                let value = interp.get_safe("CTEST_BUILD_CONFIGURATION");
-                (!value.is_empty()).then_some(value)
-            })
-            .or_else(|| {
-                let value = interp.get_safe("CTEST_CONFIGURATION_TYPE");
-                (!value.is_empty()).then_some(value)
-            })
-            .unwrap_or_else(|| "Release".into());
+            .unwrap_or_else(|| interp.get_safe("CTEST_BUILD_CONFIGURATION"));
+        if configuration.is_empty() {
+            configuration = interp.get_safe("CTEST_CONFIGURATION_TYPE");
+        }
+        if configuration.is_empty() {
+            configuration = "Release".to_owned();
+        }
         let target = parsed
             .get("TARGET")
             .cloned()
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| interp.get_safe("CTEST_BUILD_TARGET"));
-        let cmake = interp.get_safe("CMAKE_EXECUTABLE_NAME");
-        command = format!("{cmake} --build . --config \"{configuration}\"");
-        if !target.is_empty() {
-            let _ = write!(command, " --target \"{target}\"");
-        }
-        if let Some(parallel) = parsed
-            .get("PARALLEL_LEVEL")
-            .filter(|value| !value.is_empty())
-        {
-            let _ = write!(command, " --parallel \"{parallel}\"");
-        }
+        let parallel = parsed.get("PARALLEL_LEVEL").cloned().unwrap_or_default();
         let flags = parsed
             .get("FLAGS")
             .cloned()
             .filter(|value| !value.is_empty())
             .unwrap_or_else(|| interp.get_safe("CTEST_BUILD_FLAGS"));
+        let cmake = interp.get_safe("CMAKE_EXECUTABLE_NAME");
+        command = format!("{cmake} --build .");
+        if !configuration.is_empty() {
+            let _ = write!(command, " --config \"{configuration}\"");
+        }
+        if !parallel.is_empty() {
+            let _ = write!(command, " --parallel \"{parallel}\"");
+        }
+        if !target.is_empty() {
+            let _ = write!(command, " --target \"{target}\"");
+        }
         if !flags.is_empty() {
             let _ = write!(command, " -- {flags}");
         }
     }
+
+    substitute_ctest_configuration_type(interp, &mut command);
     handler_output(interp, "Build project\n", quiet);
-    let use_launchers = interp.is_on("CTEST_USE_LAUNCHERS");
-    handler_output(
-        interp,
-        if use_launchers {
-            "   Each symbol represents 1024 bytes of output.\n"
-        } else {
-            "   Each symbol represents 1024 bytes of output.\n   '!' represents an error and '*' a warning.\n"
-        },
-        quiet,
-    );
-    let build_path = PathBuf::from(collapse_input(&build));
-    let tag = interp
-        .ext
-        .ctest_script
-        .as_ref()
-        .map_or_else(String::new, |state| state.tag.clone());
-    let launch_dir = (!tag.is_empty()).then(|| build_path.join("Testing").join(&tag).join("Build"));
+    handler_verbose_output(interp, &format!("MakeCommand:{command}\n"), quiet);
+    verbose_run_command(interp, &command, quiet);
+
+    let state = interp.ext.ctest_script.as_ref().unwrap();
+    let tag = state.tag.clone();
+    let mut use_launchers = interp.is_on("CTEST_USE_LAUNCHERS");
+    if tag.is_empty() {
+        use_launchers = false;
+    }
+    let launch_dir = if tag.is_empty() {
+        None
+    } else {
+        Some(build_path.join("Testing").join(&tag).join("Build"))
+    };
+    let mut scraper = super::build::BuildScraper::new(interp, use_launchers);
     if let Some(launch_dir) = &launch_dir {
         let _ = std::fs::remove_dir_all(launch_dir);
         if use_launchers {
             let _ = std::fs::create_dir_all(launch_dir);
-            unsafe { std::env::set_var("CTEST_LAUNCH_LOGS", launch_dir) };
-        }
-    }
-    let start = epoch_now();
-    let (output, status) = shell_command(&command, &build_path);
-    let end = epoch_now();
-    if use_launchers {
-        unsafe { std::env::remove_var("CTEST_LAUNCH_LOGS") };
-    }
-    let lines: Vec<&str> = output.lines().collect();
-    let mut diagnostics = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        let lower = line.to_ascii_lowercase();
-        let is_error = lower.contains("error") && !lower.contains("warning");
-        let is_warning = lower.contains("warning");
-        if is_error || is_warning {
-            diagnostics.push(report::BuildDiagnostic {
-                error: is_error,
-                line: index + 1,
-                text: (*line).to_owned(),
-                pre_context: lines[index.saturating_sub(2)..index].join("\n"),
-                post_context: lines[index + 1..(index + 3).min(lines.len())].join("\n"),
-            });
-        }
-    }
-    let (mut errors, warnings) = if use_launchers {
-        let mut errors = 0;
-        let mut warnings = 0;
-        if let Some(launch_dir) = &launch_dir
-            && let Ok(entries) = std::fs::read_dir(launch_dir)
-        {
-            for entry in entries.flatten() {
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                if name.starts_with("error-") && name.ends_with(".xml") {
-                    errors += 1;
-                } else if name.starts_with("warning-") && name.ends_with(".xml") {
-                    warnings += 1;
-                }
+            if !scraper.really_custom_warning_matches.is_empty() {
+                let contents = scraper
+                    .really_custom_warning_matches
+                    .iter()
+                    .map(|item| format!("{item}\n"))
+                    .collect::<String>();
+                let _ = std::fs::write(launch_dir.join("CustomWarning.txt"), contents);
             }
+            if !scraper.really_custom_warning_exceptions.is_empty() {
+                let contents = scraper
+                    .really_custom_warning_exceptions
+                    .iter()
+                    .map(|item| format!("{item}\n"))
+                    .collect::<String>();
+                let _ = std::fs::write(launch_dir.join("CustomWarningSuppress.txt"), contents);
+            }
+            let _ = std::fs::write(
+                launch_dir.join("CTestLaunchConfig.cmake"),
+                format!("set(CTEST_SOURCE_DIRECTORY \"{source_directory}\")\n"),
+            );
         }
-        (errors, warnings)
-    } else {
-        (
-            diagnostics.iter().filter(|item| item.error).count(),
-            diagnostics.iter().filter(|item| !item.error).count(),
-        )
-    };
-    if use_launchers {
-        diagnostics.clear();
     }
-    let state = interp.ext.ctest_script.as_ref().unwrap();
-    let temporary = build_path.join("Testing/Temporary");
-    let _ = std::fs::create_dir_all(&temporary);
-    let _ = std::fs::write(
-        temporary.join(step_log_name("Build", &state.tag)),
-        crate::bytes::encode(&output),
+
+    let output_binary = interp
+        .ext
+        .ctest_script
+        .as_ref()
+        .map_or_else(PathBuf::new, |state| PathBuf::from(&state.binary_dir));
+    let submit_index = parsed
+        .get("SUBMIT_INDEX")
+        .map_or(0, |value| super::build::c_atoi(value));
+    let log_path = start_log_file(interp, &output_binary, &tag, "Build", submit_index).ok();
+    if log_path.is_none() {
+        handler_error(interp, "Cannot create build log file\n");
+    }
+
+    let start = epoch_now();
+    let result = super::build::run_make_command(
+        &command,
+        &build_path,
+        false,
+        Some(&mut scraper),
+        if use_launchers {
+            launch_dir.as_deref()
+        } else {
+            None
+        },
     );
-    let kib = (output.len() + 512) / 1024;
-    let dots = output.len().div_ceil(1024);
-    handler_output(
+    let end = epoch_now();
+    let mut initial = String::from("   Each symbol represents 1024 bytes of output.\n");
+    if !use_launchers {
+        initial.push_str("   '!' represents an error and '*' a warning.\n");
+    }
+    initial.push_str("    ");
+    handler_progress_output(interp, &initial, quiet);
+    replay_make_events(interp, &result.events, quiet, false);
+    handler_progress_output(
         interp,
-        &format!("    {} Size of output: {kib}K\n", ".".repeat(dots)),
+        &format!(
+            " Size of output: {}K\n",
+            (scraper.output_log_size + 512) / 1024
+        ),
         quiet,
     );
-    if use_launchers && status != 0 {
-        if let Some(launch_dir) = &launch_dir {
-            let has_xml = std::fs::read_dir(launch_dir)
+    if let Some(error) = &result.spawn_error {
+        handler_error(interp, &format!("There was an error: {error}\n"));
+        interp.ext.ctest_script.as_mut().unwrap().had_error = true;
+    } else {
+        handler_verbose_output(
+            interp,
+            &format!("Command exited with the value: {}\n", result.ret_val),
+            quiet,
+        );
+    }
+
+    if let Some(log_path) = &log_path {
+        let _ = std::fs::write(log_path, &result.output);
+    }
+
+    if result.ret_val != 0 {
+        if use_launchers {
+            let has_xml = launch_dir
+                .as_ref()
+                .and_then(|dir| std::fs::read_dir(dir).ok())
                 .into_iter()
                 .flatten()
                 .filter_map(|entry| entry.ok())
                 .any(|entry| entry.file_name().to_string_lossy().ends_with(".xml"));
-            if !has_xml {
+            if !has_xml && let Some(launch_dir) = &launch_dir {
                 let real_args = crate::commands::try_compile::parse_arguments(&command);
                 use md5::Digest;
                 let mut hasher = md5::Md5::new();
-                if let Ok(cwd) = std::env::current_dir() {
-                    hasher.update(cwd.to_string_lossy().as_bytes());
-                }
+                hasher.update(build_path.to_string_lossy().as_bytes());
                 for arg in &real_args {
                     hasher.update(arg.as_bytes());
                 }
@@ -2764,37 +2998,110 @@ fn ctest_build(interp: &mut Interp, args: &[String]) -> CmdResult {
                     error: true,
                     options: &options,
                     real_args: &real_args,
-                    stdout: &output,
+                    // The fallback reporter reads the build log as its
+                    // stdout file; the separate stderr log does not exist.
+                    stdout: &crate::bytes::decode(&result.output),
                     stderr: "",
-                    exit_code: status,
+                    exit_code: result.ret_val,
+                    exit_condition: None,
+                    cwd: &build_path.to_string_lossy(),
                 });
-                errors += 1;
+                // The reporter's destructor removes the temporary build log
+                // before cmGeneratedFileStream can rename it into place.
+                if let Some(log_path) = &log_path {
+                    let _ = std::fs::remove_file(log_path);
+                }
             }
+        } else {
+            let program = crate::commands::try_compile::parse_arguments(&command)
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            scraper.add_nonzero_return_warning(&program);
         }
     }
+    if let Some(error) = &result.spawn_error {
+        scraper.add_spawn_error(error);
+    }
+
+    let (simplify_source, simplify_build) =
+        simplify_directories(&source_directory, &build_directory);
+    if !simplify_source.is_empty() {
+        scraper.replace_in_diagnostics(&simplify_source, "/.../");
+    }
+    if !simplify_build.is_empty() {
+        scraper.replace_in_diagnostics(&simplify_build, "/.../");
+    }
+
+    let xml_file = match start_resulting_xml(interp, &output_binary, &tag, "Build", submit_index) {
+        Ok(path) => path,
+        Err(()) => {
+            handler_error(interp, "Cannot create build XML file\n");
+            return Ok(());
+        }
+    };
     collect_instrumentation_for_xml(&build_path);
     let options = dashboard_options(interp, &build_path);
-    let _ = report::build_xml(
+    let xml_counts = report::build_xml(
+        &xml_file,
         &build_path,
         &options,
-        &command,
-        &diagnostics,
-        if use_launchers {
-            launch_dir.as_deref()
-        } else {
-            None
+        report::BuildXmlInput {
+            command: &command,
+            diagnostics: &mut scraper.diagnostics,
+            launch_dir: if use_launchers {
+                launch_dir.as_deref()
+            } else {
+                None
+            },
+            start_epoch: start,
+            end_epoch: end,
+            max_errors: scraper.max_errors,
+            max_warnings: scraper.max_warnings,
+            source_dir: &source_directory,
+            build_cwd: &build_path,
+            append,
         },
-        start,
-        end,
     );
-    if status != 0 || errors != 0 {
+    let (mut errors, warnings) = if use_launchers {
+        xml_counts.unwrap_or((0, 0))
+    } else {
+        (scraper.total_errors, scraper.total_warnings)
+    };
+    if use_launchers && result.spawn_error.is_some() {
+        errors += 1;
+    }
+
+    if result.ret_val != 0 || result.spawn_error.is_some() || errors != 0 {
         handler_error(interp, "Error(s) when building project\n");
         interp.ext.ctest_script.as_mut().unwrap().had_error = true;
     }
-    handler_output(interp, &format!("   {errors} Compiler errors\n"), false);
-    handler_output(interp, &format!("   {warnings} Compiler warnings\n"), false);
+    handler_output(
+        interp,
+        &format!(
+            "   {errors}{} Compiler errors\n",
+            if errors >= scraper.max_errors {
+                " or more"
+            } else {
+                ""
+            }
+        ),
+        false,
+    );
+    handler_output(
+        interp,
+        &format!(
+            "   {warnings}{} Compiler warnings\n",
+            if warnings >= scraper.max_warnings {
+                " or more"
+            } else {
+                ""
+            }
+        ),
+        false,
+    );
     if let Some(variable) = parsed.get("RETURN_VALUE") {
-        interp.set_def(variable, status.to_string());
+        interp.set_def(variable, result.ret_val.to_string());
     }
     if let Some(variable) = parsed.get("NUMBER_ERRORS") {
         interp.set_def(variable, errors.to_string());
