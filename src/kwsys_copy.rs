@@ -31,7 +31,7 @@ pub fn make_directory(path: &str) -> io::Result<()> {
     let dir = path.replace('\\', "/");
     for (pos, _) in dir.match_indices('/') {
         if pos > 0 {
-            let _ = fs::create_dir(&dir[..pos]);
+            let _ = crate::platform::kwsys_mkdir_prefix(&dir[..pos]);
         }
     }
     match fs::create_dir(&dir) {

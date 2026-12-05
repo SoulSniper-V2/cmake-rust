@@ -1622,6 +1622,27 @@ pub fn uv_strerror_win32(code: u32) -> &'static str {
     }
 }
 
+/// kwsys `Mkdir` for a parent prefix inside `SystemTools::MakeDirectory`,
+/// whose result is ignored. On Windows this is the C runtime's `_wmkdir`, so
+/// a prefix that already exists leaves `errno` at `EEXIST` for a later
+/// [`last_system_error`]; elsewhere the failed call's `errno` is not read.
+/// Returns whether the directory was created.
+pub fn kwsys_mkdir_prefix(dir: &str) -> bool {
+    #[cfg(windows)]
+    {
+        unsafe extern "C" {
+            fn _wmkdir(path: *const u16) -> i32;
+        }
+        let wide = wide_extended_path(dir);
+        // SAFETY: `wide` is a NUL-terminated wide string.
+        unsafe { _wmkdir(wide.as_ptr()) == 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::create_dir(dir).is_ok()
+    }
+}
+
 /// `cmSystemTools::GetLastSystemError()`: `strerror(errno)`. On Windows this
 /// is the C runtime's `errno`, which Win32 API calls leave untouched (so an
 /// operation that failed through the Win32 API typically reports the last

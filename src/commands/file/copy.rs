@@ -684,7 +684,8 @@ impl Copier {
                         return err(format!(
                             "{} cannot create symlink to \"{target}\" at \"{destination}\": {}\".",
                             self.name(),
-                            system_error(&error)
+                            // cmSystemTools::GetLastSystemError().
+                            crate::platform::last_system_error(&error)
                         ));
                     }
                     fallback = Some(target.to_owned());
@@ -869,6 +870,15 @@ fn mkdir_mode(path: &str, mode: Option<u32>) -> io::Result<()> {
     };
     for (slash, _) in path.match_indices('/') {
         if slash != 0 {
+            // kwsys Mkdir: `_wmkdir` on Windows (setting the C runtime's
+            // errno for an existing prefix), then the mode on success.
+            #[cfg(windows)]
+            if crate::platform::kwsys_mkdir_prefix(&path[..slash])
+                && let Some(mode) = mode
+            {
+                let _ = crate::platform::set_permissions(&path[..slash], mode);
+            }
+            #[cfg(not(windows))]
             let _ = create(&path[..slash]);
         }
     }
