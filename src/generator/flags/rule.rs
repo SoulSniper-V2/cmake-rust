@@ -267,7 +267,7 @@ fn mapped_variable(inputs: &Flags<'_, '_>, name: &str) -> String {
         "CMAKE_CURRENT_BINARY_DIR" => dir.binary_dir.clone(),
         _ => String::new(),
     });
-    if name.contains("_FLAG") || name == "CMAKE_CL_SHOWINCLUDES_PREFIX" {
+    if name.contains("_FLAG") {
         value
     } else {
         shell_path_with_make_vars(&value)
