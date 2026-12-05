@@ -53,6 +53,15 @@ the identical oracle/candidate `PATH` and fills registered empty
 `-DCMake_TEST_Swift=` and `-DCMAKE_Swift_COMPILER_VERSION=` suite options.
 Without the option those upstream registrations retain the reference build's
 empty values and skip their Swift cases exactly as recorded.
+`--cxx-modules-compiler /path/to/clang++` does the same for C++ module
+compilation: the compiler's directory goes first in `PATH`, it becomes `CXX`
+(and its sibling `clang` becomes `CC`), and the registered empty
+`-DCMake_TEST_MODULE_COMPILATION=` option gets `--cxx-modules-features`
+(default: upstream's Linux clang CI list without `import_std23`, which needs
+libc++ modules). `clang-scan-deps` must sit beside the compiler. The
+compiler's and scanner's SHA-256, version and the feature list are recorded in
+the evidence context and join the oracle cache key only when the option is
+used.
 
 `--oracle-cache` reuses oracle logs by suite and repetition. Its key covers the
 oracle SHA-256, checkout, build configuration, available registered helpers,

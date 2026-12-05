@@ -851,16 +851,16 @@ fn run_build_database_actions(
             {
                 continue;
             }
+            let support = target::support_directory(&ctx, target);
             for config in &configs {
-                let object_dir = target::object_directory(&ctx, target, config);
-                registrations.push((
-                    target.makefile,
-                    (*config).clone(),
-                    format!(
-                        "{}/CXX_build_database.json",
-                        object_dir.trim_end_matches('/')
-                    ),
-                ));
+                // `GetSupportDirectory()` plus the configuration only for
+                // multi-config generators.
+                let path = if ctx.multi_config && !config.is_empty() {
+                    format!("{support}/{config}/CXX_build_database.json")
+                } else {
+                    format!("{support}/CXX_build_database.json")
+                };
+                registrations.push((target.makefile, (*config).clone(), path));
             }
         }
         // The experimental feature's author warning.

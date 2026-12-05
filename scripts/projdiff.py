@@ -63,6 +63,15 @@ VOLATILE_CACHE = re.compile(
     r"|CMAKE_PLATFORM_INFO_INITIALIZED)[:=]")
 
 
+# Synthetic C++ module target names hash the importing directory's absolute
+# binary directory (cmGeneratorTarget::DiscoverSyntheticTargets), which also
+# differs between the two work directories.  RunCMake.CXXModules compares the
+# exact names from identical build paths.
+SYNTH_NAME = re.compile(r"(?:@|\.40)synth_[0-9a-f]{12}")
+# cmGeneratorTarget::GetFamilyName hashes the same directory.
+FAMILY_NAME = re.compile(r'("family-name" : "[^"@]*@)[0-9a-f]{12}"')
+
+
 def normalize(text, work, binary):
     text = text.replace(str(work), "<WORK>")
     text = text.replace(str(binary.parent.parent), "<PREFIX>")
@@ -72,6 +81,8 @@ def normalize(text, work, binary):
     # CMP0116 internal depfile names hash the absolute depfile path, which
     # differs between the two work directories.
     text = re.sub(r"CMakeFiles/d/[0-9a-f]{64}\.d", "CMakeFiles/d/<SHA256>.d", text)
+    text = SYNTH_NAME.sub(lambda m: m.group(0)[:-12] + "<HASH>", text)
+    text = FAMILY_NAME.sub(r'\1<HASH>"', text)
     # try_compile scratch directories and generated test targets carry random
     # names (mkdtemp / cmSystemTools::RandomNumber).
     text = re.sub(r"TryCompile-[0-9A-Za-z]+", "TryCompile-<RAND>", text)
@@ -392,7 +403,8 @@ def run_side(binary, case, work):
         summary = [line for line in t.stdout.decode(errors="replace").splitlines()
                    if "tests passed" in line or "Passed" in line or "Failed" in line]
         result["ctest"] = re.sub(r"\s+[\d.]+ sec", "", "\n".join(summary))
-    return {key: normalize(value, work, binary) for key, value in result.items()}
+    return {SYNTH_NAME.sub(lambda m: m.group(0)[:-12] + "<HASH>", key): normalize(value, work, binary)
+            for key, value in result.items()}
 
 
 def main():

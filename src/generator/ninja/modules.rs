@@ -268,7 +268,7 @@ fn synthetic_target_name(interp: &Interp, imported_key: &str) -> String {
 fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &str) -> String {
     let configs = GenCtx::new(interp).configs;
     // Collect the copies against an immutable view.
-    let (makefile, file_sets, entries_props, entries_prov, policies, platform) = {
+    let (makefile, file_sets, entries_props, entries_prov, copied, policies, platform) = {
         let imported = &interp.ext.targets[imported_key];
         let imported_policies = imported.policies.clone();
         // cmTarget::CopyImportedCxxModulesEntries: imported C++ module usage
@@ -301,11 +301,11 @@ fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &
         if let Some(entries) = imported.provenance.get("INTERFACE_CXX_MODULE_SETS") {
             entries_prov.push(("CXX_MODULE_SETS".into(), entries.clone()));
         }
-        // cmTarget::CopyImportedCxxModulesProperties.
+        // cmTarget::CopyImportedCxxModulesProperties: every listed property
+        // is set, unsetting the initialized value when the model lacks it.
+        let mut copied: Vec<(String, Option<String>)> = Vec::new();
         for prop in CXX_MODULE_COPY_PROPERTIES {
-            if let Some(value) = imported.props.get(prop) {
-                entries_props.push(((*prop).into(), value.to_owned()));
-            }
+            copied.push(((*prop).into(), imported.props.get(prop).map(str::to_owned)));
         }
         for config in configs.iter().filter(|config| !config.is_empty()) {
             let config = config.to_ascii_uppercase();
@@ -316,9 +316,8 @@ fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &
                 "OSX_ARCHITECTURES_",
             ] {
                 let prop = format!("{prefix}{config}");
-                if let Some(value) = imported.props.get(&prop) {
-                    entries_props.push((prop, value.to_owned()));
-                }
+                let value = imported.props.get(&prop).map(str::to_owned);
+                copied.push((prop, value));
             }
         }
         // FileSet is Clone-able field-by-field.
@@ -342,6 +341,7 @@ fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &
             file_sets,
             entries_props,
             entries_prov,
+            copied,
             imported_policies,
             imported.platform,
         )
@@ -359,6 +359,38 @@ fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &
     );
     target.policies = policies;
     target.platform = platform;
+    {
+        // The `cmTarget` constructor: property initialization from the
+        // importing directory's (final) variables, for a non-imported,
+        // non-normal target that compiles sources; non-normal targets are
+        // SYSTEM.  The copies below then override.
+        let ctx = GenCtx::new(interp);
+        let local = ctx.for_directory(makefile);
+        let generator = ctx
+            .interp
+            .cache
+            .value("CMAKE_GENERATOR")
+            .unwrap_or_default();
+        let configs: Vec<String> = local
+            .configs
+            .iter()
+            .filter(|config| !config.is_empty())
+            .cloned()
+            .collect();
+        crate::commands::target::initialize_properties(
+            &mut target,
+            &|name| local.var(makefile, name),
+            generator,
+            &configs,
+            &[],
+        );
+        target.props.set("SYSTEM", "ON".to_owned());
+        for (prop, var) in &ctx.interp.ext.target_property_initializers {
+            if let Some(value) = local.var(makefile, var) {
+                target.set_entry(prop, Some(&value), &[]);
+            }
+        }
+    }
     target.file_sets = file_sets;
     for (prop, value) in entries_props {
         target.props.set(&prop, value);
@@ -366,12 +398,19 @@ fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &
     for (prop, entries) in entries_prov {
         target.provenance.insert(prop, entries);
     }
+    for (prop, value) in copied {
+        target.set_entry(&prop, value.as_deref(), &[]);
+    }
     // `$<COMPILE_ONLY:model>` gives the synthetic target the imported
     // target's usage requirements for its own compilations.
     let model = target.template_name.clone().unwrap_or_default();
-    target
-        .props
-        .append("LINK_LIBRARIES", &format!("$<COMPILE_ONLY:{model}>"), false);
+    // `cmTarget::AddLinkLibrary`: a new LINK_LIBRARIES entry.
+    target.insert_entry(
+        "LINK_LIBRARIES",
+        &format!("$<COMPILE_ONLY:{model}>"),
+        &[],
+        false,
+    );
 
     crate::state::register_target(interp, target)
 }
@@ -1022,9 +1061,11 @@ impl<'a> NinjaGenerator<'a> {
                     let full = util::collapse_full_path(file, "");
                     let Some((source, bmi_only)) = sf_map.remove(&full) else {
                         if !visited.insert(full.clone()) {
+                            // `gt->Makefile->IssueMessage` during generation:
+                            // the directory context, not the target's.
                             self.ctx.message(
                                 MessageType::AuthorWarning,
-                                target.backtrace.clone(),
+                                self.ctx.dir_backtrace(target.makefile),
                                 format!(
                                     "Target \"{}\" has source file\n  {file}\nin a \"FILE_SET TYPE CXX_MODULES\" multiple times.",
                                     target.name

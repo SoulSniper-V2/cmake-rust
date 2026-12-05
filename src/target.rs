@@ -459,7 +459,6 @@ pub fn create_target(
     imported: bool,
     global: bool,
 ) -> String {
-    use TargetKind::*;
     let dir = interp.mf_index();
     let mut target = Target::new(name, kind, dir);
     target.imported = imported;
@@ -490,7 +489,10 @@ pub fn create_target(
             target.system_include_directories.clone_from(system);
         }
     }
-    let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or_default();
+    let generator = interp
+        .get_def("CMAKE_GENERATOR")
+        .unwrap_or_default()
+        .to_owned();
     let multiconfig = generator == "Ninja Multi-Config"
         || generator == "Xcode"
         || generator.starts_with("Visual Studio")
@@ -508,76 +510,14 @@ pub fn create_target(
     } else {
         vec![config_value.to_owned()]
     };
-    let can_compile = !imported
-        && matches!(
-            kind,
-            Executable | StaticLibrary | SharedLibrary | ModuleLibrary | ObjectLibrary
-        );
-    let normal = !matches!(kind, Utility | GlobalTarget);
-    let artifact = normal && kind != InterfaceLibrary;
-    for &(prop, condition, repeat, default) in INITIALIZERS {
-        let apply = match condition {
-            Condition::Always => true,
-            Condition::CanCompileSources => can_compile,
-            Condition::ExecutableTarget => kind == Executable,
-            Condition::NonImportedTarget => !imported,
-            Condition::SharedLibraryTarget => kind == SharedLibrary,
-            Condition::TargetWithCommands => !matches!(kind, InterfaceLibrary | UnknownLibrary),
-            Condition::TargetWithSymbolExports => matches!(kind, Executable | SharedLibrary),
-            Condition::NormalNonImportedTarget => normal && !imported,
-            Condition::NormalTarget => normal,
-            Condition::TargetWithArtifact => artifact,
-            Condition::NonExecutableWithArtifact => artifact && kind != Executable,
-            Condition::LinkableLibraryTarget => matches!(kind, SharedLibrary | StaticLibrary),
-            Condition::NeedsXcode => generator == "Xcode",
-            #[cfg(target_os = "macos")]
-            Condition::NeedsXcodeAndCanCompileSources => generator == "Xcode" && can_compile,
-        };
-        if !apply || (imported && prop == "AIX_SHARED_LIBRARY_ARCHIVE") {
-            continue;
-        }
-        let initialize = |target: &mut Target, prop: &str| {
-            let value = if prop == "ENABLE_EXPORTS" {
-                let specific = if kind == Executable {
-                    "EXECUTABLE"
-                } else {
-                    "SHARED_LIBRARY"
-                };
-                interp
-                    .get_def(&format!("CMAKE_{specific}_ENABLE_EXPORTS"))
-                    .or_else(|| {
-                        if kind == Executable {
-                            interp.get_def("CMAKE_ENABLE_EXPORTS")
-                        } else {
-                            None
-                        }
-                    })
-            } else {
-                interp.get_def(&format!("CMAKE_{prop}"))
-            };
-            if let Some(value) = value.or(default) {
-                target.set_entry(prop, Some(value), &interp.backtrace);
-            }
-        };
-        match repeat {
-            Repeat::Once => initialize(&mut target, prop),
-            Repeat::PerConfig | Repeat::PerConfigPrefix => {
-                for config in &configs {
-                    let config = config.to_ascii_uppercase();
-                    let prop = match repeat {
-                        Repeat::PerConfig => format!("{prop}{config}"),
-                        _ => format!("{config}{prop}"),
-                    };
-                    initialize(&mut target, &prop);
-                }
-            }
-        }
-    }
-    if matches!(kind, SharedLibrary | ModuleLibrary) {
-        target
-            .props
-            .set("POSITION_INDEPENDENT_CODE", "True".to_owned());
-    }
+    let backtrace = interp.backtrace.clone();
+    initialize_properties(
+        &mut target,
+        &|name| interp.get_def(name).map(str::to_owned),
+        &generator,
+        &configs,
+        &backtrace,
+    );
     if imported || interp.mf().props.get("SYSTEM").is_some_and(is_on) {
         target.props.set("SYSTEM", "ON".to_owned());
     }
@@ -599,6 +539,91 @@ pub fn create_target(
         }
     }
     register_target(interp, target)
+}
+
+/// The `cmTarget` constructor's property initialization from `CMAKE_<PROP>`
+/// variables (`get_def`), for the conditions the target meets.
+pub(crate) fn initialize_properties(
+    target: &mut Target,
+    get_def: &dyn Fn(&str) -> Option<String>,
+    generator: &str,
+    configs: &[String],
+    backtrace: &[Frame],
+) {
+    use TargetKind::*;
+    let kind = target.kind;
+    let imported = target.imported;
+    let synthetic = target.synthetic;
+    // `cmTarget::CanCompileSources`.
+    let can_compile = !imported
+        && (synthetic
+            || matches!(
+                kind,
+                Executable | StaticLibrary | SharedLibrary | ModuleLibrary | ObjectLibrary
+            ));
+    let normal = !matches!(kind, Utility | GlobalTarget);
+    let artifact = normal && kind != InterfaceLibrary;
+    for &(prop, condition, repeat, default) in INITIALIZERS {
+        let apply = match condition {
+            Condition::Always => true,
+            Condition::CanCompileSources => can_compile,
+            Condition::ExecutableTarget => kind == Executable,
+            Condition::NonImportedTarget => !imported,
+            Condition::SharedLibraryTarget => kind == SharedLibrary,
+            Condition::TargetWithCommands => !matches!(kind, InterfaceLibrary | UnknownLibrary),
+            Condition::TargetWithSymbolExports => matches!(kind, Executable | SharedLibrary),
+            Condition::NormalNonImportedTarget => normal && !imported && !synthetic,
+            Condition::NormalTarget => normal,
+            Condition::TargetWithArtifact => artifact,
+            Condition::NonExecutableWithArtifact => artifact && kind != Executable,
+            Condition::LinkableLibraryTarget => matches!(kind, SharedLibrary | StaticLibrary),
+            Condition::NeedsXcode => generator == "Xcode",
+            #[cfg(target_os = "macos")]
+            Condition::NeedsXcodeAndCanCompileSources => generator == "Xcode" && can_compile,
+        };
+        if !apply || (imported && prop == "AIX_SHARED_LIBRARY_ARCHIVE") {
+            continue;
+        }
+        let initialize = |target: &mut Target, prop: &str| {
+            let value = if prop == "ENABLE_EXPORTS" {
+                let specific = if kind == Executable {
+                    "EXECUTABLE"
+                } else {
+                    "SHARED_LIBRARY"
+                };
+                get_def(&format!("CMAKE_{specific}_ENABLE_EXPORTS")).or_else(|| {
+                    if kind == Executable {
+                        get_def("CMAKE_ENABLE_EXPORTS")
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                get_def(&format!("CMAKE_{prop}"))
+            };
+            if let Some(value) = value.or(default.map(str::to_owned)) {
+                target.set_entry(prop, Some(&value), backtrace);
+            }
+        };
+        match repeat {
+            Repeat::Once => initialize(target, prop),
+            Repeat::PerConfig | Repeat::PerConfigPrefix => {
+                for config in configs {
+                    let config = config.to_ascii_uppercase();
+                    let prop = match repeat {
+                        Repeat::PerConfig => format!("{prop}{config}"),
+                        _ => format!("{config}{prop}"),
+                    };
+                    initialize(target, &prop);
+                }
+            }
+        }
+    }
+    if matches!(kind, SharedLibrary | ModuleLibrary) {
+        target
+            .props
+            .set("POSITION_INDEPENDENT_CODE", "True".to_owned());
+    }
 }
 
 /// Stores a target in `interp.ext` and returns its key.  Global targets are

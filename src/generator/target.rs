@@ -2728,6 +2728,11 @@ pub fn have_cxx20_module_sources(target: &Target) -> bool {
 
 /// `cmTarget::CanCompileSources`.
 pub fn can_compile_sources(target: &Target) -> bool {
+    // `cmTarget::CanCompileSources`: synthetic (imported C++ module)
+    // targets compile their BMIs.
+    if target.synthetic && !target.imported {
+        return true;
+    }
     !target.imported
         && matches!(
             target.kind,
