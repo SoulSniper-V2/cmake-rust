@@ -707,6 +707,8 @@ pub(crate) fn run_make_command(
         } else {
             spawn_readers(&mut child, true, &tx)
         }
+        #[cfg(not(unix))]
+        spawn_readers(&mut child, true, &tx)
     } else {
         spawn_readers(&mut child, false, &tx)
     };
