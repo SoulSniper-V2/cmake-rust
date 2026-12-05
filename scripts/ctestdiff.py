@@ -255,13 +255,17 @@ def _inflate_compressed_values(data):
         repl, data)
 
 
+# The cmake beside the candidate ctest (CMAKE_EXECUTABLE_NAME in its scripts).
+CANDIDATE_CMAKE = ROOT / "target/release/cmake"
+
+
 def normalize(data, work, path, inflate_compressed=True):
     if inflate_compressed:
         data = _inflate_compressed_values(data)
     data = data.replace(os.fsencode(work), b"<WORK>").replace(os.fsencode(FIXTURES), b"<FIXTURES>")
     data = data.replace(os.fsencode(ORACLE), b"<CMAKE>")
     data = data.replace(os.fsencode(ORACLE.resolve()), b"<CMAKE>")
-    data = data.replace(os.fsencode(ROOT / "target/release/cmake"), b"<CMAKE>")
+    data = data.replace(os.fsencode(CANDIDATE_CMAKE), b"<CMAKE>")
     # Wall-clock durations print with %6.2f-style padding whose width
     # depends on the magnitude, so consume the padding as well.
     data = re.sub(rb" +\d+\.\d+(?= sec\b)", b" <SECONDS>", data)
@@ -358,6 +362,8 @@ def main():
     parser.add_argument("-v", action="store_true")
     parser.add_argument("pattern", nargs="*", help="run cases containing these strings")
     args = parser.parse_args()
+    global CANDIDATE_CMAKE
+    CANDIDATE_CMAKE = args.candidate.with_name("cmake")
     selected = [case for case in cases() if not args.pattern or any(
         pattern in f"{case[0]}/{case[1]}" for pattern in args.pattern)]
     failures = 0
