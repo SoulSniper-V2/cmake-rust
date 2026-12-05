@@ -1,0 +1,5 @@
+message("before")
+string(NOT_A_SUBCOMMAND)
+message("after string")
+ctest_configure(BUILD "${CMAKE_CURRENT_LIST_DIR}/nothing")
+message("after ctest_configure")

@@ -191,6 +191,7 @@ def cases():
         ("upload-file", ["-S", "uploadfile.cmake", "-V"]),
         ("nested-script", ["-S", "nested.cmake"]),
         ("read-custom", ["-S", "custom.cmake"]),
+        ("error-continue", ["-S", "errorcontinue.cmake"]),
     ):
         yield "dashboard", name, [flags], {}
     for name, scripts in (

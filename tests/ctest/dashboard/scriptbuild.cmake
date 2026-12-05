@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.10)
 set(CTEST_SITE "test-site")
 set(CTEST_BUILD_NAME "test-build")
-set(CTEST_SOURCE_DIRECTORY "/home/arushserver/.t3/worktrees/cmake-rust/t3-f8c2fbf6-ea4626c9db0a3d59/tests/ctest/dashboard")
+set(CTEST_SOURCE_DIRECTORY "@CMAKE_CURRENT_SOURCE_DIR@")
 set(CTEST_BINARY_DIRECTORY "${CMAKE_CURRENT_LIST_DIR}/scriptbin")
 set(CTEST_CMAKE_GENERATOR "Ninja")
 ctest_start(Experimental)

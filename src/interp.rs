@@ -331,6 +331,9 @@ pub struct Interp {
     pub langs: crate::languages::LangState,
     /// Recursion depth inherited from an outer try_compile.
     pub recursion_depth_base: usize,
+    /// `cmake::CommandFailureAction::EXIT_CODE` in script mode: the
+    /// `ctest -S` script handler keeps running after a failed command.
+    pub command_failure_exit_code: bool,
     /// Final variable bindings of each directory scope (index = makefile),
     /// captured when the directory finishes configuring, for generation.
     pub dir_final_vars: Vec<crate::dirvars::DirVars>,
@@ -420,6 +423,7 @@ impl Interp {
             root_check_cmp0000: false,
             langs: crate::languages::LangState::default(),
             recursion_depth_base: 0,
+            command_failure_exit_code: false,
             dir_final_vars: Vec::new(),
             dir_vars_interner: Default::default(),
             paused_scope_depths: HashMap::default(),
@@ -2403,7 +2407,9 @@ impl Interp {
         // but the current list file keeps running. SCRIPT_MODE (-P),
         // FIND_PACKAGE_MODE and explicit SetFatalErrorOccurred sites stop it.
         // FATAL_ERROR applies outside NORMAL_MODE: -P and --find-package.
-        if matches!(self.mode, Mode::Script | Mode::FindPackage) {
+        // cmCTestScriptHandler::CreateCMake selects EXIT_CODE for SCRIPT_MODE.
+        if matches!(self.mode, Mode::Script | Mode::FindPackage) && !self.command_failure_exit_code
+        {
             self.set_fatal();
         }
     }

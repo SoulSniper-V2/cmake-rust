@@ -2884,6 +2884,9 @@ fn run_one(
     let cwd = std::env::current_dir().unwrap_or_default();
     let mut interp = testfile::interpreter(&cwd);
     interp.recursion_depth_base = recursion_depth;
+    // cmCTestScriptHandler::CreateCMake: SCRIPT_MODE with
+    // CommandFailureAction::EXIT_CODE.
+    interp.command_failure_exit_code = true;
     interp.role = "CTEST";
     interp.global_props.set("CMAKE_ROLE", "CTEST".to_owned());
     register(&mut interp);
