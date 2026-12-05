@@ -8,7 +8,9 @@ use crate::configure::{add_cmake_paths, add_default_definitions, find_cmake_root
 use crate::interp::{CmdResult, Interp, Mode, err};
 use crate::util::{expand_list, is_on};
 
-use super::options::{Options, integer, number};
+#[cfg(unix)]
+use super::options::number;
+use super::options::{Options, integer};
 use super::{Log, sibling};
 
 #[derive(Clone, Debug)]
