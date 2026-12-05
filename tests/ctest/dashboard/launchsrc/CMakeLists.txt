@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.16)
+project(launchsrc C)
+include(CTest)
+add_library(launchwarn warn.c)
+target_compile_options(launchwarn PRIVATE -Wall)
+add_library(launcherr err.c)
+add_dependencies(launcherr launchwarn)

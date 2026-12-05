@@ -192,6 +192,19 @@ def cases():
         ("nested-script", ["-S", "nested.cmake"]),
         ("read-custom", ["-S", "custom.cmake"]),
         ("error-continue", ["-S", "errorcontinue.cmake"]),
+        ("build-gcc", ["-S", "buildgcc.cmake", "-V"]),
+        ("build-exceptions", ["-S", "buildexceptions.cmake", "-V"]),
+        ("build-custom", ["-S", "buildcustom.cmake", "-V"]),
+        ("build-max", ["-S", "buildmax.cmake", "-V"]),
+        ("build-failquiet", ["-S", "buildfail.cmake", "-V"]),
+        ("build-failedstart", ["-S", "buildfailedstart.cmake", "-V"]),
+        ("build-launch", ["-S", "buildlaunch.cmake", "-V"]),
+        ("build-spawn", ["-S", "buildspawn.cmake", "-V"]),
+        ("build-subst", ["-S", "buildsubst.cmake", "-V"]),
+        ("build-submit-index", ["-S", "buildsubmit.cmake", "-V"]),
+        ("configure-spawn-submit", ["-S", "configurespawn.cmake", "-V"]),
+        ("build-launch-fallback", ["-S", "buildlaunchfallback.cmake", "-V"]),
+        ("build-launch-spawn", ["-S", "buildlaunchspawn.cmake", "-V"]),
     ):
         yield "dashboard", name, [flags], {}
     for name, scripts in (
@@ -255,17 +268,24 @@ def _inflate_compressed_values(data):
         repl, data)
 
 
-# The cmake beside the candidate ctest (CMAKE_EXECUTABLE_NAME in its scripts).
+# The cmake/ctest beside the candidate ctest (CMAKE_EXECUTABLE_NAME and
+# CTEST_EXECUTABLE_NAME in its scripts).
 CANDIDATE_CMAKE = ROOT / "target/release/cmake"
+CANDIDATE_CTEST = ROOT / "target/release/ctest"
+ORACLE_CMAKE = ORACLE
+ORACLE_CTEST = ORACLE.with_name("ctest")
 
 
 def normalize(data, work, path, inflate_compressed=True):
     if inflate_compressed:
         data = _inflate_compressed_values(data)
     data = data.replace(os.fsencode(work), b"<WORK>").replace(os.fsencode(FIXTURES), b"<FIXTURES>")
-    data = data.replace(os.fsencode(ORACLE), b"<CMAKE>")
-    data = data.replace(os.fsencode(ORACLE.resolve()), b"<CMAKE>")
+    data = data.replace(os.fsencode(ORACLE_CMAKE), b"<CMAKE>")
+    data = data.replace(os.fsencode(ORACLE_CMAKE.resolve()), b"<CMAKE>")
     data = data.replace(os.fsencode(CANDIDATE_CMAKE), b"<CMAKE>")
+    data = data.replace(os.fsencode(ORACLE_CTEST), b"<CTEST>")
+    data = data.replace(os.fsencode(ORACLE_CTEST.resolve()), b"<CTEST>")
+    data = data.replace(os.fsencode(CANDIDATE_CTEST), b"<CTEST>")
     # Wall-clock durations print with %6.2f-style padding whose width
     # depends on the magnitude, so consume the padding as well.
     data = re.sub(rb" +\d+\.\d+(?= sec\b)", b" <SECONDS>", data)
@@ -291,9 +311,9 @@ def normalize(data, work, path, inflate_compressed=True):
         data = re.sub(rb'(?<=timestamp=")[^"]*', b"<DATETIME>", data)
         data = re.sub(rb'(?<=time=")[^"]*', b"<SECONDS>", data)
     # Wall-clock epochs and dates in every dashboard part.
-    if path.name in ("Test.xml", "Configure.xml", "Build.xml", "Done.xml",
-                     "Upload.xml", "Update.xml", "Coverage.xml", "MemCheck.xml",
-                     "Notes.xml"):
+    if re.fullmatch(
+            r"(?:Test|Configure|Build|Done|Upload|Update|Coverage|MemCheck|Notes)(?:_\d+)?\.xml",
+            path.name):
         data = re.sub(rb"(?<=Time>)\d+(?=</)", b"<EPOCH>", data)
         data = re.sub(rb"(?<=time>)\d+(?=</)", b"<EPOCH>", data)
         data = re.sub(rb"(?<=ElapsedMinutes>)\d+", b"<MIN>", data)
@@ -342,10 +362,16 @@ def run_case(case, binaries, configure):
                         relative = path.relative_to(build)
                         if fixture == "buildtest" and relative.parts[0] == "bt-build":
                             continue
-                        if (fixture == "dashboard" and relative.parts[0] == "scriptbin"
+                        if (fixture == "dashboard" and relative.parts[0] in ("scriptbin", "buildlaunch-bin", "buildlaunchfallback-bin", "buildlaunchspawn-bin")
                                 and (len(relative.parts) < 2 or relative.parts[1] != "Testing")):
                             continue
-                        result[(number, str(relative))] = normalize(
+                        key = str(relative)
+                        # Launcher fragment hashes include the side's own cmake
+                        # executable in the top-level build command.
+                        key = re.sub(r"(?:error|warning)-[0-9a-f]{32}\.xml$",
+                                     lambda match: match.group(0)[:match.group(0).index('-') + 1] + "<HASH>.xml",
+                                     key)
+                        result[(number, key)] = normalize(
                             path.read_bytes(), root, path, inflate_compressed=False)
             results.append(result)
             shutil.rmtree(build)
@@ -362,8 +388,11 @@ def main():
     parser.add_argument("-v", action="store_true")
     parser.add_argument("pattern", nargs="*", help="run cases containing these strings")
     args = parser.parse_args()
-    global CANDIDATE_CMAKE
+    global CANDIDATE_CMAKE, CANDIDATE_CTEST, ORACLE_CMAKE, ORACLE_CTEST
     CANDIDATE_CMAKE = args.candidate.with_name("cmake")
+    CANDIDATE_CTEST = args.candidate
+    ORACLE_CMAKE = args.oracle_cmake
+    ORACLE_CTEST = args.oracle
     selected = [case for case in cases() if not args.pattern or any(
         pattern in f"{case[0]}/{case[1]}" for pattern in args.pattern)]
     failures = 0
