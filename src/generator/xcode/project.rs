@@ -1380,11 +1380,11 @@ fn add_target(
                 continue;
             }
             let path = crate::util::collapse_full_path(&xcconfig, &project_dir.source_dir);
-            if !file_refs.contains_key(&path) {
-                let file = file_ref(graph, &project_dir.source_dir, &path, "text.xcconfig")?;
+            if let std::collections::btree_map::Entry::Vacant(entry) = file_refs.entry(path) {
+                let file = file_ref(graph, &project_dir.source_dir, entry.key(), "text.xcconfig")?;
                 graph.remove_attribute(file, "explicitFileType");
                 graph.set(file, "lastKnownFileType", "text.xcconfig".into());
-                file_refs.insert(path, file);
+                entry.insert(file);
                 children.push(file);
             }
         }
