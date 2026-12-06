@@ -58,6 +58,7 @@ enum Kind {
     InnoSetup,
     Nsis,
     DragNDrop,
+    Bundle,
 }
 
 #[derive(Clone, Copy)]
@@ -93,6 +94,7 @@ fn generator_info(name: &str) -> Option<GeneratorInfo> {
         "DragNDrop" if cfg!(target_os = "macos") => GeneratorInfo {
             kind: Kind::DragNDrop,
         },
+        "Bundle" if cfg!(target_os = "macos") => GeneratorInfo { kind: Kind::Bundle },
         _ => return None,
     })
 }
@@ -120,6 +122,7 @@ fn generator_list() -> Vec<(&'static str, &'static str)> {
     // cmCPackGeneratorFactory registers the macOS generators on Apple.
     if cfg!(target_os = "macos") {
         list.push(("DragNDrop", "Mac OSX Drag And Drop"));
+        list.push(("Bundle", "Mac OSX bundle"));
         list.sort_by(|a, b| a.0.cmp(b.0));
     }
     list
@@ -535,7 +538,7 @@ impl Generator {
             name: name.to_owned(),
             kind,
             // cmCPackDragNDropGenerator defaults to one package.
-            method: if kind == Kind::DragNDrop {
+            method: if matches!(kind, Kind::DragNDrop | Kind::Bundle) {
                 Method::OnePackage
             } else {
                 Method::OnePackagePerGroup
@@ -573,6 +576,7 @@ impl Generator {
             Kind::InnoSetup => "cmCPackInnoSetupGenerator",
             Kind::Nsis => "cmCPackNSISGenerator",
             Kind::DragNDrop => "cmCPackDragNDropGenerator",
+            Kind::Bundle => "cmCPackBundleGenerator",
         }
     }
 
@@ -592,7 +596,7 @@ impl Generator {
             Kind::External => ".json",
             Kind::NuGet => ".nupkg",
             Kind::Ifw | Kind::InnoSetup | Kind::Nsis => ".exe",
-            Kind::DragNDrop => ".dmg",
+            Kind::DragNDrop | Kind::Bundle => ".dmg",
         }
         // The archive extension may be overridden; callers use extension().
     }
@@ -646,6 +650,15 @@ impl Generator {
 
     fn supports_absolute_destination(&self) -> bool {
         !matches!(self.kind, Kind::Deb | Kind::Rpm)
+    }
+
+    /// `GetPackagingInstallPrefix`.
+    fn packaging_install_prefix(&self, interp: &Interp) -> String {
+        #[cfg(unix)]
+        if self.kind == Kind::Bundle {
+            return dragndrop::bundle_install_prefix(interp);
+        }
+        option(interp, "CPACK_PACKAGING_INSTALL_PREFIX").unwrap_or_else(|| "/".into())
     }
 
     fn supports_setdest(&self) -> i32 {
@@ -740,8 +753,10 @@ impl Generator {
             }
             #[cfg(unix)]
             Kind::DragNDrop => dragndrop::initialize(self, interp, log),
+            #[cfg(unix)]
+            Kind::Bundle => dragndrop::initialize_bundle(self, interp, log),
             #[cfg(not(unix))]
-            Kind::DragNDrop => false,
+            Kind::DragNDrop | Kind::Bundle => false,
         }
     }
 
@@ -907,9 +922,7 @@ impl Generator {
         let setdest =
             util::is_on_opt(setdest_value.as_deref()) || internally_on(setdest_value.as_deref());
         if !setdest {
-            temp_install.push_str(
-                &option(interp, "CPACK_PACKAGING_INSTALL_PREFIX").unwrap_or_else(|| "/".into()),
-            );
+            temp_install.push_str(&self.packaging_install_prefix(interp));
         }
         if !make_directory(&bare_temp, None) {
             log.error(&format!(
@@ -1396,9 +1409,7 @@ impl Generator {
             }
         }
         if !setdest {
-            temp_install.push_str(
-                &option(outer, "CPACK_PACKAGING_INSTALL_PREFIX").unwrap_or_else(|| "/".into()),
-            );
+            temp_install.push_str(&self.packaging_install_prefix(outer));
         }
         let mut interp = new_script_interp(&outer.home_binary, self.trace, self.trace_expand);
         let capture = Rc::new(std::cell::RefCell::new(Vec::new()));
@@ -1700,8 +1711,10 @@ impl Generator {
             Kind::Ifw | Kind::InnoSetup | Kind::Nsis => false,
             #[cfg(unix)]
             Kind::DragNDrop => dragndrop::package_files(self, interp, log),
+            #[cfg(unix)]
+            Kind::Bundle => dragndrop::package_bundle(self, interp, log),
             #[cfg(not(unix))]
-            Kind::DragNDrop => false,
+            Kind::DragNDrop | Kind::Bundle => false,
         }
     }
 }

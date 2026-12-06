@@ -713,3 +713,136 @@ fn region_code(language: &str) -> Result<u16, String> {
 fn region_code(language: &str) -> Result<u16, String> {
     Err(format!("{language} is not a recognized language"))
 }
+
+/// `cmCPackBundleGenerator::InitializeInternal`.
+pub(super) fn initialize_bundle(
+    generator: &mut Generator,
+    interp: &mut Interp,
+    log: &mut Logger,
+) -> bool {
+    if option(interp, "CPACK_BUNDLE_NAME").is_none() {
+        log.error("CPACK_BUNDLE_NAME must be set to use the Bundle generator.");
+        return false;
+    }
+    if option(interp, "CPACK_BUNDLE_APPLE_CERT_APP").is_some() {
+        let Some(codesign) = find_program("codesign", &[]) else {
+            log.error("Cannot locate codesign command");
+            return false;
+        };
+        set_if_not_set(interp, "CPACK_COMMAND_CODESIGN", &codesign);
+    }
+    initialize(generator, interp, log)
+}
+
+/// `cmCPackBundleGenerator::GetPackagingInstallPrefix`.
+pub(super) fn bundle_install_prefix(interp: &Interp) -> String {
+    format!(
+        "/{}.app/Contents/Resources",
+        option(interp, "CPACK_BUNDLE_NAME").unwrap_or_default()
+    )
+}
+
+/// `cmCPackBundleGenerator::PackageFiles`.
+pub(super) fn package_bundle(
+    generator: &mut Generator,
+    interp: &mut Interp,
+    log: &mut Logger,
+) -> bool {
+    let toplevel = generator.toplevel.clone();
+    if !construct_bundle(interp, log, &toplevel) || !sign_bundle(interp, log, &toplevel) {
+        return false;
+    }
+    let output = generator
+        .package_file_names
+        .first()
+        .cloned()
+        .unwrap_or_default();
+    create_dmg(generator, interp, log, &toplevel, &output)
+}
+
+/// `cmCPackBundleGenerator::ConstructBundle`.
+fn construct_bundle(interp: &Interp, log: &mut Logger, staging: &str) -> bool {
+    let get = |name: &str| option(interp, name).unwrap_or_default();
+    let name = get("CPACK_BUNDLE_NAME");
+    if name.is_empty() {
+        log.error("CPACK_BUNDLE_NAME must be set.");
+        return false;
+    }
+    let plist = get("CPACK_BUNDLE_PLIST");
+    if plist.is_empty() {
+        log.error("CPACK_BUNDLE_PLIST must be set.");
+        return false;
+    }
+    let icon = get("CPACK_BUNDLE_ICON");
+    if icon.is_empty() {
+        log.error("CPACK_BUNDLE_ICON must be set.");
+        return false;
+    }
+    let startup = get("CPACK_BUNDLE_STARTUP_COMMAND");
+    let contents = format!("{staging}/{name}.app/Contents");
+    if !copy_file(&plist, &format!("{contents}/Info.plist"), log) {
+        log.error("Error copying plist.  Check the value of CPACK_BUNDLE_PLIST.");
+        return false;
+    }
+    if !copy_file(&icon, &format!("{contents}/Resources/{name}.icns"), log) {
+        log.error("Error copying bundle icon.  Check the value of CPACK_BUNDLE_ICON.");
+        return false;
+    }
+    if !startup.is_empty() {
+        let target = format!("{contents}/MacOS/{name}");
+        if !copy_file(&startup, &target, log) {
+            log.error(
+                "Error copying startup command.  Check the value of CPACK_BUNDLE_STARTUP_COMMAND.",
+            );
+            return false;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&target, fs::Permissions::from_mode(0o777));
+    }
+    true
+}
+
+/// `cmCPackBundleGenerator::SignBundle`.
+fn sign_bundle(interp: &Interp, log: &mut Logger, src_dir: &str) -> bool {
+    let get = |name: &str| option(interp, name).unwrap_or_default();
+    let cert = get("CPACK_BUNDLE_APPLE_CERT_APP");
+    if cert.is_empty() {
+        return true;
+    }
+    let codesign = get("CPACK_COMMAND_CODESIGN");
+    let bundle = format!("{src_dir}/{}.app", get("CPACK_BUNDLE_NAME"));
+    let parameter = option(interp, "CPACK_BUNDLE_APPLE_CODESIGN_PARAMETER")
+        .unwrap_or_else(|| "--deep -f".to_owned());
+    for file in crate::util::expand_list(&get("CPACK_BUNDLE_APPLE_CODESIGN_FILES"), false) {
+        let command = format!(
+            "{codesign} {parameter} -s \"{cert}\" -i {} \"{bundle}{file}\"",
+            get("CPACK_APPLE_BUNDLE_ID")
+        );
+        if let Err(output) = run_command(&command, log) {
+            log.error(&format!("Error signing file:{bundle}{file}\n{output}"));
+            return false;
+        }
+    }
+    let command = format!("{codesign} {parameter} -s \"{cert}\" \"{bundle}\"");
+    if let Err(output) = run_command(&command, log) {
+        log.error(&format!("Error signing the application binary.\n{output}"));
+        return false;
+    }
+    let mut command = format!("{codesign} {parameter} -s \"{cert}\"");
+    let entitlements = option(interp, "CPACK_BUNDLE_APPLE_ENTITLEMENTS");
+    if let Some(entitlements) = &entitlements {
+        command.push_str(&format!(" --entitlements {entitlements}"));
+    }
+    command.push_str(&format!(" \"{bundle}\""));
+    if let Err(output) = run_command(&command, log) {
+        log.error(&format!("Error signing the application package.\n{output}"));
+        return false;
+    }
+    log.output("- Application has been codesigned");
+    log.verbose(if entitlements.is_some() {
+        "with entitlement sandboxing"
+    } else {
+        "without entitlement sandboxing"
+    });
+    true
+}
