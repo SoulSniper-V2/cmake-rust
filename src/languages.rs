@@ -649,7 +649,14 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
                 let _ = std::fs::remove_file(format!("{root_bin}/CMake{lang}Compiler.cmake"));
                 if !interp.in_try_compile {
                     let env_var = interp.get_def(&compiler_env).map(str::to_owned);
-                    let advice = compiler_advice(lang, env_var.as_deref());
+                    // cmGlobalXCodeGenerator and cmGlobalVisualStudioGenerator
+                    // override PrintCompilerAdvice to print nothing.
+                    let generator = interp.get_safe("CMAKE_GENERATOR");
+                    let advice = if generator == "Xcode" || generator.starts_with("Visual Studio") {
+                        String::new()
+                    } else {
+                        compiler_advice(lang, env_var.as_deref())
+                    };
                     let text = format!("{no_compiler}{advice}");
                     interp.issue(MessageType::FatalError, &text);
                     fatal_error = true;
