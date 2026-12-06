@@ -293,19 +293,6 @@ fn shell_escape(value: &str, allow_make_vars: bool) -> String {
     crate::outconv::escape_for_shell(value, flags)
 }
 
-fn command_line(argv: &[String], allow_make_vars: bool, old_style: bool) -> String {
-    argv.iter()
-        .map(|arg| {
-            if old_style {
-                arg.replace(' ', "\\ ")
-            } else {
-                shell_escape(arg, allow_make_vars)
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// `cmGhsMultiTargetGenerator::WriteCustomCommandsHelper` (Unix host).
 /// Uses the command's single `cmCustomCommandGenerator` evaluation.
 fn write_custom_command_script(
@@ -324,15 +311,28 @@ fn write_custom_command_script(
     if !evaluated.working_directory.is_empty() {
         dir = evaluated.working_directory.clone();
     }
-    lines.push(format!("cd {}", shell_escape(&dir, false)));
-    for argv in &evaluated.command_lines {
-        if !argv.is_empty() && !argv[0].is_empty() {
-            lines.push(command_line(
-                argv,
-                command.escape_allow_make_vars,
-                evaluated.escape_old_style,
-            ));
+    // ConvertToOutputFormat(dir, SHELL).
+    lines.push(format!("cd {}", shell_escape(&dir, true)));
+    let current_binary = ctx.interp.makefiles[command.makefile].binary_dir.clone();
+    for (index, argv) in evaluated.command_lines.iter().enumerate() {
+        let Some(program) = argv.first().filter(|program| !program.is_empty()) else {
+            continue;
+        };
+        // The command is collapsed, made relative to the current binary
+        // directory when that is the working directory (with "./" if it
+        // lost its slash), converted for the shell, then given its
+        // arguments by cmCustomCommandGenerator::AppendArguments.
+        let mut program = program.replace("/./", "/");
+        let had_slash = program.contains('/');
+        if evaluated.working_directory.is_empty() {
+            program = custom::maybe_relative_to(ctx, command.makefile, &current_binary, &program);
         }
+        if had_slash && !program.contains('/') {
+            program = format!("./{program}");
+        }
+        let mut line = shell_escape(&program, true);
+        evaluated.append_arguments(ctx, index, crate::outconv::MAKE_UNIX, &mut line);
+        lines.push(line);
     }
     let mut out = String::new();
     for line in lines {
@@ -462,9 +462,7 @@ fn ordered_custom_commands<'a>(
         let Some(command) = stored_custom_command(ctx, target, &source.path) else {
             continue;
         };
-        if command.outputs.is_empty()
-            || (command.command_lines.is_empty() && command.depends.is_empty())
-        {
+        if command.outputs.is_empty() {
             continue;
         }
         let key = command
