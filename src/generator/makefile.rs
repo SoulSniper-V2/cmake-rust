@@ -698,7 +698,13 @@ fn makefile_create_rule_var(
         }
         TargetKind::StaticLibrary => format!("CMAKE_{language}_CREATE_STATIC_LIBRARY"),
         TargetKind::SharedLibrary => {
-            if target.is_archived_aix_shared_library() {
+            if target.is_framework_on_apple() {
+                // cmMakefileLibraryTargetGenerator::WriteFrameworkRules uses
+                // the framework rule variable rather than the plain shared
+                // library rule (including its independent USE_WATCOM_QUOTE
+                // setting).
+                format!("CMAKE_{language}_CREATE_MACOSX_FRAMEWORK")
+            } else if target.is_archived_aix_shared_library() {
                 format!("CMAKE_{language}_CREATE_SHARED_LIBRARY_ARCHIVE")
             } else {
                 format!("CMAKE_{language}_CREATE_SHARED_LIBRARY")
@@ -1846,8 +1852,12 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                     &source.language,
                     arch,
                 );
+                // cmMakefileTargetGenerator::WriteObjectRuleFiles appends
+                // the PCH header and file paths unconditionally.  Watcom has
+                // no PCH object path, so its empty GetPchFile result becomes
+                // an intentionally empty dependency line in the makefile.
+                depends.push(self.top_rule_path(dir, &header));
                 if !header.is_empty() {
-                    depends.push(self.top_rule_path(dir, &header));
                     impl_depends.add(
                         &source.language,
                         &object_full,
@@ -1863,9 +1873,7 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                         &source.language,
                         arch,
                     );
-                    if !file.is_empty() {
-                        depends.push(self.top_rule_path(dir, &file));
-                    }
+                    depends.push(self.top_rule_path(dir, &file));
                 }
             }
         }
@@ -3613,6 +3621,19 @@ Since the policy is not set, legacy libraries de-duplication strategy will be ap
                 .ctx
                 .var_safe(target.makefile, &format!("CMAKE_{language}_ARCHIVE_FINISH"));
             template = format!("{create};{finish}");
+        }
+        if target.kind == TargetKind::Executable && target.is_executable_with_exports() {
+            // cmMakefileExecutableTargetGenerator::WriteExecutableRule
+            // appends CMAKE_<lang>_CREATE_IMPORT_LIBRARY to the link rule
+            // command list for executables with ENABLE_EXPORTS.
+            let import_rule = self.ctx.var_safe(
+                target.makefile,
+                &format!("CMAKE_{language}_CREATE_IMPORT_LIBRARY"),
+            );
+            if !import_rule.is_empty() {
+                template.push(';');
+                template.push_str(&import_rule);
+            }
         }
         let link_vars = flags::link_language_flag_vars(self.ctx, target, &config, language);
         let flags = if target.kind == TargetKind::Executable {

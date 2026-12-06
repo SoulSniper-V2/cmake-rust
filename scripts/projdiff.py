@@ -51,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -262,11 +263,31 @@ def safe_child(root, relative):
     return root / path
 
 
+def wait_next_second():
+    now = time.time()
+    wait = int(now) + 1.02 - now
+    if wait > 0:
+        time.sleep(wait)
+
+
+def touch_rebuild_path(path, coarse_mtime=False):
+    if coarse_mtime:
+        # WMake compares file times with one-second resolution.  Advance past
+        # the current second before touching so the touched input is strictly
+        # newer than prior build products, and advance again afterwards so
+        # products remade by the next build are strictly newer than the input.
+        wait_next_second()
+    path.touch()
+    if coarse_mtime:
+        wait_next_second()
+
+
 def run_rebuild_scenarios(result, case, generator, build, env, work, src):
     # A verbose serial build is deterministic and its output is effectively
     # the rebuild command list (plus the shell's own tracing/output).
     proc = run_build(generator, build, env, work, verbose=True)
     record_build(result, "rebuild.initial-noop", proc, build)
+    coarse_mtime = generator == "Watcom WMake"
     target, config = "", ""
     step = 0
     for raw in (case / "rebuild.txt").read_text().splitlines():
@@ -283,11 +304,11 @@ def run_rebuild_scenarios(result, case, generator, build, env, work, src):
             continue
         step += 1
         if op == "touch":
-            safe_child(src, argument).touch()
+            touch_rebuild_path(safe_child(src, argument), coarse_mtime)
         elif op == "touch-src":
-            safe_child(src, argument).touch()
+            touch_rebuild_path(safe_child(src, argument), coarse_mtime)
         elif op == "touch-build":
-            safe_child(build, argument).touch()
+            touch_rebuild_path(safe_child(build, argument), coarse_mtime)
         elif op == "rm-build":
             safe_child(build, argument).unlink()
         elif op != "build":
@@ -377,9 +398,12 @@ def run_side(binary, case, work):
             if path.name.startswith("index-"):
                 continue
             key = re.sub(r"-[0-9a-f]{20}\.json$", "", path.name)
-            # cmFileAPI writes a failed run's reply index as
-            # "error-<ComputeSuffixTime>.json": key it by kind, compare text.
-            key = re.sub(r"^error-[0-9T-]+\.json$", "error", key)
+            # A failed generation writes its index as error-<timestamp>.json:
+            # cmFileAPI::WriteReplies passes ComputeSuffixTime to WriteJsonFile.
+            # That name is genuinely time-derived, unlike the content hashes
+            # used for a successful reply.
+            key = re.sub(r"^error-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{4}\.json$",
+                         "error-<TIME>.json", key)
             # Byte-compare the text (jsoncpp's layout included); only the
             # hashed references between reply objects are hidden.
             text = path.read_text()

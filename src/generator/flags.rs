@@ -125,12 +125,48 @@ fn compute_compile_features(ctx: &GenCtx, target: &Target) -> bool {
             }
         }
         for (feature, _) in items {
-            if crate::commands::targets::compile_feature_language(&feature).is_none() {
+            let Some((lang, _)) = crate::commands::targets::compile_feature_language(&feature)
+            else {
                 ctx.error(
                     super::target::directory_backtrace(ctx, target.makefile),
                     format!(
                         "Specified unknown feature \"{feature}\" for target \"{}\".",
                         target.name
+                    ),
+                );
+                return false;
+            };
+            // cmStandardLevelResolver::CheckCompileFeaturesAvailable, as
+            // used by cmGeneratorTarget::ComputeCompileFeatures: features of
+            // a language that is not enabled are permitted, but an enabled
+            // compiler must advertise both a feature list and this feature.
+            if !ctx
+                .interp
+                .langs
+                .enabled
+                .iter()
+                .any(|enabled| enabled == lang)
+            {
+                continue;
+            }
+            let available = ctx.var(target.makefile, &format!("CMAKE_{lang}_COMPILE_FEATURES"));
+            let id = ctx.var_safe(target.makefile, &format!("CMAKE_{lang}_COMPILER_ID"));
+            let version = ctx.var_safe(target.makefile, &format!("CMAKE_{lang}_COMPILER_VERSION"));
+            if available.as_deref().unwrap_or_default().is_empty() {
+                ctx.error(
+                    super::target::directory_backtrace(ctx, target.makefile),
+                    format!("No known features for {lang} compiler\n\"{id}\"\nversion {version}."),
+                );
+                return false;
+            }
+            if !expand_list(&available.unwrap_or_default(), false)
+                .iter()
+                .any(|item| item == &feature)
+            {
+                ctx.error(
+                    super::target::directory_backtrace(ctx, target.makefile),
+                    format!(
+                        "The compiler feature \"{feature}\" is not known to {lang} compiler\n\"{id}\"\nversion {version}."
                     ),
                 );
                 return false;
