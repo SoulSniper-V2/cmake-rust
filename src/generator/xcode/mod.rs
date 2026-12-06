@@ -5,6 +5,7 @@ mod pbx;
 mod project;
 mod scheme;
 
+use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 use std::process::Command;
@@ -60,6 +61,47 @@ fn effective_platform_name(interp: &Interp, sysroot: &str) -> bool {
             || crate::apple::Sdk::of(sysroot) != crate::apple::Sdk::MacOs,
             is_on,
         )
+}
+
+/// `cmLocalXCodeGenerator::AddGeneratorSpecificInstallSetup`.
+pub(super) fn install_setup(ctx: &GenCtx, directory: usize, out: &mut String) {
+    writeln!(
+        out,
+        "set(CMAKE_BINARY_DIR \"{}\")\n",
+        ctx.interp.home_binary
+    )
+    .unwrap();
+    use crate::apple::Sdk;
+    let platform = match Sdk::of(&ctx.var_safe(directory, "CMAKE_OSX_SYSROOT")) {
+        Sdk::MacOs => return,
+        Sdk::AppleTvOs => "appletvos",
+        Sdk::AppleTvSimulator => "appletvsimulator",
+        Sdk::IPhoneOs => "iphoneos",
+        Sdk::IPhoneSimulator => "iphonesimulator",
+        Sdk::WatchOs => "watchos",
+        Sdk::WatchSimulator => "watchsimulator",
+        Sdk::XrOs => "xros",
+        Sdk::XrSimulator => "xrsimulator",
+    };
+    for (name, fallback) in [
+        ("PLATFORM_NAME", platform.to_owned()),
+        ("EFFECTIVE_PLATFORM_NAME", format!("-{platform}")),
+    ] {
+        write!(
+            out,
+            r#"if(NOT {name})
+  if(NOT "$ENV{{{name}}}" STREQUAL "")
+    set({name} "$ENV{{{name}}}")
+  endif()
+  if(NOT {name})
+    set({name} {fallback})
+  endif()
+endif()
+
+"#
+        )
+        .unwrap();
+    }
 }
 
 /// cmGlobalXCodeGenerator::XCodeEscapePath, for values in build settings.

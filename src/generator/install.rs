@@ -266,12 +266,7 @@ endif()
         }
     }
     if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
-        writeln!(
-            out,
-            "set(CMAKE_BINARY_DIR \"{}\")\n",
-            ctx.interp.home_binary
-        )
-        .unwrap();
+        super::xcode::install_setup(ctx, index, &mut out);
     }
     let interleave = directory_policy(ctx, index, "CMP0082") == PolicyStatus::New;
     let mut children = mf.children.iter();
