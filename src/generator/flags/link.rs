@@ -124,7 +124,7 @@ pub fn link_flag_vars(ctx: &GenCtx, target: &Target, config: &str, language: &st
         }
         append(&mut flags, &encode_literal_gen(&inputs, &raw));
 
-        let options = inputs
+        let options: Vec<String> = inputs
             .usage("LINK_OPTIONS")
             .into_iter()
             .scan(false, |device_only, item| {
@@ -137,11 +137,7 @@ pub fn link_flag_vars(ctx: &GenCtx, target: &Target, config: &str, language: &st
             })
             .flatten()
             .collect();
-        append_options_gen(
-            &inputs,
-            &mut flags,
-            resolve_wrapper(&inputs, options, "LINKER"),
-        );
+        append_options_gen(&inputs, &mut flags, options);
 
         let mut extra = String::new();
         if inputs
@@ -280,7 +276,7 @@ pub fn makefile_link_flags(ctx: &GenCtx, target: &Target, config: &str, language
     {
         append(&mut target_flags, &encode_literal_gen(&inputs, value));
     }
-    let options = inputs
+    let options: Vec<String> = inputs
         .usage("LINK_OPTIONS")
         .into_iter()
         .scan(false, |device_only, item| {
@@ -293,11 +289,7 @@ pub fn makefile_link_flags(ctx: &GenCtx, target: &Target, config: &str, language
         })
         .flatten()
         .collect();
-    append_options_gen(
-        &inputs,
-        &mut target_flags,
-        resolve_wrapper(&inputs, options, "LINKER"),
-    );
+    append_options_gen(&inputs, &mut target_flags, options);
     let mut extra = String::new();
     if inputs
         .lang_var("LINK_MODE")
@@ -619,7 +611,7 @@ pub fn xcode_link_options(ctx: &GenCtx, target: &Target, config: &str, language:
         append(&mut flags, value);
     }
     // LINK_OPTIONS are escaped.
-    let options = inputs
+    let options: Vec<String> = inputs
         .usage("LINK_OPTIONS")
         .into_iter()
         .scan(false, |device_only, item| {
@@ -632,11 +624,7 @@ pub fn xcode_link_options(ctx: &GenCtx, target: &Target, config: &str, language:
         })
         .flatten()
         .collect();
-    append_options_gen(
-        &inputs,
-        &mut flags,
-        resolve_wrapper(&inputs, options, "LINKER"),
-    );
+    append_options_gen(&inputs, &mut flags, options);
     flags
 }
 
