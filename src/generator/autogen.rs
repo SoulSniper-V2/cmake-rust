@@ -1751,11 +1751,14 @@ impl Initializer {
         interp.makefiles[dir]
             .output_files
             .push(self.info_file.clone());
+        // Only the Ninja and Makefile generators use the depfile graph.
+        let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or_default();
         let use_depfile = self.qt
             >= (IntegerVersion {
                 major: 5,
                 minor: 15,
-            });
+            })
+            && (generator.contains("Ninja") || generator.contains("Make"));
         let mut autogen_byproducts = Vec::new();
         let mut timestamp_byproducts = Vec::new();
         if self.moc_enabled {
