@@ -6,6 +6,8 @@ mod deb;
 #[cfg(unix)]
 mod dragndrop;
 mod external;
+#[cfg(unix)]
+mod pkg;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -59,6 +61,7 @@ enum Kind {
     Nsis,
     DragNDrop,
     Bundle,
+    ProductBuild,
 }
 
 #[derive(Clone, Copy)]
@@ -95,6 +98,9 @@ fn generator_info(name: &str) -> Option<GeneratorInfo> {
             kind: Kind::DragNDrop,
         },
         "Bundle" if cfg!(target_os = "macos") => GeneratorInfo { kind: Kind::Bundle },
+        "productbuild" if cfg!(target_os = "macos") => GeneratorInfo {
+            kind: Kind::ProductBuild,
+        },
         _ => return None,
     })
 }
@@ -123,6 +129,7 @@ fn generator_list() -> Vec<(&'static str, &'static str)> {
     if cfg!(target_os = "macos") {
         list.push(("DragNDrop", "Mac OSX Drag And Drop"));
         list.push(("Bundle", "Mac OSX bundle"));
+        list.push(("productbuild", "Mac OSX pkg"));
         list.sort_by(|a, b| a.0.cmp(b.0));
     }
     list
@@ -222,6 +229,8 @@ struct Component {
     description: String,
     installation_types: Vec<String>,
     archive_file: String,
+    /// `cmCPackComponent::Plist`.
+    plist: String,
     dependencies: Vec<String>,
     files: Vec<String>,
 }
@@ -538,7 +547,7 @@ impl Generator {
             name: name.to_owned(),
             kind,
             // cmCPackDragNDropGenerator defaults to one package.
-            method: if matches!(kind, Kind::DragNDrop | Kind::Bundle) {
+            method: if matches!(kind, Kind::DragNDrop | Kind::Bundle | Kind::ProductBuild) {
                 Method::OnePackage
             } else {
                 Method::OnePackagePerGroup
@@ -577,6 +586,7 @@ impl Generator {
             Kind::Nsis => "cmCPackNSISGenerator",
             Kind::DragNDrop => "cmCPackDragNDropGenerator",
             Kind::Bundle => "cmCPackBundleGenerator",
+            Kind::ProductBuild => "cmCPackProductBuildGenerator",
         }
     }
 
@@ -597,6 +607,7 @@ impl Generator {
             Kind::NuGet => ".nupkg",
             Kind::Ifw | Kind::InnoSetup | Kind::Nsis => ".exe",
             Kind::DragNDrop | Kind::Bundle => ".dmg",
+            Kind::ProductBuild => ".pkg",
         }
         // The archive extension may be overridden; callers use extension().
     }
@@ -637,7 +648,7 @@ impl Generator {
             | Kind::Stgz => is_on(interp, "CPACK_ARCHIVE_COMPONENT_INSTALL"),
             Kind::Deb => is_on(interp, "CPACK_DEB_COMPONENT_INSTALL"),
             Kind::Rpm => is_on(interp, "CPACK_RPM_COMPONENT_INSTALL"),
-            Kind::External | Kind::DragNDrop => true,
+            Kind::External | Kind::DragNDrop | Kind::ProductBuild => true,
             _ => false,
         }
     }
@@ -755,8 +766,10 @@ impl Generator {
             Kind::DragNDrop => dragndrop::initialize(self, interp, log),
             #[cfg(unix)]
             Kind::Bundle => dragndrop::initialize_bundle(self, interp, log),
+            #[cfg(unix)]
+            Kind::ProductBuild => pkg::initialize(interp, log),
             #[cfg(not(unix))]
-            Kind::DragNDrop | Kind::Bundle => false,
+            Kind::DragNDrop | Kind::Bundle | Kind::ProductBuild => false,
         }
     }
 
@@ -1203,6 +1216,7 @@ impl Generator {
                     installation_types,
                     archive_file: option_nonempty(interp, &format!("{prefix}_ARCHIVE_FILE"))
                         .unwrap_or_default(),
+                    plist: option_nonempty(interp, &format!("{prefix}_PLIST")).unwrap_or_default(),
                     dependencies,
                     files: Vec::new(),
                 },
@@ -1713,8 +1727,10 @@ impl Generator {
             Kind::DragNDrop => dragndrop::package_files(self, interp, log),
             #[cfg(unix)]
             Kind::Bundle => dragndrop::package_bundle(self, interp, log),
+            #[cfg(unix)]
+            Kind::ProductBuild => pkg::package_files(self, interp, log),
             #[cfg(not(unix))]
-            Kind::DragNDrop | Kind::Bundle => false,
+            Kind::DragNDrop | Kind::Bundle | Kind::ProductBuild => false,
         }
     }
 }

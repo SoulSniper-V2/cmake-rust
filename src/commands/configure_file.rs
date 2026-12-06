@@ -262,6 +262,11 @@ fn configure_file(interp: &mut Interp, args: &[String]) -> CmdResult {
     )
 }
 
+/// `cmCPackGenerator::ConfigureFile`: `@VAR@` substitution of a template.
+pub(crate) fn configure_file_at_only(interp: &mut Interp, input: &str, output: &str) -> bool {
+    configure_file_core(interp, input, output, false, None, true, false, 0).is_ok()
+}
+
 /// `cmMakefile::ConfigureFile` after argument handling.
 #[allow(
     clippy::too_many_arguments,

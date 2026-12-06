@@ -37,9 +37,17 @@ pub struct XmlWriter {
     is_content: bool,
     break_attrib: bool,
     indentation: String,
+    level: usize,
 }
 
 impl XmlWriter {
+    /// `cmXMLWriter(output, level)`: indentation starts at `level`.
+    pub fn with_level(level: usize) -> XmlWriter {
+        let mut writer = XmlWriter::new();
+        writer.level = level;
+        writer
+    }
+
     pub fn new() -> XmlWriter {
         XmlWriter {
             out: String::new(),
@@ -49,6 +57,7 @@ impl XmlWriter {
             is_content: false,
             break_attrib: false,
             indentation: "\t".to_owned(),
+            level: 0,
         }
     }
 
@@ -74,7 +83,7 @@ impl XmlWriter {
     fn line_break(&mut self, condition: bool) {
         if condition {
             self.out.push('\n');
-            for _ in 0..self.indent {
+            for _ in 0..self.indent + self.level {
                 self.out.push_str(&self.indentation);
             }
         }
