@@ -371,6 +371,10 @@ pub fn makefile_link_flags(ctx: &GenCtx, target: &Target, config: &str, language
         append_link_variable(&inputs, &mut flags, &creation_flags(&inputs));
         let config_var = if target.kind == TargetKind::ModuleLibrary {
             "CMAKE_MODULE_LINKER_FLAGS"
+        } else if target.is_framework_on_apple() {
+            // cmMakefileLibraryTargetGenerator::WriteFrameworkRules uses the
+            // framework linker variable, not CMAKE_SHARED_LINKER_FLAGS.
+            "CMAKE_MACOSX_FRAMEWORK_LINKER_FLAGS"
         } else {
             "CMAKE_SHARED_LINKER_FLAGS"
         };
