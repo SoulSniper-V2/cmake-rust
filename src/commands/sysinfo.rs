@@ -946,6 +946,10 @@ fn mac_sysctl_string(name: &std::ffi::CStr) -> String {
 }
 
 #[cfg(target_os = "macos")]
+#[allow(
+    deprecated,
+    reason = "libc still provides mach_host_self; no extra crate for one call"
+)]
 fn mac_memory(memory: &mut BTreeMap<String, u64>) {
     let mut stats = std::mem::MaybeUninit::<libc::vm_statistics_data_t>::uninit();
     let mut count = (std::mem::size_of::<libc::vm_statistics_data_t>()
