@@ -530,6 +530,31 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
     }
     defs.push("$(inherited)".to_owned());
     attrs.insert("GCC_PREPROCESSOR_DEFINITIONS".to_owned(), scalar_list(defs));
+    // Precompile Headers: GetPchHeader for the language chosen for
+    // target-wide preprocessor definitions (the linker language when it is
+    // one of CXX, C, OBJCXX, OBJC, else the first of those the target uses).
+    if let Some(target) = target.filter(|target| native(target)) {
+        const PP_LANGS: [&str; 4] = ["CXX", "C", "OBJCXX", "OBJC"];
+        let linker = gt::linker_language(&ctx, target, config);
+        let lang = if PP_LANGS.contains(&linker.as_str()) {
+            linker
+        } else {
+            let languages: BTreeSet<String> = gt::sources(&ctx, target, config)
+                .iter()
+                .map(|source| source.language.clone())
+                .collect();
+            PP_LANGS
+                .iter()
+                .find(|lang| languages.contains(**lang))
+                .map(|lang| (*lang).to_owned())
+                .unwrap_or_default()
+        };
+        let header = super::super::pch::pch_header(&ctx, target, config, &lang, "");
+        if !header.is_empty() {
+            attrs.insert("GCC_PREFIX_HEADER".to_owned(), header.into());
+            attrs.insert("GCC_PRECOMPILE_PREFIX_HEADER".to_owned(), "YES".into());
+        }
+    }
     if let Some(target) = target {
         apply_attributes(
             &ctx,
