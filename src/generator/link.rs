@@ -1016,8 +1016,9 @@ impl<'a, 'i> Query<'a, 'i> {
             resolved = self.ctx.target(alias);
         }
         // cmGlobalGenerator::FindGeneratorTarget: the search index keeps the
-        // generator target registered last under a name.
-        if resolved.is_some_and(|target| target.generator_provided)
+        // generator target registered last under a name, unless the plain
+        // entry is the directory's own.
+        if resolved.is_some_and(|target| target.generator_provided && target.makefile != directory)
             && let Some(last) = self
                 .ctx
                 .interp
