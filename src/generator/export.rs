@@ -1667,70 +1667,40 @@ impl<'a, 'b> Exporter<'a, 'b> {
             self.managed_property(tgt, suffix, props);
             return;
         }
-        // IMPORTED_LINK_INTERFACE_LANGUAGES (only static libraries
-        // propagate their link implementation languages).
-        if tgt.kind == TargetKind::StaticLibrary {
-            let languages = target::link_implementation_languages(self.ctx, tgt, config);
-            if !languages.is_empty() {
-                props.insert(
-                    format!("IMPORTED_LINK_INTERFACE_LANGUAGES{suffix}"),
-                    languages.join(";"),
-                );
-            }
+        // cmExportFileGenerator::SetImportDetailProperties reads the
+        // memoized cmLinkInterface completed by GetLinkInterface; it does
+        // not re-evaluate INTERFACE_LINK_LIBRARIES or LINK_LIBRARIES here.
+        let query = super::link::Query::new(self.ctx, config, "");
+        let iface = super::link::interface_full(&query, tgt, tgt);
+        if !iface.languages.is_empty() {
+            props.insert(
+                format!("IMPORTED_LINK_INTERFACE_LANGUAGES{suffix}"),
+                iface.languages.join(";"),
+            );
         }
-        // IMPORTED_LINK_DEPENDENT_LIBRARIES: runtime dependencies of shared
-        // libraries not already in the link interface.
-        if matches!(
-            tgt.kind,
-            TargetKind::SharedLibrary | TargetKind::StaticLibrary | TargetKind::InterfaceLibrary
-        ) && tgt.kind != TargetKind::InterfaceLibrary
-        {
-            // Targets are identified by themselves, other items by their text.
-            let identity = |dep: Option<&Target>, name: &str| match dep {
-                Some(dep) => (std::ptr::from_ref(dep) as usize, String::new()),
-                None => (0, name.to_string()),
-            };
-            let mut emitted: HashSet<(usize, String)> =
-                target::evaluated_links(self.ctx, tgt, tgt, "INTERFACE_LINK_LIBRARIES")
-                    .iter()
-                    .map(|name| identity(self.resolve(tgt.makefile, name), name))
-                    .collect();
-            let old_missing = self.missing.len();
-            let old_external = self.external.len();
-            let mut shared_deps = Vec::new();
-            for name in target::evaluated_links(self.ctx, tgt, tgt, "LINK_LIBRARIES") {
-                let dep = self.resolve(tgt.makefile, &name);
-                if emitted.insert(identity(dep, &name))
-                    && dep.is_some_and(|d| d.kind == TargetKind::SharedLibrary)
-                {
-                    let mut item = name.clone();
-                    self.add_target_namespace(&mut item, tgt, tgt.makefile);
-                    shared_deps.push(item);
-                }
+        let old_missing = self.missing.len();
+        let old_external = self.external.len();
+        let mut shared_deps = Vec::new();
+        for dep in &iface.shared_deps {
+            let mut item = dep.text.to_string();
+            if dep.target.is_some() {
+                self.add_target_namespace(&mut item, tgt, tgt.makefile);
             }
-            self.missing.truncate(old_missing);
-            self.external.truncate(old_external);
-            if !shared_deps.is_empty() {
-                props.insert(
-                    format!("IMPORTED_LINK_DEPENDENT_LIBRARIES{suffix}"),
-                    shared_deps.join(";"),
-                );
-            }
+            shared_deps.push(item);
         }
-        // IMPORTED_LINK_INTERFACE_MULTIPLICITY (static libraries).
-        if tgt.kind == TargetKind::StaticLibrary {
-            let value = tgt
-                .props
-                .get(&format!("LINK_INTERFACE_MULTIPLICITY{suffix}"))
-                .or_else(|| tgt.props.get("LINK_INTERFACE_MULTIPLICITY"))
-                .and_then(|value| value.trim().parse::<u32>().ok())
-                .unwrap_or(0);
-            if value > 0 {
-                props.insert(
-                    format!("IMPORTED_LINK_INTERFACE_MULTIPLICITY{suffix}"),
-                    value.to_string(),
-                );
-            }
+        self.missing.truncate(old_missing);
+        self.external.truncate(old_external);
+        if !shared_deps.is_empty() {
+            props.insert(
+                format!("IMPORTED_LINK_DEPENDENT_LIBRARIES{suffix}"),
+                shared_deps.join(";"),
+            );
+        }
+        if iface.multiplicity > 0 {
+            props.insert(
+                format!("IMPORTED_LINK_INTERFACE_MULTIPLICITY{suffix}"),
+                iface.multiplicity.to_string(),
+            );
         }
         self.managed_property(tgt, suffix, props);
     }

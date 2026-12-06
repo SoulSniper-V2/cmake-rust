@@ -86,7 +86,7 @@ pub(super) fn compute<'i>(query: &Query<'_, 'i>, head: &Target) -> Ordered<'i> {
         shared_followed: HashSet::new(),
         inferred: Vec::new(),
     };
-    let direct = implementation(query, head);
+    let (direct, _) = implementation_full(query, head, false);
     let has_implementation = direct.iter().any(|item| !item.object);
     graph.add_list(None, direct);
     graph.follow();
@@ -455,7 +455,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
                 members
                     .iter()
                     .filter_map(|&index| self.entries[index].item.target)
-                    .map(|target| multiplicity(self.query, target))
+                    .map(|target| interface_full(self.query, target, self.head).multiplicity)
                     .fold(2, usize::max)
             })
             .collect();
@@ -782,33 +782,6 @@ impl Attributes {
                 |types| types.contains(&kind),
             )
     }
-}
-
-fn multiplicity(query: &Query<'_, '_>, target: &Target) -> usize {
-    let value = if target.imported {
-        import_property(target, query.config, "IMPORTED_LINK_INTERFACE_MULTIPLICITY")
-    } else if target.kind == TargetKind::StaticLibrary {
-        target
-            .props
-            .get(&format!(
-                "LINK_INTERFACE_MULTIPLICITY{}",
-                config_suffix(query.config)
-            ))
-            .or_else(|| target.props.get("LINK_INTERFACE_MULTIPLICITY"))
-    } else {
-        None
-    };
-    value
-        .and_then(|value| {
-            value
-                .trim_start()
-                .trim_start_matches('+')
-                .split(|ch: char| !ch.is_ascii_digit())
-                .next()?
-                .parse()
-                .ok()
-        })
-        .unwrap_or(0)
 }
 
 /// SCCs indexed by DFS completion order, as in cmComputeComponentGraph.

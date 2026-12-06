@@ -307,7 +307,7 @@ impl GenexHost for CtxHost<'_, '_> {
         let items = if interface {
             super::link::interface(&query, owner, head_target).libraries
         } else {
-            super::link::implementation_full(&query, owner)
+            super::link::implementation_full(&query, owner, false).0
         };
         let result: Rc<Vec<LinkDependency>> = Rc::new(
             items

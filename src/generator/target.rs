@@ -270,7 +270,7 @@ pub(super) fn file_affixes(
     let language = if target.imported {
         String::new()
     } else {
-        compute_linker_language(ctx, target, config)
+        link_closure(ctx, target, config).linker_language.clone()
     };
     let import = artifact == ArtifactType::Import;
     if import && !need_import_library_name(ctx, target, config) {
@@ -1024,7 +1024,7 @@ pub fn has_soname(ctx: &GenCtx, target: &Target, config: &str) -> bool {
     if target.is_archived_aix_shared_library() {
         return true;
     }
-    let language = compute_linker_language(ctx, target, config);
+    let language = linker_language(ctx, target, config);
     let variable = if language.is_empty() {
         "CMAKE_SHARED_LIBRARY_SONAME_FLAG".to_owned()
     } else {
@@ -2094,19 +2094,30 @@ fn object_file_name(
     name
 }
 
+#[derive(Default)]
+struct SourceLinkClosure<'a> {
+    entries: Vec<(&'a Target, Vec<Frame>)>,
+    context_dependent: bool,
+}
+
 fn link_closure_entries<'a>(
     ctx: &GenCtx<'a>,
     target: &Target,
     config: &str,
-) -> Vec<(&'a Target, Vec<Frame>)> {
+) -> SourceLinkClosure<'a> {
+    // GetSourceFilePaths consumes the memoized compile-use link
+    // implementation.  In particular it must not evaluate LINK_LIBRARIES
+    // again: generator-expression diagnostics are emitted by the real
+    // implementation computation, while the closure walk below only reads
+    // the memoized items and interfaces (cmEvaluatedTargetProperty.cxx's
+    // AddInterfaceEntries).  The backtrace inherited by transitive entries
+    // is that of the implementation item through which the first dependency
+    // was reached.
+    let query = super::link::Query::with_usage(ctx, config, "", true);
     let mut seen = HashSet::from([(target.makefile, target.name.as_str())]);
-    let mut pending: Vec<_> = evaluated_entries(ctx, target, target, "LINK_LIBRARIES")
+    let mut pending: Vec<_> = super::link::implementation(&query, target)
         .into_iter()
-        .flat_map(|(names, backtrace)| {
-            names.into_iter().filter_map(move |name| {
-                target_in_directory(ctx, target.makefile, &name).map(|dep| (dep, backtrace.clone()))
-            })
-        })
+        .filter_map(|item| item.target.map(|dep| (dep, item.backtrace.to_vec())))
         .collect();
     pending.reverse();
     let mut closure = Vec::new();
@@ -2114,41 +2125,19 @@ fn link_closure_entries<'a>(
         if !seen.insert((dep.makefile, &dep.name)) {
             continue;
         }
-        let (value, property) = if dep.imported {
-            (
-                import_info(dep, config).map_or("", |info| info.link_interface),
-                if dep.props.contains("INTERFACE_LINK_LIBRARIES") {
-                    "INTERFACE_LINK_LIBRARIES"
-                } else {
-                    "IMPORTED_LINK_INTERFACE_LIBRARIES"
-                },
-            )
-        } else {
-            (
-                dep.props
-                    .get("INTERFACE_LINK_LIBRARIES")
-                    .unwrap_or_default(),
-                "INTERFACE_LINK_LIBRARIES",
-            )
-        };
-        let items = if dep.provenance.contains_key(property) {
-            evaluated_entries(ctx, dep, target, property)
+        let items = super::link::interface(&query, dep, target).libraries;
+        pending.extend(
+            items
                 .into_iter()
-                .flat_map(|(items, _)| items)
-                .collect()
-        } else {
-            expand_list(
-                &ctx.genex_with_dag(value, dep, target, property, None),
-                false,
-            )
-        };
-        pending.extend(items.into_iter().rev().filter_map(|name| {
-            target_in_directory(ctx, dep.makefile, &name)
-                .map(|provider| (provider, backtrace.clone()))
-        }));
+                .rev()
+                .filter_map(|item| item.target.map(|provider| (provider, backtrace.clone()))),
+        );
         closure.push((dep, backtrace));
     }
-    closure
+    SourceLinkClosure {
+        entries: closure,
+        context_dependent: super::link::implementation_context_sensitive(&query, target),
+    }
 }
 
 pub(super) fn evaluated_links(
@@ -2327,18 +2316,6 @@ pub(super) fn evaluate_file_set(
     files
 }
 
-/// Get sources in CMake order using the compile usage-requirement closure.
-fn sources_with_link_closure(
-    ctx: &GenCtx,
-    target: &Target,
-    config: &str,
-    compile_closure: &[(&Target, Vec<Frame>)],
-) -> (Vec<SourceInfo>, bool) {
-    collect_sources(ctx, target, config, compile_closure, &|path, name| {
-        source_prop(ctx, target.makefile, path, name)
-    })
-}
-
 /// One evaluated item of `GetSourceFilePaths`.
 enum Listed {
     /// A source path and, for INTERFACE_SOURCES, the providing target.
@@ -2358,19 +2335,87 @@ enum Listed {
 }
 
 /// `cmGeneratorTarget::GetSourceFilePaths` + `ComputeKindedSources`.
-fn collect_sources(
-    ctx: &GenCtx,
+fn collect_sources<'a>(
+    ctx: &GenCtx<'a>,
     target: &Target,
     config: &str,
-    compile_closure: &[(&Target, Vec<Frame>)],
+    compile_closure: impl FnOnce() -> SourceLinkClosure<'a>,
     property: &impl Fn(&str, &str) -> Option<String>,
 ) -> (Vec<SourceInfo>, bool) {
-    // Each group is one processSources call, with one entry per recorded
-    // property entry (EvaluatedTargetPropertyEntry), carrying the appending
-    // command's backtrace.
     let mut context_dependent = false;
-    let mut groups: Vec<Vec<Vec<Listed>>> = Vec::new();
-    groups.push(
+    let mut paths = Vec::new();
+    let mut seen = HashSet::new();
+    let debug_sources = expand_list(
+        &ctx.var_safe(target.makefile, "CMAKE_DEBUG_TARGET_PROPERTIES"),
+        false,
+    )
+    .iter()
+    .any(|prop| prop == "SOURCES");
+    // GetSourceFilePaths processes each group's entries before evaluating
+    // the next group. For example, an invalid direct source is diagnosed
+    // before AddInterfaceEntries resolves any deprecated link items.
+    let mut process_sources = |entries: Vec<Vec<Listed>>| {
+        for entry in entries {
+            // Resolve the whole entry first; an unresolvable source drops the
+            // entry and ends this processSources call.
+            let mut resolved = Vec::new();
+            for item in entry {
+                let (path, generated, listed, object_library, backtrace) = match item {
+                    Listed::Object {
+                        path,
+                        library,
+                        backtrace,
+                    } => (path.clone(), true, path, Some(library), backtrace),
+                    Listed::Path {
+                        path: source,
+                        provider,
+                        backtrace,
+                    } => {
+                        let Some((path, generated)) =
+                            resolve_source(ctx, target, &source, &backtrace, property)
+                        else {
+                            return;
+                        };
+                        if let Some(provider) = provider
+                            && !is_full_path(&source)
+                        {
+                            ctx.error(
+                            directory_backtrace(ctx, target.makefile),
+                            format!(
+                                "Target \"{provider}\" contains relative path in its INTERFACE_SOURCES:\n  \"{source}\""
+                            ),
+                        );
+                            return;
+                        }
+                        (path, generated, source, None, backtrace)
+                    }
+                };
+                resolved.push((path, generated, listed, object_library, backtrace));
+            }
+            let mut used_sources = String::new();
+            let mut log_backtrace = Vec::new();
+            for (path, generated, listed, object_library, backtrace) in resolved {
+                if !seen.insert(path.clone()) {
+                    continue;
+                }
+                if debug_sources {
+                    if used_sources.is_empty() {
+                        log_backtrace.clone_from(&backtrace);
+                    }
+                    used_sources.push_str(&format!(" * {path}\n"));
+                }
+                paths.push((path, generated, listed, object_library, backtrace));
+            }
+            if !used_sources.is_empty() {
+                ctx.message(
+                    MessageType::Log,
+                    log_backtrace,
+                    format!("Used sources for target {}:\n{used_sources}", target.name),
+                );
+            }
+        }
+    };
+    process_sources(
         evaluated_entries_meta(ctx, target, target, "SOURCES")
             .into_iter()
             .map(|(sources, backtrace, sensitive)| {
@@ -2386,30 +2431,11 @@ fn collect_sources(
             })
             .collect(),
     );
-    // GetSourceFilePaths performs two real link-implementation lookups even
-    // when no interface source or object library is present:
-    // AddInterfaceEntries uses the compile-time implementation closure and
-    // AddObjectEntries (skipped for OBJECT libraries) uses the link-time
-    // implementation.  Both are the memoized cmGeneratorTarget
-    // computations, not raw property re-reads.
-    let compile_impl_closure = super::link::implementation_closure(ctx, target, config, true);
-    drop(compile_impl_closure);
-    let link_implementation = if target.kind == TargetKind::ObjectLibrary {
-        Vec::new()
-    } else {
-        let link_query = super::link::Query::with_usage(ctx, config, "", false);
-        let items = super::link::implementation(&link_query, target);
-        // AddObjectEntries: the entries carry the link implementation's
-        // HadContextSensitiveCondition.
-        if super::link::implementation_context_sensitive(&link_query, target) {
-            context_dependent = true;
-        }
-        items
-    };
-
     // AddInterfaceEntries(INTERFACE_SOURCES) over the compile closure.
     let mut interface_entries = Vec::new();
-    for (provider, backtrace) in compile_closure {
+    let compile_closure = compile_closure();
+    context_dependent |= compile_closure.context_dependent;
+    for (provider, backtrace) in compile_closure.entries {
         for (sources, _, sensitive) in
             evaluated_entries_meta(ctx, provider, target, "INTERFACE_SOURCES")
         {
@@ -2426,10 +2452,13 @@ fn collect_sources(
             );
         }
     }
-    groups.push(interface_entries);
+    process_sources(interface_entries);
     // AddObjectEntries: objects of OBJECT libraries in the link
     // implementation, each carrying its link item's backtrace.
     if target.kind != TargetKind::ObjectLibrary {
+        let link_query = super::link::Query::new(ctx, config, "");
+        let link_implementation = super::link::implementation(&link_query, target);
+        context_dependent |= super::link::implementation_context_sensitive(&link_query, target);
         let mut entries = Vec::new();
         for item in &link_implementation {
             {
@@ -2496,7 +2525,7 @@ fn collect_sources(
                 );
             }
         }
-        groups.push(entries);
+        process_sources(entries);
     }
     let mut header_set = HashSet::new();
     let mut cxx_module_sets = HashSet::new();
@@ -2522,119 +2551,55 @@ fn collect_sources(
     {
         context_dependent = true;
     }
-    groups.push(vec![set_files]);
+    process_sources(vec![set_files]);
 
     let mut found = Vec::new();
-    let mut seen = HashSet::new();
     let mut bad_objects = Vec::new();
-    let debug_sources = expand_list(
-        &ctx.var_safe(target.makefile, "CMAKE_DEBUG_TARGET_PROPERTIES"),
-        false,
-    )
-    .iter()
-    .any(|prop| prop == "SOURCES");
-    'groups: for group in groups {
-        for entry in group {
-            // Resolve the whole entry first; an unresolvable source drops the
-            // entry and ends this processSources call.
-            let mut resolved = Vec::new();
-            for item in entry {
-                let (path, generated, listed, object_library, backtrace) = match item {
-                    Listed::Object {
-                        path,
-                        library,
-                        backtrace,
-                    } => (path.clone(), true, path, Some(library), backtrace),
-                    Listed::Path {
-                        path: source,
-                        provider,
-                        backtrace,
-                    } => {
-                        let Some((path, generated)) =
-                            resolve_source(ctx, target, &source, &backtrace, property)
-                        else {
-                            continue 'groups;
-                        };
-                        if let Some(provider) = provider
-                            && !is_full_path(&source)
-                        {
-                            ctx.error(
-                            directory_backtrace(ctx, target.makefile),
-                            format!(
-                                "Target \"{provider}\" contains relative path in its INTERFACE_SOURCES:\n  \"{source}\""
-                            ),
-                        );
-                            continue 'groups;
-                        }
-                        let library = target_object_library(ctx, target.makefile, &path);
-                        (path, generated, source, library, backtrace)
-                    }
-                };
-                resolved.push((path, generated, listed, object_library, backtrace));
-            }
-            let mut used_sources = String::new();
-            let mut log_backtrace = Vec::new();
-            for (path, generated, listed, object_library, backtrace) in resolved {
-                if !seen.insert(path.clone()) {
-                    continue;
-                }
-                if debug_sources {
-                    if used_sources.is_empty() {
-                        log_backtrace.clone_from(&backtrace);
-                    }
-                    used_sources.push_str(&format!(" * {path}\n"));
-                }
-                if object_library.is_some() {
-                    found.push(SourceInfo {
-                        path,
-                        language: String::new(),
-                        kind: SourceKind::ExternalObject,
-                        object_name: String::new(),
-                        generated,
-                        object_library,
-                        backtrace,
-                    });
-                    continue;
-                }
-                let language = source_language(ctx, &path, property);
-                let set_kind = header_set.contains(&path).then_some(SourceKind::Header);
-                let mut kind = classify_source(target, &path, &language, set_kind, property);
-                // `cmGeneratorTarget::GetKindedSources`: CXX_MODULES members
-                // of a synthetic (non-normal, non-imported) target are
-                // BMI-only C++ module sources.
-                if cxx_module_sets.contains(&path) && target.synthetic && !target.imported {
-                    kind = SourceKind::CxxModuleSource;
-                }
-                if target.kind == TargetKind::ObjectLibrary
-                    && (kind == SourceKind::ModuleDefinition
-                        || (kind == SourceKind::Resource
-                            && source_extension(&path).eq_ignore_ascii_case("idl")))
-                {
-                    bad_objects.push(filename_name(&listed));
-                }
-                let object_name = if kind == SourceKind::ObjectSource {
-                    object_file_name(ctx, target, config, &path, &language, property)
-                } else {
-                    String::new()
-                };
-                found.push(SourceInfo {
-                    path,
-                    language,
-                    kind,
-                    object_name,
-                    generated,
-                    object_library: None,
-                    backtrace,
-                });
-            }
-            if !used_sources.is_empty() {
-                ctx.message(
-                    MessageType::Log,
-                    log_backtrace,
-                    format!("Used sources for target {}:\n{used_sources}", target.name),
-                );
-            }
+    for (path, generated, listed, object_library, backtrace) in paths {
+        let object_library =
+            object_library.or_else(|| target_object_library(ctx, target.makefile, &path));
+        if object_library.is_some() {
+            found.push(SourceInfo {
+                path,
+                language: String::new(),
+                kind: SourceKind::ExternalObject,
+                object_name: String::new(),
+                generated,
+                object_library,
+                backtrace,
+            });
+            continue;
         }
+        let language = source_language(ctx, &path, property);
+        let set_kind = header_set.contains(&path).then_some(SourceKind::Header);
+        let mut kind = classify_source(target, &path, &language, set_kind, property);
+        // `cmGeneratorTarget::GetKindedSources`: CXX_MODULES members
+        // of a synthetic (non-normal, non-imported) target are
+        // BMI-only C++ module sources.
+        if cxx_module_sets.contains(&path) && target.synthetic && !target.imported {
+            kind = SourceKind::CxxModuleSource;
+        }
+        if target.kind == TargetKind::ObjectLibrary
+            && (kind == SourceKind::ModuleDefinition
+                || (kind == SourceKind::Resource
+                    && source_extension(&path).eq_ignore_ascii_case("idl")))
+        {
+            bad_objects.push(filename_name(&listed));
+        }
+        let object_name = if kind == SourceKind::ObjectSource {
+            object_file_name(ctx, target, config, &path, &language, property)
+        } else {
+            String::new()
+        };
+        found.push(SourceInfo {
+            path,
+            language,
+            kind,
+            object_name,
+            generated,
+            object_library: None,
+            backtrace,
+        });
     }
     // cmLocalGhsMultiGenerator::ComputeObjectFilenames: MULTI object names
     // are normally the source basename without its last extension.  Only a
@@ -2738,12 +2703,26 @@ pub fn sources(ctx: &GenCtx, target: &Target, config: &str) -> std::rc::Rc<Vec<S
         .borrow_mut()
         .insert(key.clone());
     let diagnostics = ctx.errors.borrow().len();
-    let (computed, context_dependent) = sources_with_link_closure(
+    let (computed, context_dependent) = collect_sources(
         ctx,
         target,
         config,
-        &link_closure_entries(ctx, target, config),
+        || link_closure_entries(ctx, target, config),
+        &|path, name| source_prop(ctx, target.makefile, path, name),
     );
+    // ComputeKindedSources creates the resolved sources on the makefile.
+    // Kate is the consumer of this directory-wide view in this port.
+    if ctx.interp.ext.extra_generator.as_deref() == Some("Kate") {
+        let mut makefile_sources = ctx.makefile_sources.borrow_mut();
+        let files = makefile_sources.entry(target.makefile).or_default();
+        for source in &computed {
+            // AddTargetObject owns its generated source separately from a
+            // source explicitly listed in the directory with the same path.
+            if source.object_library.is_none() {
+                *files.entry(source.path.clone()).or_default() |= source.generated;
+            }
+        }
+    }
     let computed = std::rc::Rc::new(computed);
     if !first {
         ctx.errors.borrow_mut().truncate(diagnostics);
@@ -2936,64 +2915,24 @@ fn unordered_set_order(insertions: &[String]) -> Vec<String> {
     order.into_iter().map(|(_, text)| text.clone()).collect()
 }
 
-/// `cmGeneratorTarget::GetLinkClosure(config)->Languages`.
-pub(super) fn closure_languages(ctx: &GenCtx, target: &Target, config: &str) -> Vec<String> {
-    if !can_compile_sources(target) {
-        return Vec::new();
-    }
-    let mut own = BTreeSet::new();
-    target_languages(ctx, target, config, &sources(ctx, target, config), &mut own);
-    let mut languages: Vec<String> = own.into_iter().collect();
-    // cmTargetCollectLinkLanguages: only static libraries propagate.
-    for provider in super::link::link_language_targets(ctx, target, config) {
-        if provider.kind != TargetKind::StaticLibrary {
-            continue;
-        }
-        if provider.imported {
-            if let Some(import) = import_info(provider, config) {
-                languages.extend(expand_list(import.languages, false));
-            }
-        } else {
-            let mut found = BTreeSet::new();
-            target_languages(
-                ctx,
-                provider,
-                config,
-                &sources(ctx, provider, config),
-                &mut found,
-            );
-            languages.extend(found);
-        }
-    }
-    unordered_set_order(&languages)
+#[derive(Default)]
+pub(super) struct LinkClosure {
+    languages: Vec<String>,
+    linker_language: String,
 }
 
-/// `cmGeneratorTarget::ComputeLinkClosure` + `cmTargetSelectLinker`.
+/// `cmGeneratorTarget::GetLinkClosure(config)->Languages`.
+pub(super) fn closure_languages(ctx: &GenCtx, target: &Target, config: &str) -> Vec<String> {
+    link_closure(ctx, target, config).languages.clone()
+}
+
+/// `cmTargetSelectLinker`.
 fn select_linker_language(
     ctx: &GenCtx,
     target: &Target,
-    config: &str,
-    sources: &[SourceInfo],
-    link_closure: &[&Target],
+    own: &[String],
+    languages: &[String],
 ) -> String {
-    let mut own = BTreeSet::new();
-    target_languages(ctx, target, config, sources, &mut own);
-    // cmTargetCollectLinkLanguages: link interface languages, which only
-    // static libraries propagate (LinkLanguagePropagatesToDependents).
-    let mut languages = own.clone();
-    for provider in link_closure {
-        if provider.kind != TargetKind::StaticLibrary {
-            continue;
-        }
-        if provider.imported {
-            if let Some(import) = import_info(provider, config) {
-                languages.extend(expand_list(import.languages, false));
-            }
-        } else {
-            let found = self::sources(ctx, provider, config);
-            target_languages(ctx, provider, config, &found, &mut languages);
-        }
-    }
     let preference = |language: &str| {
         ctx.interp
             .langs
@@ -3014,10 +2953,10 @@ fn select_linker_language(
             preferred.insert(language.to_owned());
         }
     };
-    for language in &own {
+    for language in own {
         consider(language);
     }
-    for language in &languages {
+    for language in languages {
         let variable = format!("CMAKE_{language}_LINKER_PREFERENCE_PROPAGATES");
         if is_on_opt(ctx.var(target.makefile, &variable).as_deref()) {
             consider(language);
@@ -3045,21 +2984,33 @@ pub(super) fn fixed_linker_language(target: &Target) -> Option<&str> {
 }
 
 /// Select a linker using the supplied evaluated sources and link usage closure.
-#[allow(
-    dead_code,
-    reason = "entry point for an externally computed link closure"
-)]
-pub fn linker_language_with_link_closure(
+#[cfg(test)]
+fn linker_language_with_link_closure(
     ctx: &GenCtx,
     target: &Target,
     config: &str,
     sources: &[SourceInfo],
     link_closure: &[&Target],
 ) -> String {
-    fixed_linker_language(target).map_or_else(
-        || select_linker_language(ctx, target, config, sources, link_closure),
-        str::to_owned,
-    )
+    if let Some(language) = fixed_linker_language(target) {
+        return language.to_owned();
+    }
+    let mut own = BTreeSet::new();
+    target_languages(ctx, target, config, sources, &mut own);
+    let own: Vec<_> = own.into_iter().collect();
+    let mut languages = own.clone();
+    for provider in link_closure {
+        if provider.kind == TargetKind::StaticLibrary {
+            if provider.imported {
+                if let Some(import) = import_info(provider, config) {
+                    languages.extend(expand_list(import.languages, false));
+                }
+            } else {
+                languages.extend(link_implementation_languages(ctx, provider, config));
+            }
+        }
+    }
+    select_linker_language(ctx, target, &own, &languages)
 }
 
 /// The current value of the mutable `cmGeneratorTarget::LinkerLanguage`
@@ -3077,80 +3028,64 @@ pub fn linker_language_member(ctx: &GenCtx, target: &Target) -> String {
         .unwrap_or_default()
 }
 
-fn compute_linker_language(ctx: &GenCtx, target: &Target, config: &str) -> String {
-    // GetLinkClosure: no link implementation for targets that cannot
-    // compile sources.
+/// `cmGeneratorTarget::GetLinkClosure` memoizes both the selected linker
+/// and the languages propagated by the same implementation/interface pass.
+fn link_closure(ctx: &GenCtx, target: &Target, config: &str) -> Rc<LinkClosure> {
     if !can_compile_sources(target) {
-        return String::new();
+        return Rc::default();
     }
-    // HAS_CXX or LINKER_LANGUAGE seed the LinkerLanguage member and skip
-    // the selection and the second pass, but ComputeLinkClosure still
-    // computes the link implementation and visits the linked targets.
-    let hard_coded = fixed_linker_language(target);
-    let key = memo_key("linker-language", target, config);
-    if let Some(value) = ctx.memo.borrow().get(&key) {
-        return value.clone();
+    let target_key = ctx.target_key_rc(target);
+    let key = (target_key.clone(), GenCtx::link_config_key(config));
+    if let Some(closure) = ctx.link_caches.borrow().link_closures.get(&key) {
+        return closure.clone();
     }
-    // Expose the first-pass language to a LINK_LANGUAGE expression during the
-    // second pass. Most targets require only the first pass.
-    ctx.memo.borrow_mut().insert(key.clone(), String::new());
-    // The mutable cmGeneratorTarget::LinkerLanguage member seeds every
-    // first pass: once a configuration chose a language, later
-    // configurations keep it instead of choosing again.  It is never
-    // cleared.
-    let member_key = format!("linker-language-member\0{}", ctx.target_key(target));
-    let member = ctx
-        .memo
-        .borrow()
-        .get(&member_key)
-        .cloned()
-        .or_else(|| hard_coded.map(str::to_owned))
-        .unwrap_or_default();
-    let compute = |second_pass: bool| {
-        let closure = super::link::link_language_targets(ctx, target, config);
-        let sources = sources(ctx, target, config);
-        // cmTargetCollectLinkLanguages reports the sensitivity recorded by
-        // the memoized implementation/interface evaluations themselves.  A
-        // raw substring scan is not sufficient: the condition can be hidden
-        // inside nested generator expressions or imported interface entries.
-        let sensitive = super::link::link_closure_language_sensitive(ctx, target, config);
-        let language = if second_pass || member.is_empty() {
-            select_linker_language(ctx, target, config, &sources, &closure)
-        } else {
-            member.clone()
-        };
-        (language, sensitive)
-    };
-    let (language, sensitive) = compute(false);
+    ctx.link_caches
+        .borrow_mut()
+        .link_closures
+        .insert(key.clone(), Rc::default());
+
+    let (own, languages, sensitive) =
+        super::link::collect_link_languages(ctx, target, config, false);
+    let mut language = linker_language_member(ctx, target);
+    if language.is_empty() {
+        language = select_linker_language(ctx, target, &own, &languages);
+    }
+    let member_key = format!("linker-language-member\0{target_key}");
     ctx.memo.borrow_mut().insert(member_key, language.clone());
-    ctx.memo.borrow_mut().insert(key, language.clone());
-    if sensitive && hard_coded.is_none() {
-        let pass_key = super::ctx::second_pass_key(&ctx.target_key(target));
-        ctx.memo
-            .borrow_mut()
-            .insert(pass_key.clone(), language.clone());
-        // GetLinkImplementation/GetLinkInterface(..., secondPass = true)
-        // deliberately reset the memoized entries so LINK_LANGUAGE-sensitive
-        // expressions evaluate again with the first-pass language available.
-        super::link::second_pass_link_closure(ctx, target, config);
-        let (second, _) = compute(true);
-        ctx.memo.borrow_mut().remove(&pass_key);
+
+    let closure = if sensitive && fixed_linker_language(target).is_none() {
+        let (own, languages, _) = super::link::collect_link_languages(ctx, target, config, true);
+        let second = select_linker_language(ctx, target, &own, &languages);
         if second != language {
-            // cmSystemTools::Error: a bare, unwrapped diagnostic.
+            // cmSystemTools::Error emits a bare, unwrapped diagnostic.
             ctx.system_error(format!(
                 "Evaluation of $<LINK_LANGUAGE:...> or $<LINK_LAND_AND_ID:...> changes\nthe linker language for target \"{}\" (from '{language}' to '{second}') which is invalid.",
                 target.name
             ));
         }
-    }
-    language
+        LinkClosure {
+            languages: unordered_set_order(&languages),
+            linker_language: second,
+        }
+    } else {
+        LinkClosure {
+            languages: unordered_set_order(&languages),
+            linker_language: language,
+        }
+    };
+    let closure = Rc::new(closure);
+    ctx.link_caches
+        .borrow_mut()
+        .link_closures
+        .insert(key, closure.clone());
+    closure
 }
 
 /// `cmGeneratorTarget::GetLinkerLanguage(config)` (empty if none). Like
 /// upstream this never reports an error; the Ninja target generator reports
 /// "CMake can not determine linker language for target: ...".
 pub fn linker_language(ctx: &GenCtx, target: &Target, config: &str) -> String {
-    compute_linker_language(ctx, target, config)
+    link_closure(ctx, target, config).linker_language.clone()
 }
 
 #[cfg(test)]
@@ -3937,11 +3872,16 @@ pub(super) mod tests {
                     },
                 );
                 // The production accessor will obtain this property from SourceFile.
-                let (source_info, _) =
-                    collect_sources(&ctx, &target, &ctx.config, &[], &|path, property| {
+                let (source_info, _) = collect_sources(
+                    &ctx,
+                    &target,
+                    &ctx.config,
+                    SourceLinkClosure::default,
+                    &|path, property| {
                         (property == "GENERATED" && path == "gen/generated.c")
                             .then(|| "1".to_owned())
-                    });
+                    },
+                );
                 assert_eq!(source_info[3].kind, SourceKind::Header);
                 assert!(source_info[2].generated);
                 assert_objects(&ctx, &target, source_info, &fixture, root_str);
@@ -4147,7 +4087,10 @@ pub(super) mod tests {
             &ctx,
             &consumer,
             &ctx.config,
-            &[(&interface, Vec::new()), (&dep, Vec::new())],
+            || SourceLinkClosure {
+                entries: vec![(&interface, Vec::new()), (&dep, Vec::new())],
+                ..SourceLinkClosure::default()
+            },
             &properties,
         );
         let (result, _) = result;

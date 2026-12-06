@@ -106,7 +106,7 @@ fn compute_compile_features(ctx: &GenCtx, target: &Target) -> bool {
         // link-use implementation.
         if super::target::can_compile_sources(target) {
             let query = super::link::Query::with_usage(ctx, &ctx.config, "", true);
-            super::link::implementation_full(&query, target);
+            super::link::implementation_full(&query, target, false);
         }
         let items = usage_item_fragments(ctx, target, &ctx.config, "", "COMPILE_FEATURES");
         let debug = expand_list(
