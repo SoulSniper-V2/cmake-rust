@@ -1276,7 +1276,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
             product_of.insert(target_name.to_owned(), product);
         }
         products.extend(target_node.product);
-        ordered.push(target_node.node);
+        ordered.push((target_name.to_owned(), target_node.node));
         nodes.insert(target_name, target_node.node);
     }
     let framework_group = group(&mut graph, Some("Frameworks"), Vec::new())?;
@@ -1285,7 +1285,27 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
     groups.extend([product_group, framework_group, resource_group]);
     let main = group(&mut graph, None, groups)?;
     graph.set(root, "mainGroup", Value::Ref(main));
-    graph.set(root, "targets", references(ordered));
+    // CreateXCodeTargets sorts with cmCompareTargets: ALL_BUILD first, then
+    // case-insensitively by name, ties by exact name.
+    ordered.sort_by(|(a, _), (b, _)| {
+        use std::cmp::Ordering;
+        if a == b {
+            Ordering::Equal
+        } else if a == ALL {
+            Ordering::Less
+        } else if b == ALL {
+            Ordering::Greater
+        } else {
+            a.to_lowercase()
+                .cmp(&b.to_lowercase())
+                .then_with(|| a.cmp(b))
+        }
+    });
+    graph.set(
+        root,
+        "targets",
+        references(ordered.iter().map(|(_, node)| *node)),
+    );
     let mut all_deps = Vec::new();
     let mut embed = Embedding {
         source: source.clone(),
