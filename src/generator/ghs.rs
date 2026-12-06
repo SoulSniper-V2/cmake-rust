@@ -26,7 +26,6 @@ enum GpjType {
     Library,
     Project,
     Program,
-    Reference,
     Subproject,
     CustomTarget,
 }
@@ -263,9 +262,15 @@ fn shell_escape(value: &str, allow_make_vars: bool) -> String {
     crate::outconv::escape_for_shell(value, flags)
 }
 
-fn command_line(argv: &[String], allow_make_vars: bool) -> String {
+fn command_line(argv: &[String], allow_make_vars: bool, old_style: bool) -> String {
     argv.iter()
-        .map(|arg| shell_escape(arg, allow_make_vars))
+        .map(|arg| {
+            if old_style {
+                arg.replace(' ', "\\ ")
+            } else {
+                shell_escape(arg, allow_make_vars)
+            }
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -287,7 +292,11 @@ fn write_custom_command_script(ctx: &GenCtx, command: &CustomCommand, config: &s
     lines.push(format!("cd {}", shell_escape(&dir, false)));
     for argv in &evaluated.command_lines {
         if !argv.is_empty() && !argv[0].is_empty() {
-            lines.push(command_line(argv, command.escape_allow_make_vars));
+            lines.push(command_line(
+                argv,
+                command.escape_allow_make_vars,
+                evaluated.escape_old_style,
+            ));
         }
     }
     let mut out = String::new();
@@ -407,7 +416,7 @@ fn ordered_custom_commands<'a>(
     target: &Target,
     config: &str,
 ) -> Vec<(String, &'a CustomCommand)> {
-    let mut result = Vec::new();
+    let mut infos = Vec::new();
     let mut seen = HashMap::new();
     for source in target::sources(ctx, target, config).iter() {
         if source.kind != SourceKind::CustomCommandOutput {
@@ -416,7 +425,9 @@ fn ordered_custom_commands<'a>(
         let Some(command) = stored_custom_command(ctx, target, &source.path) else {
             continue;
         };
-        if command.outputs.is_empty() || command.command_lines.is_empty() {
+        if command.outputs.is_empty()
+            || (command.command_lines.is_empty() && command.depends.is_empty())
+        {
             continue;
         }
         let key = command
@@ -425,41 +436,72 @@ fn ordered_custom_commands<'a>(
             .cloned()
             .unwrap_or_else(|| source.path.clone());
         if seen.insert(key.clone(), ()).is_none() {
-            result.push((source.path.clone(), command));
+            infos.push((source.path.clone(), command));
         }
     }
-    // Upstream's dependency walk is topological.  Re-order only when one
-    // command depends on another command's output; this preserves the simple
-    // target order otherwise.
-    let mut done = BTreeSet::new();
-    let mut ordered = Vec::new();
-    let mut remaining = result;
-    while !remaining.is_empty() {
-        let start_len = remaining.len();
-        let mut i = 0;
-        while i < remaining.len() {
-            let deps_satisfied = remaining[i].1.depends.iter().all(|dep| {
-                !remaining
-                    .iter()
-                    .any(|(_, other)| other.outputs.contains(dep))
-                    || done.contains(dep.as_str())
-            });
-            if deps_satisfied {
-                let (path, command) = remaining.remove(i);
-                if let Some(output) = command.outputs.first() {
-                    done.insert(output.clone());
-                }
-                ordered.push((path, command));
-            } else {
-                i += 1;
+
+    // cmGhsMultiTargetGenerator::ComputeCustomCommandOrder is a depth-first
+    // topological walk over custom commands whose DEPENDS refer to outputs of
+    // other commands.  Compare the build-system paths, not just the literal
+    // listfile spellings.
+    let dir = target.makefile;
+    let binary = &ctx.interp.makefiles[dir].binary_dir;
+    let normalize = |path: &str| {
+        if Path::new(path).is_absolute() {
+            collapse(path, binary)
+        } else {
+            collapse(&format!("{binary}/{path}"), binary)
+        }
+    };
+    let mut output_owner: HashMap<String, usize> = HashMap::new();
+    for (index, (_, command)) in infos.iter().enumerate() {
+        for output in &command.outputs {
+            output_owner.insert(normalize(output), index);
+        }
+    }
+    let mut deps: HashMap<usize, BTreeSet<usize>> = HashMap::new();
+    for (index, (_, command)) in infos.iter().enumerate() {
+        for depend in &command.depends {
+            if let Some(owner) = output_owner.get(&normalize(depend))
+                && *owner != index
+            {
+                deps.entry(index).or_default().insert(*owner);
             }
         }
-        if remaining.len() == start_len {
-            ordered.extend(remaining);
-            break;
-        }
     }
-    ordered
+
+    let mut temporary = BTreeSet::new();
+    let mut permanent = BTreeSet::new();
+    fn visit(
+        index: usize,
+        deps: &HashMap<usize, BTreeSet<usize>>,
+        temporary: &mut BTreeSet<usize>,
+        permanent: &mut BTreeSet<usize>,
+        ordered: &mut Vec<usize>,
+    ) {
+        if permanent.contains(&index) {
+            return;
+        }
+        if !temporary.insert(index) {
+            return; // dependency cycle; upstream reports it and proceeds
+        }
+        if let Some(children) = deps.get(&index) {
+            for child in children {
+                visit(*child, deps, temporary, permanent, ordered);
+            }
+        }
+        temporary.remove(&index);
+        permanent.insert(index);
+        ordered.push(index);
+    }
+    let mut order = Vec::new();
+    for index in 0..infos.len() {
+        visit(index, &deps, &mut temporary, &mut permanent, &mut order);
+    }
+    order
+        .into_iter()
+        .map(|index| infos[index].clone())
+        .collect()
 }
 
 /// cmMakefile's default source-group lookup, as used by
@@ -583,6 +625,47 @@ fn duplicate_object_names(
     result
 }
 
+fn write_custom_target_build_events(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    out: &mut String,
+    scripts: &mut Vec<(String, String)>,
+) {
+    // cmGhsMultiTargetGenerator::WriteBuildEvents for a custom target:
+    // PRE_BUILD and POST_BUILD are written as custom rules; PRE_LINK is not
+    // meaningful for custom targets.
+    for (pre, count) in [(true, 0usize), (false, 0usize)] {
+        let mut index = count;
+        for command in &target.custom_commands {
+            let wanted = if pre {
+                command.kind == CustomCommandKind::PreBuild
+            } else {
+                command.kind == CustomCommandKind::PostBuild
+            };
+            if !wanted {
+                continue;
+            }
+            let name = if pre { "prebuild" } else { "postbuild" };
+            let fname = format!(
+                "{}/{}_{}{}.sh",
+                support_directory(ctx, target),
+                target.name,
+                name,
+                index
+            );
+            index += 1;
+            let script = write_custom_command_script(ctx, command, config);
+            scripts.push((fname.clone(), script));
+            let _ = writeln!(out, "{fname}\n    :outputName=\"{fname}.rule\"");
+            let evaluated = custom::evaluate_spec_cfg(ctx, &custom_spec(command), config, config);
+            for byproduct in &evaluated.byproducts {
+                let _ = writeln!(out, "    :extraOutputFile=\"{byproduct}\"");
+            }
+        }
+    }
+}
+
 fn write_custom_rule_file(
     ctx: &GenCtx,
     target: &Target,
@@ -624,7 +707,7 @@ fn write_custom_rule_file(
                 for byproduct in &evaluated.byproducts {
                     let _ = writeln!(out, "    :extraOutputFile=\"{byproduct}\"");
                 }
-                for depend in &evaluated.depends {
+                for depend in &evaluated.raw_depends {
                     let _ = writeln!(out, "    :depends=\"{depend}\"");
                 }
                 specify_extra = false;
@@ -632,17 +715,7 @@ fn write_custom_rule_file(
         }
     }
     if tag == GpjType::CustomTarget {
-        write_build_events(
-            ctx,
-            target,
-            config,
-            tag,
-            &target.custom_commands,
-            "postbuild",
-            "postexec",
-            out,
-            scripts,
-        );
+        write_custom_target_build_events(ctx, target, config, out, scripts);
     }
 }
 
@@ -657,13 +730,22 @@ fn write_sources(
     let sources = target::sources(ctx, target, config);
     let mut grouped: BTreeMap<String, Vec<target::SourceInfo>> = BTreeMap::new();
     for source in sources.iter() {
-        let group = if source.kind == SourceKind::CustomCommandOutput
-            || stored_custom_command(ctx, target, &source.path).is_some()
-        {
-            "CMake Rules".to_owned()
+        let group = if source.object_library.is_some() {
+            // cmMakefile::AddTargetObject explicitly files linked OBJECT
+            // library objects in the Object Libraries group.
+            "Object Libraries".to_owned()
         } else {
             find_source_group(ctx, target.makefile, &source.path)
         };
+        if target.generator_provided
+            && source.path
+                == format!(
+                    "{}/CMakeFiles/{}",
+                    ctx.interp.makefiles[target.makefile].binary_dir, target.name
+                )
+        {
+            continue;
+        }
         grouped.entry(group).or_default().push(source.clone());
     }
     if tag == GpjType::CustomTarget && !grouped.contains_key("CMake Rules") {
@@ -715,9 +797,7 @@ fn write_sources(
         }
         if group != "CMake Rules" {
             for source in &grouped[&group] {
-                let custom = stored_custom_command(ctx, target, &source.path).is_some();
-                let compile =
-                    !(custom || (tag == GpjType::CustomTarget && !source.language.is_empty()));
+                let compile = !(tag == GpjType::CustomTarget && !source.language.is_empty());
                 if !compile {
                     output.push_str("{comment} ");
                 }
@@ -801,11 +881,18 @@ fn write_link_line(
         let _ = writeln!(out, "    {flag}");
     }
     let line = link::base_link_line(ctx, target, config, language);
-    for path in split_unix_flags(&line.link_path) {
-        let _ = writeln!(out, "    -L\"{path}\"");
+    if target.kind != TargetKind::StaticLibrary {
+        for path in split_unix_flags(&line.link_path) {
+            let _ = writeln!(out, "    -L\"{path}\"");
+        }
     }
     let current_binary = ctx.interp.makefiles[target.makefile].binary_dir.clone();
-    for library in split_unix_flags(&line.libraries) {
+    let libraries = if target.kind == TargetKind::StaticLibrary {
+        String::new()
+    } else {
+        line.libraries.clone()
+    };
+    for library in split_unix_flags(&libraries) {
         if library.starts_with("-l") {
             let _ = writeln!(out, "    \"{library}\"");
         } else {
@@ -931,6 +1018,7 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
     }
     write_sources(local, target, &config, kind, &mut out, &mut scripts)?;
     write(&target_project_path(local, target), &out)?;
+    super::visualstudio::generate::write_labels(ctx, target, &support_directory(local, target))?;
     for (path, data) in scripts {
         write(&path, &data)?;
     }
@@ -975,42 +1063,68 @@ fn target_by_key<'t>(ctx: &'t GenCtx, key: &str) -> Option<&'t Target> {
     ctx.interp.ext.targets.get(key)
 }
 
-fn sorted_project_targets(ctx: &GenCtx, dirs: &[usize]) -> Vec<String> {
+fn dir_excluded(ctx: &GenCtx, root_dir: usize, dir: usize) -> bool {
+    // cmGlobalGenerator::IsExcluded(root, localGenerator): no directory
+    // excludes itself; otherwise any EXCLUDE_FROM_ALL directory up to the
+    // project root excludes its children.
+    let mut current = Some(dir);
+    while let Some(index) = current {
+        if index == root_dir {
+            return false;
+        }
+        if ctx.interp.makefiles[index].exclude_from_all {
+            return true;
+        }
+        current = ctx.interp.makefiles[index].parent;
+    }
+    false
+}
+
+fn add_target_closure(ctx: &GenCtx, key: &str, out: &mut BTreeSet<String>) {
+    if !out.insert(key.to_owned()) {
+        return;
+    }
+    if let Some(target) = target_by_key(ctx, key) {
+        for dep in direct_dependencies(ctx, target) {
+            add_target_closure(ctx, &dep, out);
+        }
+    }
+}
+
+fn root_only(target: &Target) -> bool {
+    target.kind == TargetKind::GlobalTarget || target.name == "ALL_BUILD"
+}
+
+/// `cmGlobalGenerator::GetTargetSets`: targets of the project-local
+/// generators plus the transitive closure of their dependencies.  Root-only
+/// targets are collected only in the project root, and excluded directories
+/// do not contribute original targets.
+fn sorted_project_targets(ctx: &GenCtx, root_dir: usize, dirs: &[usize]) -> Vec<String> {
     let mut keys = BTreeSet::new();
-    let mut stack = Vec::new();
     for dir in dirs {
+        if dir_excluded(ctx, root_dir, *dir) {
+            continue;
+        }
         for key in &ctx.interp.makefiles[*dir].targets {
             let Some(target) = ctx.interp.ext.targets.get(key) else {
                 continue;
             };
-            if target.imported || target.kind == TargetKind::InterfaceLibrary {
+            if root_only(target) && target.makefile != root_dir {
                 continue;
             }
-            if keys.insert(key.clone()) {
-                stack.push(key.clone());
-            }
+            add_target_closure(ctx, key, &mut keys);
         }
     }
-    while let Some(key) = stack.pop() {
-        let Some(target) = target_by_key(ctx, &key) else {
-            continue;
-        };
-        for dep in direct_dependencies(ctx, target) {
-            if keys.insert(dep.clone()) {
-                stack.push(dep);
-            }
-        }
-    }
-    keys.into_iter()
-        .filter(|key| {
-            target_by_key(ctx, key).is_some_and(|target| {
-                gpj_target_type(
-                    ctx.for_directory(target.makefile).as_ref(),
-                    target,
-                    &ctx.for_directory(target.makefile).config,
-                )
-                .is_some()
-            })
+    let mut targets: Vec<_> = keys
+        .into_iter()
+        .filter_map(|key| target_by_key(ctx, &key).map(|target| (key, target)))
+        .collect();
+    targets.sort_by(|(_, a), (_, b)| a.name.cmp(&b.name));
+    targets
+        .into_iter()
+        .filter_map(|(key, target)| {
+            let dir_ctx = ctx.for_directory(target.makefile);
+            gpj_target_type(dir_ctx.as_ref(), target, &dir_ctx.config).map(|_| key)
         })
         .collect()
 }
@@ -1098,8 +1212,9 @@ fn write_top_level(
     }
     let primary = root_ctx.var_safe(root_dir, "GHS_PRIMARY_TARGET");
     let _ = writeln!(out, "primaryTarget={primary}");
-    let _ = writeln!(out, "customization={root_bin}/CMakeFiles/custom_rule.bod");
-    let _ = writeln!(out, "customization={root_bin}/CMakeFiles/custom_target.bod");
+    let home_bin = &ctx.interp.home_binary;
+    let _ = writeln!(out, "customization={home_bin}/CMakeFiles/custom_rule.bod");
+    let _ = writeln!(out, "customization={home_bin}/CMakeFiles/custom_target.bod");
     let customization = root_ctx.var_safe(root_dir, "GHS_CUSTOMIZATION");
     if !customization.is_empty() {
         let _ = writeln!(out, "customization={}", customization.replace('"', ""));
@@ -1161,17 +1276,20 @@ fn custom_target_bod() -> String {
 fn write_target_directories(ctx: &GenCtx) -> std::io::Result<()> {
     let mut out = String::new();
     let mut seen = BTreeSet::new();
-    for key in &ctx.interp.ext.target_order {
-        let Some(target) = ctx.interp.ext.targets.get(key) else {
-            continue;
-        };
-        if target.imported
-            || target.kind == TargetKind::InterfaceLibrary
-            || !seen.insert(key.clone())
-        {
-            continue;
+    for dir in 0..ctx.interp.makefiles.len() {
+        for key in &ctx.interp.ext.target_order {
+            let Some(target) = ctx.interp.ext.targets.get(key) else {
+                continue;
+            };
+            if target.makefile != dir
+                || target.imported
+                || target.kind == TargetKind::InterfaceLibrary
+                || !seen.insert(key.clone())
+            {
+                continue;
+            }
+            let _ = writeln!(out, "{}", support_directory(ctx, target));
         }
-        let _ = writeln!(out, "{}", support_directory(ctx, target));
     }
     write(
         &format!(
@@ -1207,31 +1325,10 @@ pub(crate) fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         if dirs.is_empty() {
             continue;
         }
-        let keys = sorted_project_targets(ctx, &dirs);
+        let keys = sorted_project_targets(ctx, dirs[0], &dirs);
         write_top_level(ctx, &project, dirs[0], &keys)?;
     }
     Ok(())
-}
-
-/// Whether a target participates in ALL_BUILD (`!IsExcluded(root, target)`).
-fn target_excluded(ctx: &GenCtx, root_dir: usize, target: &Target) -> bool {
-    if ctx.interp.makefiles[target.makefile].exclude_from_all
-        || util::is_on_opt(target.props.get("EXCLUDE_FROM_ALL"))
-    {
-        return true;
-    }
-    // EXCLUDE_FROM_ALL in an intermediate directory applies to its children.
-    let mut current = ctx.interp.makefiles[target.makefile].parent;
-    while let Some(dir) = current {
-        if ctx.interp.makefiles[dir].exclude_from_all {
-            return true;
-        }
-        if dir == root_dir {
-            break;
-        }
-        current = ctx.interp.makefiles[dir].parent;
-    }
-    false
 }
 
 fn generator_command(dir: usize) -> CustomCommand {
@@ -1278,42 +1375,155 @@ fn create_utility(
     key
 }
 
-/// `cmGlobalGhsMultiGenerator::AddExtraIDETargets`.
-pub(crate) fn add_extra_ide_targets(interp: &mut Interp) {
-    // AddAllTarget: one ALL_BUILD utility in each project root, depending on
-    // every non-excluded non-global target of that project.
-    let project_dirs: BTreeSet<usize> = {
-        let ctx_interp = &*interp;
-        let mut roots = BTreeSet::new();
-        for dir in 0..ctx_interp.makefiles.len() {
-            let mut current = Some(dir);
-            let mut root = dir;
-            while let Some(index) = current {
-                root = index;
-                current = ctx_interp.makefiles[index].parent;
-            }
-            roots.insert(root);
-        }
-        roots
-    };
-    for root in project_dirs {
-        let key = create_utility(interp, root, "ALL_BUILD", generator_command(root));
-        let dependencies: Vec<String> = interp
+/// Create one global target copy (`cmGlobalGenerator::CreateGlobalTarget`).
+fn create_global(
+    interp: &mut Interp,
+    dir: usize,
+    name: &str,
+    command_lines: Vec<Vec<String>>,
+    depends: Vec<String>,
+) -> Option<String> {
+    if crate::state::find_target_key_at(interp, dir, name).is_some() {
+        return None;
+    }
+    let key = interp.with_final_directory(dir, |interp| {
+        let key = crate::commands::target::create_target(
+            interp,
+            name,
+            TargetKind::GlobalTarget,
+            false,
+            false,
+        );
+        let target = interp
             .ext
             .targets
-            .iter()
-            .filter(|(dep_key, target)| {
-                **dep_key != key
-                    && !target.imported
-                    && target.kind != TargetKind::GlobalTarget
-                    && target.kind != TargetKind::Utility
-                    && {
-                        let ctx = crate::generator::ctx::GenCtx::new(interp);
-                        !target_excluded(&ctx, root, target)
-                    }
-            })
-            .map(|(_, target)| target.name.clone())
-            .collect();
+            .get_mut(&key)
+            .expect("new GHS global target");
+        target.generator_provided = true;
+        target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+        key
+    });
+    if !command_lines.is_empty() {
+        let mut command = generator_command(dir);
+        command.kind = CustomCommandKind::PostBuild;
+        command.command_lines = command_lines;
+        if let Some(target) = interp.ext.targets.get_mut(&key) {
+            target.custom_commands.push(command);
+        }
+    }
+    if let Some(target) = interp.ext.targets.get_mut(&key) {
+        for dependency in depends {
+            target.add_utility_dependency(&dependency, &[]);
+        }
+    }
+    Some(key)
+}
+
+/// `cmGlobalGenerator::AddGlobalTarget_Install` for the single-config GHS
+/// generator.  Other default global targets are build-tool concepts not
+/// representable as MULTI projects; INSTALL is the only one the GHS writer
+/// emits.
+fn add_install_targets(interp: &mut Interp) {
+    if !interp.ext.misc.contains_key("install-target-enabled") {
+        return;
+    }
+    if util::is_on(&interp.get_safe("CMAKE_SKIP_INSTALL_RULES")) {
+        return;
+    }
+    for dir in 0..interp.makefiles.len() {
+        create_global(
+            interp,
+            dir,
+            "list_install_components",
+            Vec::new(),
+            Vec::new(),
+        );
+        let depends = if util::is_off(&interp.get_safe("CMAKE_SKIP_INSTALL_ALL_DEPENDENCY")) {
+            vec!["ALL_BUILD".to_owned()]
+        } else {
+            Vec::new()
+        };
+        let cmake = interp.cmake_command.clone();
+        create_global(
+            interp,
+            dir,
+            "INSTALL",
+            vec![vec![
+                cmake,
+                "-P".to_owned(),
+                "cmake_install.cmake".to_owned(),
+            ]],
+            depends,
+        );
+    }
+}
+
+/// `cmGlobalGhsMultiGenerator::AddExtraIDETargets`.
+pub(crate) fn add_extra_ide_targets(interp: &mut Interp) {
+    add_install_targets(interp);
+
+    // AddAllTarget: one ALL_BUILD utility in the first local generator of
+    // each ProjectMap entry, depending on every non-excluded non-global
+    // target of that project.
+    let mut projects: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for dir in 0..interp.makefiles.len() {
+        let mut current = Some(dir);
+        let mut name = String::new();
+        while let Some(index) = current {
+            let project = interp.makefiles[index]
+                .props
+                .get("PROJECT_NAME")
+                .unwrap_or("")
+                .to_owned();
+            if name != project {
+                name = project.clone();
+                projects.entry(project).or_default().push(dir);
+            }
+            current = interp.makefiles[index].parent;
+        }
+    }
+    for (_, dirs) in projects {
+        let Some(&root) = dirs.first() else {
+            continue;
+        };
+        let key = create_utility(interp, root, "ALL_BUILD", generator_command(root));
+        let mut dependencies = Vec::new();
+        for dir in &dirs {
+            // IsExcluded(root, directory).
+            let mut current = Some(*dir);
+            let mut excluded = false;
+            while let Some(index) = current {
+                if index == root {
+                    break;
+                }
+                if interp.makefiles[index].exclude_from_all {
+                    excluded = true;
+                    break;
+                }
+                current = interp.makefiles[index].parent;
+            }
+            if excluded {
+                continue;
+            }
+            for dep_key in interp.makefiles[*dir].targets.clone() {
+                let Some(target) = interp.ext.targets.get(&dep_key) else {
+                    continue;
+                };
+                if target.kind == TargetKind::GlobalTarget || target.imported {
+                    continue;
+                }
+                if target.kind == TargetKind::Utility && target.name == "ALL_BUILD" {
+                    continue;
+                }
+                // IsExcluded(root, target).  EXCLUDE_FROM_ALL genex
+                // expansion is single-config here, so the stored value is
+                // the value generation will use.
+                if util::is_on_opt(target.props.get("EXCLUDE_FROM_ALL")) {
+                    continue;
+                }
+                dependencies.push(target.name.clone());
+            }
+        }
         if let Some(target) = interp.ext.targets.get_mut(&key) {
             for dependency in dependencies {
                 target.add_utility_dependency(&dependency, &[]);

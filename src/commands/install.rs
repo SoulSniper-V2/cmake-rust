@@ -896,6 +896,15 @@ fn targets(interp: &mut Interp, args: &[String]) -> CmdResult {
             return err("TARGETS RUNTIME_DEPENDENCIES is not supported when cross-compiling.");
         }
     }
+    if parsed.list(mode).is_empty() {
+        // Even a target-less install(TARGETS) invocation creates the install
+        // target upstream (the GhsMultiRenameInstall default configuration
+        // relies on this).
+        interp
+            .ext
+            .misc
+            .insert("install-target-enabled".into(), "1".into());
+    }
     let names = parsed.list(mode);
     // `cmInstallTargetGenerator::NamelinkMode` per the LIBRARY group and the
     // `ImportlinkMode` per the ARCHIVE group.

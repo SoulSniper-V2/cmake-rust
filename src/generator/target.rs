@@ -895,9 +895,8 @@ pub fn object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
     // `cmGlobalUnixMakefileGenerator3::ComputeTargetObjectDirectory` has no
     // intermediate configuration directory, while the Ninja generators use
     // `.` for their single-config `$<CONFIG>` expansion.
-    if super::make_flavor::is_makefile_generator(
-        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
-    ) {
+    let generator = ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("");
+    if super::make_flavor::is_makefile_generator(generator) || super::ghs::is_ghs_multi(generator) {
         format!("{}/", support_directory(ctx, target))
     } else {
         format!("{}/./", support_directory(ctx, target))
@@ -2634,6 +2633,58 @@ fn collect_sources(
                     log_backtrace,
                     format!("Used sources for target {}:\n{used_sources}", target.name),
                 );
+            }
+        }
+    }
+    // cmLocalGhsMultiGenerator::ComputeObjectFilenames: MULTI object names
+    // are normally the source basename without its last extension.  Only a
+    // case-insensitive basename collision uses the target-relative object
+    // path with '/' flattened to '_'.
+    if crate::generator::ghs::is_ghs_multi(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+        let mut counts = std::collections::HashMap::<String, usize>::new();
+        for source in &found {
+            if source.kind == SourceKind::ObjectSource {
+                let stem = std::path::Path::new(&source.path)
+                    .file_stem()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or_default()
+                    .to_ascii_lowercase();
+                let extension = ctx
+                    .interp
+                    .langs
+                    .output_extension
+                    .get(&source.language)
+                    .cloned()
+                    .unwrap_or_else(|| ".o".to_owned());
+                *counts.entry(format!("{stem}{extension}")).or_default() += 1;
+            }
+        }
+        for source in &mut found {
+            if source.kind != SourceKind::ObjectSource {
+                continue;
+            }
+            let stem = std::path::Path::new(&source.path)
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or_default()
+                .to_owned();
+            let extension = ctx
+                .interp
+                .langs
+                .output_extension
+                .get(&source.language)
+                .cloned()
+                .unwrap_or_else(|| ".o".to_owned());
+            let simple = format!("{stem}{extension}");
+            if counts
+                .get(&simple.to_ascii_lowercase())
+                .copied()
+                .unwrap_or(0)
+                > 1
+            {
+                source.object_name = source.object_name.replace('/', "_");
+            } else {
+                source.object_name = simple;
             }
         }
     }

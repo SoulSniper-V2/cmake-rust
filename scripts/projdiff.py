@@ -150,7 +150,8 @@ def gather(build_dir):
                      "progress.marks", "cmake_clean.cmake", "cmake_clean_target.cmake",
                      "cmake.check_cache", "cmake_directory_clean.cmake", "CMakeDirectoryInformation.cmake")
                 or (name.startswith("AutoRcc_") and name.endswith("_Info.json"))
-                or name.endswith((".mk", ".cps", "_build_database.json.in"))
+                or name.endswith((".mk", ".cps", "_build_database.json.in", ".gpj", ".bod", ".int", ".tgt"))
+                or (".dir/" in rel and name.endswith((".sh", ".bat")))
                 or rel.startswith("CMakeFiles/Export/")
                 # Extra generator outputs (CodeBlocks, CodeLite, Eclipse CDT4,
                 # Kate, Sublime Text 2).
@@ -212,6 +213,15 @@ def produced_files(build):
 
 
 def build_invocation(generator, build, target="", config="", verbose=False):
+    if generator == "Green Hills MULTI":
+        toolset = ROOT / "tests/toolchains/ghs-fake"
+        args.extend([
+            "-T", "comp_202415",
+            f"-DGHS_TOOLSET_ROOT={toolset}",
+            f"-DGHS_OS_ROOT={toolset}",
+            f"-DCMAKE_C_COMPILER={toolset}/comp_202415/ccarm",
+            f"-DCMAKE_CXX_COMPILER={toolset}/comp_202415/cxarm",
+        ])
     if generator == "Watcom WMake":
         # WMake has neither GNU make's -C directory selection nor parallel
         # jobs.  It is invoked in the build directory by run_build below.

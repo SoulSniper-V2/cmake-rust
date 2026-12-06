@@ -1587,12 +1587,16 @@ pub fn try_compile_project(
         }
         command
     } else if crate::generator::ghs::is_ghs_multi(&generator) {
-        let mut command = vec![
-            make,
-            "-top".to_owned(),
-            "CMAKE_TRY_COMPILE.top.gpj".to_owned(),
-        ];
-        if !target_name.is_empty() {
+        let project = inner.get_safe("CMAKE_PROJECT_NAME");
+        let project = if project.is_empty() {
+            "CMAKE_TRY_COMPILE"
+        } else {
+            &project
+        };
+        let mut command = vec![make, "-top".to_owned(), format!("{project}.top.gpj")];
+        if target_name.is_empty() {
+            command.push("ALL_BUILD.tgt.gpj".to_owned());
+        } else {
             command.push(format!("{target_name}.tgt.gpj"));
         }
         command.push("-commands".to_owned());
