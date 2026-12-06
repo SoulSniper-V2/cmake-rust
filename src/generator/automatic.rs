@@ -161,6 +161,11 @@ pub fn add_automatic_sources(interp: &mut Interp, caches: &mut Caches) -> bool {
         if !reuses(interp, key) {
             changed |= pch_step(interp, caches, key);
         }
+        if interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+            && interp.ext.targets[key].props.contains("XCODE_XCCONFIG")
+        {
+            changed |= step(interp, caches, key, add_xcconfig_sources);
+        }
     }
     // Targets that reuse a PCH from an above-handled target.
     for key in &keys {
@@ -169,6 +174,26 @@ pub fn add_automatic_sources(interp: &mut Interp, caches: &mut Caches) -> bool {
         }
     }
     changed
+}
+
+/// `cmLocalXCodeGenerator::AddXCConfigSources`.
+fn add_xcconfig_sources(ctx: &GenCtx, target: &Target) -> Changes {
+    let mut changes = Changes::default();
+    let Some(xcconfig) = target.props.get("XCODE_XCCONFIG") else {
+        return changes;
+    };
+    let configs = if ctx.multi_config {
+        ctx.configs.clone()
+    } else {
+        vec![ctx.config.clone()]
+    };
+    for config in &configs {
+        let file = ctx.for_config(config).genex(xcconfig, None, None);
+        if !file.is_empty() {
+            changes.add_sources.push((file, false));
+        }
+    }
+    changes
 }
 
 fn apply(interp: &mut Interp, caches: &mut Caches, key: &str, changes: Changes) {

@@ -245,6 +245,23 @@ fn add_configurations(
     )
 }
 
+/// `baseConfigurationReference` of each configuration of a list.
+fn set_base_configurations(
+    graph: &mut Graph,
+    ctx: &GenCtx,
+    list: Index,
+    mut reference: impl FnMut(&str) -> Option<Index>,
+) {
+    let Some(Value::List(configs)) = graph.get(list, "buildConfigurations").cloned() else {
+        return;
+    };
+    for (config, object) in ctx.configs.iter().zip(configs) {
+        if let (Value::Ref(object), Some(file)) = (object, reference(config)) {
+            graph.set(object, "baseConfigurationReference", Value::Ref(file));
+        }
+    }
+}
+
 fn apply_attributes<'a>(
     ctx: &GenCtx,
     attrs: &mut Attributes,
@@ -986,6 +1003,8 @@ struct GeneratedTarget {
     product_name: String,
     /// The PBXFrameworksBuildPhase.
     frameworks: Option<Index>,
+    /// The file references of the target's sources by full path.
+    file_refs: BTreeMap<String, Index>,
 }
 
 /// The setting group of cmGlobalXCodeGenerator::CreateXCodeSourceFile.
@@ -1126,6 +1145,7 @@ fn file_sources(
     ctx: &GenCtx,
     target: &Target,
     phases: &mut Vec<Index>,
+    file_refs: &mut BTreeMap<String, Index>,
 ) -> io::Result<(Index, Vec<Index>)> {
     // RelativeToSource: the current root generator's source directory.
     let root = &ctx.interp.makefiles[super::project_root()].source_dir;
@@ -1167,6 +1187,7 @@ fn file_sources(
         };
         let (file_type, last_known) = source_file_type(ctx, target, source, &enabled_langs);
         let file = file_ref(graph, root, &source.path, &file_type)?;
+        file_refs.insert(source.path.clone(), file);
         if last_known {
             graph.remove_attribute(file, "explicitFileType");
             graph.set(file, "lastKnownFileType", file_type.clone().into());
@@ -1280,6 +1301,7 @@ fn add_target(
     });
     let mut phases = Vec::new();
     let mut frameworks = None;
+    let mut file_refs = BTreeMap::new();
     let mut product = None;
     let mut product_name = name.to_owned();
     // CreateXCodeTarget: CheckCxxModuleStatus for every configuration; the
@@ -1315,7 +1337,8 @@ fn add_target(
             target,
             source_commands,
         )?);
-        let (group, external_objects) = file_sources(graph, ctx, target, &mut phases)?;
+        let (group, external_objects) =
+            file_sources(graph, ctx, target, &mut phases, &mut file_refs)?;
         phases.extend(commands::target_phase(
             graph,
             ctx,
@@ -1343,7 +1366,30 @@ fn add_target(
                 .project_list_file(&ctx.interp.makefiles[super::project_root()].source_dir),
             "sourcecode.text",
         )?;
-        Some(group(graph, Some(name), vec![rules, list])?)
+        // AddExtraTargets: the CMAKE_XCODE_XCCONFIG files are ALL_BUILD
+        // sources.
+        let mut children = vec![rules];
+        let project_dir = &ctx.interp.makefiles[super::project_root()];
+        for config in &ctx.configs {
+            let xcconfig = ctx.for_config(config).genex(
+                &ctx.var_safe(super::project_root(), "CMAKE_XCODE_XCCONFIG"),
+                None,
+                None,
+            );
+            if xcconfig.is_empty() {
+                continue;
+            }
+            let path = crate::util::collapse_full_path(&xcconfig, &project_dir.source_dir);
+            if !file_refs.contains_key(&path) {
+                let file = file_ref(graph, &project_dir.source_dir, &path, "text.xcconfig")?;
+                graph.remove_attribute(file, "explicitFileType");
+                graph.set(file, "lastKnownFileType", "text.xcconfig".into());
+                file_refs.insert(path, file);
+                children.push(file);
+            }
+        }
+        children.push(list);
+        Some(group(graph, Some(name), children)?)
     } else {
         None
     };
@@ -1443,6 +1489,29 @@ fn add_target(
     let config = add_configurations(graph, ctx, kind, name, |config| {
         target_settings(ctx, target, name, config)
     })?;
+    // CreateTargetXCConfigSettings.
+    if let Some(target) = target {
+        let source_dir = &ctx.interp.makefiles[target.makefile].source_dir;
+        set_base_configurations(graph, ctx, config, |config| {
+            let xcconfig = ctx.for_config(config).genex(
+                target.props.get("XCODE_XCCONFIG").unwrap_or_default(),
+                None,
+                None,
+            );
+            if xcconfig.is_empty() {
+                return None;
+            }
+            let path = crate::util::collapse_full_path(&xcconfig, source_dir);
+            let found = file_refs.get(&path).copied();
+            if found.is_none() {
+                ctx.system_error(format!(
+                    "target sources for target {} do not contain xcconfig file: '{xcconfig}' (configuration: {config})",
+                    target.name
+                ));
+            }
+            found
+        });
+    }
     attrs.insert("buildConfigurationList".to_owned(), Value::Ref(config));
     let node = graph.add(
         kind,
@@ -1457,6 +1526,7 @@ fn add_target(
         product,
         product_name,
         frameworks,
+        file_refs,
     })
 }
 
@@ -1745,8 +1815,10 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
     let mut groups = Vec::new();
     let mut products = Vec::new();
     let mut generated_schemes = false;
+    let mut schemes: Vec<(String, Option<String>, Index, Option<&Target>)> = Vec::new();
     let mut product_of: BTreeMap<String, Index> = BTreeMap::new();
     let mut frameworks_of: BTreeMap<String, Index> = BTreeMap::new();
+    let mut all_file_refs: BTreeMap<String, Index> = BTreeMap::new();
     for (target_name, target) in std::iter::once((ALL, None))
         .chain(
             targets
@@ -1762,24 +1834,30 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
             .and_then(|target| source_commands.get(&ctx.target_key(target)))
             .map_or(&[][..], Vec::as_slice);
         let target_node = add_target(&mut graph, ctx, target, target_name, commands)?;
-        if ctx.interp.in_try_compile
-            || target.is_some_and(|target| is_on_opt(target.props.get("XCODE_GENERATE_SCHEME")))
-        {
-            scheme::write(
-                ctx,
-                &project,
-                &upgrade,
-                target_name,
+        // XCODE_GENERATE_SCHEME; generator-created targets take it from
+        // CMAKE_XCODE_GENERATE_SCHEME of the project's root directory.
+        let generate_scheme = match target {
+            Some(target) => is_on_opt(target.props.get("XCODE_GENERATE_SCHEME")),
+            None => is_on_opt(
+                ctx.var(project_root, "CMAKE_XCODE_GENERATE_SCHEME")
+                    .as_deref(),
+            ),
+        };
+        if ctx.interp.in_try_compile || generate_scheme {
+            schemes.push((
+                target_name.to_owned(),
                 target_node
                     .product
                     .as_ref()
-                    .map(|_| target_node.product_name.as_str()),
-                graph.id(target_node.node),
+                    .map(|_| target_node.product_name.clone()),
+                target_node.node,
                 target,
-            )?;
-            generated_schemes = true;
+            ));
         }
         groups.extend(target_node.group);
+        if target_name == ALL {
+            all_file_refs = target_node.file_refs.clone();
+        }
         if let Some(frameworks) = target_node.frameworks {
             frameworks_of.insert(target_name.to_owned(), frameworks);
         }
@@ -1789,6 +1867,50 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
         products.extend(target_node.product);
         ordered.push((target_name.to_owned(), target_node.node));
         nodes.insert(target_name, target_node.node);
+    }
+    // CreateGlobalXCConfigSettings: from ALL_BUILD's sources.
+    set_base_configurations(&mut graph, ctx, root_configs, |config| {
+        let xcconfig = ctx.for_config(config).genex(
+            &ctx.var_safe(project_root, "CMAKE_XCODE_XCCONFIG"),
+            None,
+            None,
+        );
+        if xcconfig.is_empty() {
+            return None;
+        }
+        let path = crate::util::collapse_full_path(&xcconfig, source);
+        all_file_refs.get(&path).copied()
+    });
+    // OutputXCodeSharedSchemes: XCTEST_TESTEE collects each target's tests.
+    for (name, product, node, target) in &schemes {
+        let tests: Vec<(String, String, String)> = targets
+            .iter()
+            .filter(|test| {
+                native(test)
+                    && test.is_xctest_on_apple()
+                    && test.props.get("XCTEST_TESTEE") == Some(name.as_str())
+            })
+            .filter_map(|test| {
+                let node = *nodes.get(test.name.as_str())?;
+                let product = gt::full_name(ctx, test, "", gt::ArtifactType::Runtime);
+                Some((graph.id(node).to_owned(), product, test.name.clone()))
+            })
+            .collect();
+        let tests: Vec<scheme::Buildable<'_>> = tests
+            .iter()
+            .map(|(id, product, name)| scheme::Buildable { id, product, name })
+            .collect();
+        scheme::write(
+            ctx,
+            &project,
+            &upgrade,
+            name,
+            product.as_deref(),
+            graph.id(*node),
+            *target,
+            &tests,
+        )?;
+        generated_schemes = true;
     }
     let framework_group = group(&mut graph, Some("Frameworks"), Vec::new())?;
     let product_group = group(&mut graph, Some("Products"), products)?;

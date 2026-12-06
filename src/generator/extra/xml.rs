@@ -35,6 +35,8 @@ pub struct XmlWriter {
     indent: usize,
     element_open: bool,
     is_content: bool,
+    break_attrib: bool,
+    indentation: String,
 }
 
 impl XmlWriter {
@@ -45,7 +47,19 @@ impl XmlWriter {
             indent: 0,
             element_open: false,
             is_content: false,
+            break_attrib: false,
+            indentation: "\t".to_owned(),
         }
+    }
+
+    /// `SetIndentationElement`.
+    pub fn set_indentation(&mut self, element: &str) {
+        element.clone_into(&mut self.indentation);
+    }
+
+    /// `BreakAttributes`: each attribute of the open element on its own line.
+    pub fn break_attributes(&mut self) {
+        self.break_attrib = true;
     }
 
     pub fn start_document(&mut self, encoding: &str) {
@@ -61,13 +75,14 @@ impl XmlWriter {
         if condition {
             self.out.push('\n');
             for _ in 0..self.indent {
-                self.out.push('\t');
+                self.out.push_str(&self.indentation);
             }
         }
     }
 
     fn close_start(&mut self) {
         if self.element_open {
+            self.line_break(self.break_attrib);
             self.out.push('>');
             self.element_open = false;
         }
@@ -81,6 +96,7 @@ impl XmlWriter {
         self.elements.push(name.to_owned());
         self.indent += 1;
         self.element_open = true;
+        self.break_attrib = false;
     }
 
     pub fn end_element(&mut self) {
@@ -100,7 +116,10 @@ impl XmlWriter {
     }
 
     pub fn attribute(&mut self, name: &str, value: &str) {
-        self.out.push(' ');
+        self.line_break(self.break_attrib);
+        if !self.break_attrib {
+            self.out.push(' ');
+        }
         self.out.push_str(name);
         self.out.push_str("=\"");
         self.out.push_str(&escape(value, true));
