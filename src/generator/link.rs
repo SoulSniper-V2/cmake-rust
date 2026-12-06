@@ -978,7 +978,12 @@ impl<'a, 'i> Query<'a, 'i> {
         let mut scope = Some(directory);
         let mut resolved = self.ctx.target(name);
         while let Some(index) = scope {
-            if let Some(local) = targets.get(&format!("[{index}]{name}")) {
+            if let Some(local) = targets.get(&format!("[{index}]{name}"))
+                // Generator-provided duplicates (one per Xcode project) are
+                // found only in their own directory
+                // (FindLocalNonAliasGeneratorTarget).
+                && (!local.generator_provided || index == directory)
+            {
                 return Some(local);
             }
             if let Some(local) = resolved
@@ -1009,6 +1014,21 @@ impl<'a, 'i> Query<'a, 'i> {
         }
         if let Some(alias) = resolved.and_then(|target| target.alias_of.as_deref()) {
             resolved = self.ctx.target(alias);
+        }
+        // cmGlobalGenerator::FindGeneratorTarget: the search index keeps the
+        // generator target registered last under a name.
+        if resolved.is_some_and(|target| target.generator_provided)
+            && let Some(last) = self
+                .ctx
+                .interp
+                .ext
+                .scoped_keys_by_name
+                .get(name)
+                .and_then(|keys| keys.last())
+                .and_then(|key| targets.get(key))
+                .filter(|target| target.generator_provided)
+        {
+            resolved = Some(last);
         }
         resolved.filter(|target| !target.imported || target.imported_global)
     }
