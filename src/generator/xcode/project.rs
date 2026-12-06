@@ -938,11 +938,53 @@ struct GeneratedTarget {
 }
 
 /// The setting group of cmGlobalXCodeGenerator::CreateXCodeSourceFile.
+/// The `AddPchDependencies` rule for Xcode: when a language among C, CXX,
+/// OBJC and OBJCXX has sources but no precompiled header while another
+/// language has one, sources of the languages without one get
+/// `SKIP_PRECOMPILE_HEADERS`.  Returns the precompiled-header language sets
+/// of the configurations where the rule applies.
+fn pch_skip_language_sets(ctx: &GenCtx, target: &Target) -> Vec<BTreeSet<String>> {
+    const LANGS: [&str; 4] = ["C", "CXX", "OBJC", "OBJCXX"];
+    let mut result = Vec::new();
+    for config in &ctx.configs {
+        let ctx = ctx.for_config(config);
+        let pch_langs: BTreeSet<String> = LANGS
+            .iter()
+            .filter(|lang| {
+                !super::super::pch::pch_header(&ctx, target, config, lang, "").is_empty()
+            })
+            .map(|lang| (*lang).to_owned())
+            .collect();
+        if pch_langs.is_empty() {
+            continue;
+        }
+        let sources = gt::sources(&ctx, target, config);
+        let triggers = LANGS.iter().any(|lang| {
+            !pch_langs.contains(*lang)
+                && sources.iter().any(|source| {
+                    source.language == *lang
+                        && gt::source_prop(
+                            &ctx,
+                            target.makefile,
+                            &source.path,
+                            "SKIP_PRECOMPILE_HEADERS",
+                        )
+                        .is_none()
+                })
+        });
+        if triggers {
+            result.push(pch_langs);
+        }
+    }
+    result
+}
+
 fn source_settings(
     ctx: &GenCtx,
     target: &Target,
     source: &gt::SourceInfo,
     package: &osx_bundle::SourceFileFlags,
+    pch_skip: &[BTreeSet<String>],
 ) -> Attributes {
     use osx_bundle::SourceFileType::{PrivateHeader, PublicHeader};
     let mut settings = Attributes::new();
@@ -1000,7 +1042,11 @@ fn source_settings(
     }
     if is_on_opt(
         gt::source_prop(ctx, directory, &source.path, "SKIP_PRECOMPILE_HEADERS").as_deref(),
-    ) {
+    ) || (!source.language.is_empty()
+        && pch_skip
+            .iter()
+            .any(|langs| !langs.contains(&source.language)))
+    {
         flags::append(&mut compiler_flags, "-DCMAKE_SKIP_PRECOMPILE_HEADERS");
     }
     if !compiler_flags.is_empty() {
@@ -1036,6 +1082,7 @@ fn file_sources(
     let list_ref = file_ref(graph, root, &cmakelists, "sourcecode.text")?;
     let mut source_groups: BTreeMap<&str, Vec<Index>> = BTreeMap::new();
     let mut found = BTreeSet::new();
+    let pch_skip = pch_skip_language_sets(ctx, target);
     let mut objects = Vec::new();
     let mut external_objects = Vec::new();
     let mut headers = Vec::new();
@@ -1089,7 +1136,7 @@ fn file_sources(
         // CreateXCodeSourceFile creates the PBXBuildFile for every common
         // source, whether or not a build phase lists it.
         let mut attrs = attributes([("fileRef", Value::Ref(file))]);
-        let settings = source_settings(ctx, target, source, &package);
+        let settings = source_settings(ctx, target, source, &package, &pch_skip);
         if !settings.is_empty() {
             attrs.insert("settings".to_owned(), Value::Group(settings));
         }

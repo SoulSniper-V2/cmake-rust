@@ -614,9 +614,10 @@ pub(crate) fn in_build_system(target: &Target) -> bool {
         && target.alias_of.is_none()
         && match target.kind {
             TargetKind::UnknownLibrary => false,
+            // SOURCES set to an empty value still adds a source entry.
             TargetKind::InterfaceLibrary => ["SOURCES", "HEADER_SETS", "CXX_MODULE_SETS"]
                 .into_iter()
-                .any(|key| target.props.get(key).is_some_and(|value| !value.is_empty())),
+                .any(|key| target.props.contains(key)),
             _ => true,
         }
 }
