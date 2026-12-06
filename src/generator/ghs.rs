@@ -1411,6 +1411,11 @@ fn create_utility(
         target.generator_provided = true;
         key
     });
+    // cmLocalGenerator::AddUtilityCommand returns the bare target when the
+    // command has neither command lines nor dependencies.
+    if command.command_lines.is_empty() && command.depends.is_empty() {
+        return key;
+    }
     crate::commands::custom_actions::run_action(
         interp,
         &mut super::expand_output_genex,
@@ -1423,16 +1428,20 @@ fn create_utility(
 }
 
 /// Create one global target copy (`cmGlobalGenerator::CreateGlobalTarget`).
-fn create_global(
-    interp: &mut Interp,
-    dir: usize,
-    name: &str,
-    command_lines: Vec<Vec<String>>,
-    depends: Vec<String>,
-) -> Option<String> {
-    if crate::state::find_target_key_at(interp, dir, name).is_some() {
+/// `cmGlobalGenerator::CreateGlobalTarget`.
+fn create_global(interp: &mut Interp, dir: usize, info: &GlobalTargetInfo) -> Option<String> {
+    // cmMakefile::CreateNewTarget: nothing if the directory already has it.
+    let exists = interp.makefiles[dir].targets.iter().any(|key| {
+        interp
+            .ext
+            .targets
+            .get(key)
+            .is_some_and(|target| target.name == info.name)
+    });
+    if exists {
         return None;
     }
+    let name = info.name;
     let key = interp.with_final_directory(dir, |interp| {
         let key = crate::commands::target::create_target(
             interp,
@@ -1450,64 +1459,163 @@ fn create_global(
         target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
         key
     });
-    if !command_lines.is_empty() {
-        let mut command = generator_command(dir);
-        command.kind = CustomCommandKind::PostBuild;
-        command.command_lines = command_lines;
-        if let Some(target) = interp.ext.targets.get_mut(&key) {
+    let mut command = generator_command(dir);
+    command.kind = CustomCommandKind::PostBuild;
+    command.command_lines = info.command_lines.clone();
+    command.working_directory = info.working_dir.clone();
+    command.uses_terminal = info.uses_terminal;
+    if let Some(target) = interp.ext.targets.get_mut(&key) {
+        if !command.command_lines.is_empty() {
             target.custom_commands.push(command);
         }
-    }
-    if let Some(target) = interp.ext.targets.get_mut(&key) {
-        for dependency in depends {
-            target.add_utility_dependency(&dependency, &[]);
+        if !info.message.is_empty() {
+            target.props.set("EchoString", info.message.clone());
+        }
+        for dependency in &info.depends {
+            target.add_utility_dependency(dependency, &[]);
         }
     }
+    set_predefined_folder(interp, &key);
     Some(key)
 }
 
-/// `cmGlobalGenerator::AddGlobalTarget_Install` for the single-config GHS
-/// generator.  Other default global targets are build-tool concepts not
-/// representable as MULTI projects; INSTALL is the only one the GHS writer
-/// emits.
-fn add_install_targets(interp: &mut Interp) {
-    if !interp.ext.misc.contains_key("install-target-enabled") {
-        return;
+/// `cmGlobalGenerator::GlobalTargetInfo`.
+#[derive(Default)]
+struct GlobalTargetInfo {
+    name: &'static str,
+    message: String,
+    command_lines: Vec<Vec<String>>,
+    depends: Vec<String>,
+    working_dir: String,
+    uses_terminal: bool,
+}
+
+/// `cmGlobalGenerator::CreateDefaultGlobalTargets` with the GHS names
+/// (`cmGlobalGenerator` defaults): PACKAGE, RUN_TESTS, list_install_components
+/// and INSTALL.  The generator has no package_source, edit_cache,
+/// rebuild_cache, preinstall, install/local or install/strip target names.
+/// The reserved-name checks already ran during configure.
+fn default_global_targets(interp: &mut Interp) -> Vec<GlobalTargetInfo> {
+    let mut targets = Vec::new();
+    let root_binary = interp.makefiles[0].binary_dir.clone();
+    // AddGlobalTarget_Package (GetCMakeCFGIntDir() is ".").
+    if std::path::Path::new(&format!("{root_binary}/CPackConfig.cmake")).exists() {
+        let mut depends = Vec::new();
+        if util::is_off(&interp.get_safe("CMAKE_SKIP_PACKAGE_ALL_DEPENDENCY")) {
+            depends.push("ALL_BUILD".to_owned());
+        }
+        targets.push(GlobalTargetInfo {
+            name: "PACKAGE",
+            message: "Run CPack packaging tool...".to_owned(),
+            command_lines: vec![vec![
+                format!("{}/cpack", util::filename_path(&interp.cmake_command)),
+                "--config".to_owned(),
+                "./CPackConfig.cmake".to_owned(),
+            ]],
+            depends,
+            working_dir: root_binary.clone(),
+            uses_terminal: true,
+        });
     }
-    if util::is_on(&interp.get_safe("CMAKE_SKIP_INSTALL_RULES")) {
-        return;
+    // AddGlobalTarget_Test.
+    if interp.is_on("CMAKE_TESTING_ENABLED") {
+        let mut depends = Vec::new();
+        if interp
+            .get_def("CMAKE_SKIP_TEST_ALL_DEPENDENCY")
+            .is_some_and(util::is_off)
+        {
+            depends.push("ALL_BUILD".to_owned());
+        }
+        let ctest = interp
+            .cache
+            .value("CMAKE_CTEST_COMMAND")
+            .unwrap_or("ctest")
+            .to_owned();
+        let mut line = vec![ctest];
+        line.extend(util::expand_list(
+            &interp.get_safe("CMAKE_CTEST_ARGUMENTS"),
+            false,
+        ));
+        line.push("$(ARGS)".to_owned());
+        targets.push(GlobalTargetInfo {
+            name: "RUN_TESTS",
+            message: "Running tests...".to_owned(),
+            command_lines: vec![line],
+            depends,
+            uses_terminal: true,
+            ..Default::default()
+        });
     }
-    for dir in 0..interp.makefiles.len() {
-        create_global(
-            interp,
-            dir,
-            "list_install_components",
-            Vec::new(),
-            Vec::new(),
+    // AddGlobalTarget_Install.
+    let install_enabled = interp.ext.misc.contains_key("install-target-enabled");
+    let skip_install_rules = util::is_on(&interp.get_safe("CMAKE_SKIP_INSTALL_RULES"));
+    if install_enabled && skip_install_rules {
+        let backtrace = interp.makefiles[0].backtrace.clone();
+        interp.issue_at(
+            crate::messages::MessageType::Warning,
+            "CMAKE_SKIP_INSTALL_RULES was enabled even though installation rules have been specified",
+            &backtrace,
         );
-        let depends = if util::is_off(&interp.get_safe("CMAKE_SKIP_INSTALL_ALL_DEPENDENCY")) {
-            vec!["ALL_BUILD".to_owned()]
+    } else if install_enabled {
+        let components: std::collections::BTreeSet<String> = interp
+            .ext
+            .misc
+            .get("install-components")
+            .map(|value| util::expand_list(value, false).into_iter().collect())
+            .unwrap_or_default();
+        let message = if components.is_empty() {
+            "Only default component available".to_owned()
         } else {
-            Vec::new()
+            let quoted: Vec<String> = components.iter().map(|c| format!("\"{c}\"")).collect();
+            format!("Available install components are: {}", quoted.join(" "))
         };
-        let cmake = interp.cmake_command.clone();
-        create_global(
-            interp,
-            dir,
-            "INSTALL",
-            vec![vec![
+        targets.push(GlobalTargetInfo {
+            name: "list_install_components",
+            message,
+            ..Default::default()
+        });
+        let mut depends = Vec::new();
+        if util::is_off(&interp.get_safe("CMAKE_SKIP_INSTALL_ALL_DEPENDENCY")) {
+            depends.push("ALL_BUILD".to_owned());
+        }
+        // Building CMake itself installs with the build-time `cmake`.
+        let cmake = if interp.get_def("CMake_BINARY_DIR").is_some()
+            && !interp.is_on("CMAKE_CROSSCOMPILING")
+        {
+            "cmake".to_owned()
+        } else {
+            interp.cmake_command.clone()
+        };
+        targets.push(GlobalTargetInfo {
+            name: "INSTALL",
+            message: "Install the project...".to_owned(),
+            command_lines: vec![vec![
                 cmake,
                 "-P".to_owned(),
                 "cmake_install.cmake".to_owned(),
             ]],
             depends,
-        );
+            uses_terminal: true,
+            ..Default::default()
+        });
+    }
+    targets
+}
+
+/// `cmGlobalGenerator::Configure`: `CreateGlobalTarget` for every default
+/// global target in every directory.
+fn add_default_global_targets(interp: &mut Interp) {
+    let infos = default_global_targets(interp);
+    for dir in 0..interp.makefiles.len() {
+        for info in &infos {
+            create_global(interp, dir, info);
+        }
     }
 }
 
 /// `cmGlobalGhsMultiGenerator::AddExtraIDETargets`.
 pub(crate) fn add_extra_ide_targets(interp: &mut Interp) {
-    add_install_targets(interp);
+    add_default_global_targets(interp);
 
     // AddAllTarget: one ALL_BUILD utility in the first local generator of
     // each ProjectMap entry, depending on every non-excluded non-global
@@ -1534,6 +1642,8 @@ pub(crate) fn add_extra_ide_targets(interp: &mut Interp) {
             continue;
         };
         let key = create_utility(interp, root, "ALL_BUILD", generator_command(root));
+        // Organize in the "predefined targets" folder.
+        set_predefined_folder(interp, &key);
         let mut dependencies = Vec::new();
         for dir in &dirs {
             // IsExcluded(root, directory).
@@ -1612,5 +1722,55 @@ pub(crate) fn add_extra_ide_targets(interp: &mut Interp) {
         vec![cmake, "-E".into(), "touch".into(), stamp],
     ];
     command.comment = Some("Checking Build System".to_owned());
-    create_utility(interp, 0, "RERUN_CMAKE", command);
+    // AddCheckTarget: a bare utility target, then the stamp rule through
+    // AddCustomCommandToOutput whose source (the `.rule` file) is added.
+    let key = create_utility(interp, 0, "RERUN_CMAKE", generator_command(0));
+    command.kind = CustomCommandKind::Output;
+    command.makefile = 0;
+    command.backtrace = interp.makefiles[0].backtrace.clone();
+    let backtrace = command.backtrace.clone();
+    let index = crate::commands::custom_actions::add_output_command(
+        interp,
+        &mut super::expand_output_genex,
+        command,
+        true,
+    );
+    let rule = index
+        .and_then(|index| interp.ext.sources.get(&0).and_then(|s| s.get(index)))
+        .map(|source| format!("{}/{}", source.location.directory, source.location.name));
+    match rule {
+        Some(path) => {
+            if let Some(target) = interp.ext.targets.get_mut(&key) {
+                target.insert_entry("SOURCES", &path, &backtrace, false);
+            }
+        }
+        None => {
+            let message = format!(
+                "Error adding rule for {}/CMakeFiles/RERUN_CMAKE",
+                interp.home_binary
+            );
+            crate::configure::system_error(Some(interp), &message);
+        }
+    }
+    set_predefined_folder(interp, &key);
+}
+
+/// `cmGlobalGenerator::UseFolderProperty` and `GetPredefinedTargetsFolder`:
+/// the FOLDER of the generator's own targets.
+fn set_predefined_folder(interp: &mut Interp, key: &str) {
+    let use_folders = match interp.global_props.get("USE_FOLDERS") {
+        Some(value) => util::is_on(value),
+        None => interp.policy_status_at(0, "CMP0143") == crate::policy::PolicyStatus::New,
+    };
+    if !use_folders {
+        return;
+    }
+    let folder = interp
+        .global_props
+        .get("PREDEFINED_TARGETS_FOLDER")
+        .unwrap_or("CMakePredefinedTargets")
+        .to_owned();
+    if let Some(target) = interp.ext.targets.get_mut(key) {
+        target.props.set("FOLDER", folder);
+    }
 }
