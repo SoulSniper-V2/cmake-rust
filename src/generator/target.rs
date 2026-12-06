@@ -97,8 +97,9 @@ impl NameComponents {
 }
 
 /// `cmGeneratorTarget::GetOutputTargetType`.
-fn artifact_kind(target: &Target, mut artifact: ArtifactType) -> &'static str {
-    if target.is_framework_on_apple() {
+/// `cmGeneratorTarget::GetOutputTargetType`.
+fn artifact_kind(ctx: &GenCtx, target: &Target, mut artifact: ArtifactType) -> &'static str {
+    if target.is_framework_on_apple() || ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
         // The import file (a .tbd file) is always beside the library.
         artifact = ArtifactType::Runtime;
     }
@@ -189,7 +190,7 @@ fn cached_string(
 }
 
 pub fn output_name(ctx: &GenCtx, target: &Target, config: &str, artifact: ArtifactType) -> String {
-    let kind = artifact_kind(target, artifact);
+    let kind = artifact_kind(ctx, target, artifact);
     let config_upper = config.to_ascii_uppercase();
     let key = memo_key(&format!("output-name-{artifact:?}"), target, config);
     cached_string(
@@ -682,7 +683,7 @@ fn output_directory(
     artifact: ArtifactType,
     evaluate: impl FnOnce(&str) -> String,
 ) -> String {
-    let kind = artifact_kind(target, artifact);
+    let kind = artifact_kind(ctx, target, artifact);
     if kind.is_empty() {
         ctx.error(
             Vec::new(),

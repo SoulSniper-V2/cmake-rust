@@ -1419,12 +1419,23 @@ impl<'a> GenCtx<'a> {
             report(super::export::write_build_exports(self));
             report(super::visualstudio::generate::generate(self));
         } else if self.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+            // cmGlobalGenerator::CreateGenerationObjects: CheckTargetProperties.
+            super::check_target_properties(self);
             for dir in 0..self.interp.makefiles.len() {
                 report(super::install::write_install_script(self, dir));
                 report(super::tests::write_test_file(self, dir));
             }
             report(super::export::write_build_exports(self));
-            report(super::xcode::generate(self));
+            // cmGlobalXCodeGenerator::Generate writes no project after an
+            // error of the common generate step.
+            let failed = self
+                .errors
+                .borrow()
+                .iter()
+                .any(|diagnostic| diagnostic.is_error(false));
+            if !failed {
+                report(super::xcode::generate(self));
+            }
         } else {
             // cmGlobalGenerator::Generate runs every local generator and
             // writes TargetDirectories.txt even after an earlier error (for

@@ -1092,6 +1092,8 @@ fn source_settings(
     use osx_bundle::SourceFileType::{PrivateHeader, PublicHeader};
     let mut settings = Attributes::new();
     let mut compiler_flags = String::new();
+    let mut defines: Vec<String> = Vec::new();
+    let mut includes: Option<String> = None;
     let specific = ctx.for_config("NO-PER-CONFIG-SUPPORT-IN-XCODE");
     let directory = target.makefile;
     let target_key = ctx.target_key(target);
@@ -1119,28 +1121,20 @@ fn source_settings(
             );
             continue;
         }
-        if name == "COMPILE_FLAGS" {
-            flags::append(&mut compiler_flags, &evaluated.value);
-            continue;
-        }
-        let prefix = match name {
-            "COMPILE_DEFINITIONS" => "-D".to_owned(),
-            "INCLUDE_DIRECTORIES" => ctx.var_safe(
-                directory,
-                &format!("CMAKE_INCLUDE_FLAG_{}", source.language),
-            ),
-            _ => String::new(),
-        };
-        for value in expand_list(&evaluated.value, false) {
-            let stripped = if name == "COMPILE_DEFINITIONS" {
-                value.strip_prefix("-D").unwrap_or(&value)
-            } else {
-                &value
-            };
-            flags::append(
-                &mut compiler_flags,
-                &format!("{prefix}{}", flags::shell(stripped)),
-            );
+        match name {
+            "COMPILE_FLAGS" => flags::append(&mut compiler_flags, &evaluated.value),
+            "COMPILE_OPTIONS" => {
+                for value in expand_list(&evaluated.value, false) {
+                    flags::append(&mut compiler_flags, &flags::shell(&value));
+                }
+            }
+            "COMPILE_DEFINITIONS" => {
+                for value in expand_list(&evaluated.value, false) {
+                    let stripped = value.strip_prefix("-D").unwrap_or(&value);
+                    defines.push(format!("-D{}", flags::shell(stripped)));
+                }
+            }
+            _ => includes = Some(evaluated.value),
         }
     }
     if is_on_opt(
@@ -1150,7 +1144,16 @@ fn source_settings(
             .iter()
             .any(|langs| !langs.contains(&source.language)))
     {
-        flags::append(&mut compiler_flags, "-DCMAKE_SKIP_PRECOMPILE_HEADERS");
+        defines.push("-DCMAKE_SKIP_PRECOMPILE_HEADERS".to_owned());
+    }
+    // The per-source definitions follow the flags; the per-source include
+    // directories come last.
+    if !defines.is_empty() {
+        flags::append(&mut compiler_flags, &defines.join(" "));
+    }
+    if let Some(includes) = includes {
+        let include_flags = flags::source_include_flags(ctx, target, "", source, Some(&includes));
+        flags::append(&mut compiler_flags, &include_flags);
     }
     if !compiler_flags.is_empty() {
         settings.insert("COMPILER_FLAGS".to_owned(), compiler_flags.into());
