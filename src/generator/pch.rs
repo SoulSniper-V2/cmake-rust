@@ -158,7 +158,14 @@ fn write_pch_header(
     if let Some(prologue) = ctx.var(target.makefile, "CMAKE_PCH_PROLOGUE") {
         text += &format!("{prologue}\n");
     }
-    if language == "CXX" {
+    // Xcode compiles every language with the one prefix header, so the
+    // header skips itself for SKIP_PRECOMPILE_HEADERS sources instead of
+    // guarding C++ content.
+    let xcode = ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode");
+    if xcode {
+        text += "#ifndef CMAKE_SKIP_PRECOMPILE_HEADERS\n";
+    }
+    if language == "CXX" && !xcode {
         text += "#ifdef __cplusplus\n";
     }
     let mut first_on_disk = None;
@@ -175,8 +182,11 @@ fn write_pch_header(
             first_on_disk = Some(value);
         }
     }
-    if language == "CXX" {
+    if language == "CXX" && !xcode {
         text += "#endif // __cplusplus\n";
+    }
+    if xcode {
+        text += "#endif // CMAKE_SKIP_PRECOMPILE_HEADERS\n";
     }
     if let Some(epilogue) = ctx.var(target.makefile, "CMAKE_PCH_EPILOGUE") {
         text += &format!("{epilogue}\n");
