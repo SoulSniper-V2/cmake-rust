@@ -161,12 +161,18 @@ in dependency order. Targets inherit commands already handled by their
 dependencies, and unrelated targets claiming the same command receive
 the oracle's duplicate-owner diagnostic. On `ec4ccdbd`, both binaries
 emitted one phase for the shared output and built the transitive
-consumer. Both rejected the independent-owner variant.
+consumer. Both rejected the independent-owner variant. ExternalProject
+passed 63/63 on the same commit.
 
 The Xcode framework changes place configuration postfixes on the
 framework executable, copy deep resources relative to Xcode's resource
 directory, and emit framework search paths for compilation and linking.
 Native validation is pending.
+
+Xcode validates object install locations using the architecture selected
+when enabling the language. The generator also rejects source lists that
+vary by configuration, with both lists in the diagnostic. Native checks
+are pending.
 
 Set `CMAKE_RUST_VALIDATION` to the directory containing the pinned
 `kitware` checkout and `kitware-reference` build. Set

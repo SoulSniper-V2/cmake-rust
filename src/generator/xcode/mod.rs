@@ -19,6 +19,7 @@ use super::ctx::GenCtx;
 pub(crate) use project::{generate, prepare_guids};
 
 pub(crate) const CONFIGURATION: &str = "$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)";
+const CURRENT_ARCH: &str = "$(CURRENT_ARCH)";
 
 pub(super) fn target_temp_dir(ctx: &GenCtx, target: &Target, config: &str) -> String {
     format!(
@@ -28,10 +29,17 @@ pub(super) fn target_temp_dir(ctx: &GenCtx, target: &Target, config: &str) -> St
 }
 
 pub(super) fn architectures(ctx: &GenCtx, directory: usize) -> Vec<String> {
-    let archs = expand_list(&ctx.var_safe(directory, "CMAKE_OSX_ARCHITECTURES"), false);
+    architecture_list(|name| ctx.var(directory, name))
+}
+
+fn architecture_list(get_var: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let archs = expand_list(
+        &get_var("CMAKE_OSX_ARCHITECTURES").unwrap_or_default(),
+        false,
+    );
     if archs.is_empty() {
         expand_list(
-            &ctx.var_safe(directory, "_CMAKE_APPLE_ARCHS_DEFAULT"),
+            &get_var("_CMAKE_APPLE_ARCHS_DEFAULT").unwrap_or_default(),
             false,
         )
     } else {
@@ -41,14 +49,15 @@ pub(super) fn architectures(ctx: &GenCtx, directory: usize) -> Vec<String> {
 
 /// cmGlobalXCodeGenerator::UseEffectivePlatformName.
 pub(super) fn use_effective_platform_name(ctx: &GenCtx, directory: usize) -> bool {
-    ctx.interp
+    effective_platform_name(ctx.interp, &ctx.var_safe(directory, "CMAKE_OSX_SYSROOT"))
+}
+
+fn effective_platform_name(interp: &Interp, sysroot: &str) -> bool {
+    interp
         .global_props
         .get("XCODE_EMIT_EFFECTIVE_PLATFORM_NAME")
         .map_or_else(
-            || {
-                crate::apple::Sdk::of(&ctx.var_safe(directory, "CMAKE_OSX_SYSROOT"))
-                    != crate::apple::Sdk::MacOs
-            },
+            || crate::apple::Sdk::of(sysroot) != crate::apple::Sdk::MacOs,
             is_on,
         )
 }
@@ -64,27 +73,71 @@ pub(super) fn escape_path(path: &str) -> String {
 
 /// The target architecture used in cmGlobalXCodeGenerator's object paths.
 pub(super) fn object_arch(ctx: &GenCtx, target: &Target) -> String {
-    let current_arch = "$(CURRENT_ARCH)";
+    target_object_arch(target).unwrap_or_else(|| {
+        let archs = architectures(ctx, target.makefile);
+        let effective = use_effective_platform_name(ctx, target.makefile);
+        let compiler_arch = ctx.var(target.makefile, "CMAKE_XCODE_ARCHS");
+        let default = compiler_arch.as_deref().map(first_arch).or(ctx
+            .interp
+            .langs
+            .xcode_object_arch_default
+            .as_deref());
+        object_dir_arch(&archs, effective, default).to_owned()
+    })
+}
+
+fn target_object_arch(target: &Target) -> Option<String> {
     match expand_list(
         target.props.get("OSX_ARCHITECTURES").unwrap_or_default(),
         false,
     )
     .as_slice()
     {
-        [arch] => return arch.clone(),
-        [] => {}
-        _ => return current_arch.to_owned(),
+        [arch] => Some(arch.clone()),
+        [] => None,
+        _ => Some(CURRENT_ARCH.to_owned()),
     }
-    let archs = architectures(ctx, target.makefile);
-    match archs.as_slice() {
-        _ if use_effective_platform_name(ctx, target.makefile) => current_arch.to_owned(),
-        [arch] => arch.clone(),
-        [] => ctx.var(target.makefile, "CMAKE_XCODE_ARCHS").map_or_else(
-            || current_arch.to_owned(),
-            |archs| archs.split(';').next().unwrap_or_default().to_owned(),
-        ),
-        _ => current_arch.to_owned(),
+}
+
+fn first_arch(value: &str) -> &str {
+    value.split(';').next().unwrap_or_default()
+}
+
+fn object_dir_arch<'a>(archs: &'a [String], effective: bool, default: Option<&'a str>) -> &'a str {
+    match archs {
+        _ if effective => CURRENT_ARCH,
+        [arch] => arch,
+        [] => default.unwrap_or(CURRENT_ARCH),
+        _ => CURRENT_ARCH,
     }
+}
+
+/// Record the default architecture when language enablement finishes so
+/// install(TARGETS) can validate object locations before generation.
+pub(crate) fn update_object_arch(interp: &mut Interp) {
+    let archs = architecture_list(|name| interp.get_def(name).map(str::to_owned));
+    if archs.is_empty()
+        && let Some(value) = interp.get_def("CMAKE_XCODE_ARCHS")
+    {
+        interp.langs.xcode_object_arch_default = Some(first_arch(value).to_owned());
+    }
+    let effective = effective_platform_name(interp, &interp.get_safe("CMAKE_OSX_SYSROOT"));
+    interp.langs.xcode_object_arch = Some(
+        object_dir_arch(
+            &archs,
+            effective,
+            interp.langs.xcode_object_arch_default.as_deref(),
+        )
+        .to_owned(),
+    );
+}
+
+pub(crate) fn object_install_location_known(interp: &Interp, target: &Target) -> bool {
+    let override_arch = target_object_arch(target);
+    let arch = override_arch
+        .as_deref()
+        .or(interp.langs.xcode_object_arch.as_deref());
+    !arch.unwrap_or(CURRENT_ARCH).contains('$')
 }
 
 /// Build settings use the Xcode placeholder. Install and export scripts

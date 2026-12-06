@@ -1075,6 +1075,32 @@ fn regeneration(ctx: &GenCtx) -> io::Result<()> {
 }
 
 fn supported(ctx: &GenCtx, target: &Target) -> bool {
+    // cmGeneratorTarget::GetConfigCommonSourceFilesForXcode.
+    let source_paths = |config: &str| {
+        gt::sources(&ctx.for_config(config), target, config)
+            .iter()
+            .filter(|source| source.object_library.is_none())
+            .map(|source| source.path.clone())
+            .collect::<Vec<_>>()
+    };
+    if let Some((first, others)) = ctx.configs.split_first() {
+        let common = source_paths(first);
+        for config in others {
+            let paths = source_paths(config);
+            if paths != common {
+                ctx.error(
+                    ctx.dir_backtrace(target.makefile),
+                    format!(
+                        "Target \"{}\" has source files which vary by configuration. This is not supported by the \"Xcode\" generator.\nConfig \"{first}\":\n  {}\nConfig \"{config}\":\n  {}\n",
+                        target.name,
+                        common.join("\n  "),
+                        paths.join("\n  "),
+                    ),
+                );
+                return false;
+            }
+        }
+    }
     let error = if gt::sources(ctx, target, &ctx.config).iter().any(|source| {
         (source.kind == gt::SourceKind::ObjectSource
             && !matches!(

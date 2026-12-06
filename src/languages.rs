@@ -24,6 +24,9 @@ pub struct LangState {
     pub ninja_version: Option<String>,
     /// Xcode version string and the generator's major * 10 + minor comparison.
     pub xcode_version: Option<(String, u32)>,
+    /// Xcode's compiler default and the architecture used for object paths.
+    pub xcode_object_arch_default: Option<String>,
+    pub xcode_object_arch: Option<String>,
     /// Configured-files path when in a try_compile (outer CMakeFiles/<ver>).
     pub configured_files_path: Option<String>,
 }
@@ -184,6 +187,9 @@ pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool
         if lang != "NONE" {
             resolve_language_compiler(interp, lang, optional);
         }
+    }
+    if interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        crate::generator::xcode::update_object_arch(interp);
     }
 }
 
