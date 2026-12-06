@@ -141,13 +141,21 @@ fn la() -> Result<&'static La, String> {
 }
 
 fn load() -> Result<La, String> {
+    // Upstream CMake builds against a full libarchive (its bundled copy, with
+    // zstd, xz and bzip2).  macOS's /usr/lib copy lacks the zstd filter, so a
+    // Homebrew libarchive comes first there.
     #[cfg(target_os = "macos")]
-    let names: [&CStr; 2] = [c"/usr/lib/libarchive.2.dylib", c"/usr/lib/libarchive.dylib"];
+    let names: &[&CStr] = &[
+        c"/opt/homebrew/opt/libarchive/lib/libarchive.13.dylib",
+        c"/usr/local/opt/libarchive/lib/libarchive.13.dylib",
+        c"/usr/lib/libarchive.2.dylib",
+        c"/usr/lib/libarchive.dylib",
+    ];
     #[cfg(all(unix, not(target_os = "macos")))]
-    let names: [&CStr; 2] = [c"libarchive.so.13", c"libarchive.so"];
+    let names: &[&CStr] = &[c"libarchive.so.13", c"libarchive.so"];
     #[cfg(windows)]
-    let names: [&CStr; 2] = [c"archive.dll", c"libarchive.dll"];
-    let library = crate::dylib::load(&names)
+    let names: &[&CStr] = &[c"archive.dll", c"libarchive.dll"];
+    let library = crate::dylib::load(names)
         .map_err(|reason| format!("could not load libarchive: {reason}"))?;
     macro_rules! sym {
         ($name:literal) => {{
