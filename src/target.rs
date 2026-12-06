@@ -495,8 +495,7 @@ pub fn create_target(
         .to_owned();
     let multiconfig = generator == "Ninja Multi-Config"
         || generator == "Xcode"
-        || generator.starts_with("Visual Studio")
-        || generator.starts_with("Green Hills");
+        || generator.starts_with("Visual Studio");
     let config_var = if multiconfig {
         "CMAKE_CONFIGURATION_TYPES"
     } else {

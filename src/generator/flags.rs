@@ -16,7 +16,7 @@ pub(crate) use compile::{
 };
 pub(crate) use compile::{FlagCls, classified_flags_for_source};
 pub use compile::{
-    SourceRuleFlags, compile_target_vars, compile_target_vars_for_arch,
+    SourceRuleFlags, compile_target_flags, compile_target_vars, compile_target_vars_for_arch,
     compile_vars_with_source_props, evaluate_extra_object_flags, source_define_flags,
     source_include_flags, source_rule_flags, target_compile_defines, visual_studio_compile_flags,
 };
@@ -106,7 +106,7 @@ fn compute_compile_features(ctx: &GenCtx, target: &Target) -> bool {
         // link-use implementation.
         if super::target::can_compile_sources(target) {
             let query = super::link::Query::with_usage(ctx, &ctx.config, "", true);
-            super::link::implementation_full(&query, target);
+            super::link::implementation_full(&query, target, false);
         }
         let items = usage_item_fragments(ctx, target, &ctx.config, "", "COMPILE_FEATURES");
         let debug = expand_list(
@@ -125,12 +125,48 @@ fn compute_compile_features(ctx: &GenCtx, target: &Target) -> bool {
             }
         }
         for (feature, _) in items {
-            if crate::commands::targets::compile_feature_language(&feature).is_none() {
+            let Some((lang, _)) = crate::commands::targets::compile_feature_language(&feature)
+            else {
                 ctx.error(
                     super::target::directory_backtrace(ctx, target.makefile),
                     format!(
                         "Specified unknown feature \"{feature}\" for target \"{}\".",
                         target.name
+                    ),
+                );
+                return false;
+            };
+            // cmStandardLevelResolver::CheckCompileFeaturesAvailable, as
+            // used by cmGeneratorTarget::ComputeCompileFeatures: features of
+            // a language that is not enabled are permitted, but an enabled
+            // compiler must advertise both a feature list and this feature.
+            if !ctx
+                .interp
+                .langs
+                .enabled
+                .iter()
+                .any(|enabled| enabled == lang)
+            {
+                continue;
+            }
+            let available = ctx.var(target.makefile, &format!("CMAKE_{lang}_COMPILE_FEATURES"));
+            let id = ctx.var_safe(target.makefile, &format!("CMAKE_{lang}_COMPILER_ID"));
+            let version = ctx.var_safe(target.makefile, &format!("CMAKE_{lang}_COMPILER_VERSION"));
+            if available.as_deref().unwrap_or_default().is_empty() {
+                ctx.error(
+                    super::target::directory_backtrace(ctx, target.makefile),
+                    format!("No known features for {lang} compiler\n\"{id}\"\nversion {version}."),
+                );
+                return false;
+            }
+            if !expand_list(&available.unwrap_or_default(), false)
+                .iter()
+                .any(|item| item == &feature)
+            {
+                ctx.error(
+                    super::target::directory_backtrace(ctx, target.makefile),
+                    format!(
+                        "The compiler feature \"{feature}\" is not known to {lang} compiler\n\"{id}\"\nversion {version}."
                     ),
                 );
                 return false;

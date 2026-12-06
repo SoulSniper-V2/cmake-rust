@@ -450,6 +450,11 @@ struct DebugLayout {
 
 fn default_global_target_names(query: &Query<'_, '_>) -> Vec<&'static str> {
     let interp = query.ctx.interp;
+    // Green Hills MULTI creates its global targets (PACKAGE, RUN_TESTS,
+    // INSTALL, ...) as real targets, which are already in the graph.
+    if crate::generator::ghs::is_ghs_multi(interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+        return Vec::new();
+    }
     let root_binary = &interp.makefiles[0].binary_dir;
     let mut names = Vec::new();
     if std::path::Path::new(&format!("{root_binary}/CPackConfig.cmake")).exists() {

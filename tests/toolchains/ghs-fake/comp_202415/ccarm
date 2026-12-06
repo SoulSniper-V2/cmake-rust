@@ -1,0 +1,5 @@
+#!/bin/sh
+# Deterministic compiler-identification shim for Green Hills MULTI tests.
+# It forwards compilation and linking to the host C compiler while defining
+# only the preprocessor macros CMake's GHS compiler-id detection inspects.
+exec gcc -D__ghs__=1 -D__GHS_VERSION_NUMBER=71504 "$@"

@@ -351,6 +351,7 @@ fn flush(interp: &mut Interp, diagnostics: Vec<Diagnostic>) -> bool {
         match diagnostic {
             Diagnostic::Message(kind, backtrace, text) => interp.issue_at(kind, &text, &backtrace),
             Diagnostic::Bare(text) => crate::configure::system_error(Some(interp), &text),
+            Diagnostic::Plain(text) => interp.stderr_line(&text),
         }
     }
     ok
@@ -1750,11 +1751,14 @@ impl Initializer {
         interp.makefiles[dir]
             .output_files
             .push(self.info_file.clone());
+        // Only the Ninja and Makefile generators use the depfile graph.
+        let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or_default();
         let use_depfile = self.qt
             >= (IntegerVersion {
                 major: 5,
                 minor: 15,
-            });
+            })
+            && (generator.contains("Ninja") || generator.contains("Make"));
         let mut autogen_byproducts = Vec::new();
         let mut timestamp_byproducts = Vec::new();
         if self.moc_enabled {

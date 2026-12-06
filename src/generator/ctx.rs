@@ -19,6 +19,8 @@ pub enum Diagnostic {
     Message(MessageType, Vec<Frame>, String),
     /// `cmSystemTools::Error`: a bare `CMake Error: <text>` line.
     Bare(String),
+    /// `cmSystemTools::Message`: the text alone on stderr, not an error.
+    Plain(String),
 }
 
 /// What an expression evaluation collected besides its value.
@@ -52,6 +54,8 @@ pub(super) struct StoredLinkItem {
 #[derive(Clone, Debug, Default)]
 pub(super) struct StoredLinkImplementation {
     pub libraries: Vec<StoredLinkItem>,
+    /// `LanguagesDone` and `Languages` from the full implementation lookup.
+    pub languages: Option<Vec<String>>,
     pub had_head_sensitive: bool,
     pub had_context_sensitive: bool,
     pub had_link_language_sensitive: bool,
@@ -68,6 +72,10 @@ pub(super) struct StoredLinkInterface {
     pub exclude: Vec<StoredLinkItem>,
     /// `cmLinkInterface::SharedDeps` of an imported target.
     pub shared_deps: Vec<StoredLinkItem>,
+    /// `cmLinkInterface::Languages` and `Multiplicity` completed by
+    /// `ComputeLinkInterface`.
+    pub languages: Vec<String>,
+    pub multiplicity: usize,
     pub had_head_sensitive: bool,
     pub had_context_sensitive: bool,
     pub had_link_language_sensitive: bool,
@@ -103,6 +111,8 @@ pub(super) struct LinkCaches {
     /// `LinkImplClosureForLinkMap` and `LinkImplClosureForUsageMap`, keyed
     /// `(target, upper-case config)`.
     pub implementation_closures: HashMap<LinkCacheKey, Vec<String>>,
+    /// `LinkClosureMap` survives both source and link interface cache clears.
+    pub link_closures: HashMap<(Rc<str>, Rc<str>), Rc<super::target::LinkClosure>>,
     /// `CheckLinkLibrariesSuppressionRAIICount`: while nonzero, lookups do
     /// not enable `CheckLinkLibraries` verification of their entries.
     pub check_suppression: u32,
@@ -121,7 +131,9 @@ impl LinkCaches {
 impl Diagnostic {
     pub fn text(&self) -> &str {
         match self {
-            Diagnostic::Message(_, _, text) | Diagnostic::Bare(text) => text,
+            Diagnostic::Message(_, _, text) | Diagnostic::Bare(text) | Diagnostic::Plain(text) => {
+                text
+            }
         }
     }
 
@@ -130,6 +142,7 @@ impl Diagnostic {
     pub fn is_error(&self, dev_warnings_as_errors: bool) -> bool {
         match self {
             Diagnostic::Bare(_) => true,
+            Diagnostic::Plain(_) => false,
             Diagnostic::Message(kind, _, _) => {
                 crate::messages::is_error(*kind)
                     || (dev_warnings_as_errors
@@ -186,6 +199,9 @@ pub struct GenCtx<'a> {
     /// `cmGeneratorTarget::SourcesAreContextDependent` and the config map
     /// used when that flag is false.
     pub source_contexts: Rc<RefCell<HashMap<String, SourceContextCache>>>,
+    /// Sources created by generator target evaluation, as observed by
+    /// `cmMakefile::GetSourceFiles`. They survive source cache clears.
+    pub(super) makefile_sources: MakefileSources,
     /// Usage requirements per (target, property, config, language), as
     /// cmGeneratorTarget caches its evaluated property entries.
     pub usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
@@ -313,12 +329,15 @@ pub struct Caches {
     target_objects: Rc<RefCell<HashMap<(usize, String), String>>>,
     sources: Rc<RefCell<HashMap<String, Rc<Vec<super::target::SourceInfo>>>>>,
     source_contexts: Rc<RefCell<HashMap<String, SourceContextCache>>>,
+    makefile_sources: MakefileSources,
     usage: Rc<RefCell<HashMap<String, Rc<Vec<crate::genex::UsageItem>>>>>,
     link_caches: Rc<RefCell<LinkCaches>>,
     /// The state only complete once generation finished; see
     /// [`GenCtx::into_final_caches`].
     finished: Option<FinishedGeneration>,
 }
+
+type MakefileSources = Rc<RefCell<HashMap<usize, HashMap<String, bool>>>>;
 
 /// Memoized state that upstream keeps on the generator targets and the
 /// global generator after `Generate` (target dependencies, per-config link
@@ -341,6 +360,7 @@ impl Caches {
             target_objects: self.target_objects.clone(),
             sources: self.sources.clone(),
             source_contexts: self.source_contexts.clone(),
+            makefile_sources: self.makefile_sources.clone(),
             usage: self.usage.clone(),
             link_caches: self.link_caches.clone(),
             finished: None,
@@ -366,14 +386,6 @@ impl Caches {
         self.sources
             .borrow_mut()
             .retain(|key, _| !source_prefixes.iter().any(|prefix| key.starts_with(prefix)));
-        let second_pass: std::collections::HashSet<String> = targets
-            .iter()
-            .map(|target| crate::generator::ctx::second_pass_key(target))
-            .collect();
-        // LinkClosureMap, and so the linker language, is never cleared.
-        self.memo
-            .borrow_mut()
-            .retain(|key, _| !second_pass.contains(key));
         self.usage.borrow_mut().retain(|key, _| {
             key.split_once('\0')
                 .is_none_or(|(target, _)| !target_set.contains(target))
@@ -446,6 +458,7 @@ impl<'a> GenCtx<'a> {
             target_objects: Rc::new(RefCell::new(HashMap::default())),
             sources: Rc::new(RefCell::new(HashMap::default())),
             source_contexts: Rc::new(RefCell::new(HashMap::default())),
+            makefile_sources: Rc::default(),
             usage: Rc::new(RefCell::new(HashMap::default())),
             compile_vars: Rc::new(RefCell::new(HashMap::default())),
             link_dependencies: Rc::new(RefCell::new(HashMap::default())),
@@ -472,6 +485,7 @@ impl<'a> GenCtx<'a> {
             target_objects: self.target_objects,
             sources: self.sources,
             source_contexts: self.source_contexts,
+            makefile_sources: self.makefile_sources,
             usage: self.usage,
             link_caches: self.link_caches,
             finished: None,
@@ -514,6 +528,7 @@ impl<'a> GenCtx<'a> {
             target_objects: caches.target_objects,
             sources: caches.sources,
             source_contexts: caches.source_contexts,
+            makefile_sources: caches.makefile_sources,
             usage: caches.usage,
             link_caches: caches.link_caches,
             ..GenCtx::new(interp)
@@ -649,6 +664,14 @@ impl<'a> GenCtx<'a> {
         self.errors
             .borrow_mut()
             .push(Diagnostic::Message(kind, backtrace, message.into()));
+    }
+
+    /// `cmSystemTools::Message` during generation, kept in order with the
+    /// other diagnostics.
+    pub fn system_message(&self, message: impl Into<String>) {
+        self.errors
+            .borrow_mut()
+            .push(Diagnostic::Plain(message.into()));
     }
 
     /// `cmSystemTools::Error`: a bare `CMake Error:` diagnostic.
@@ -903,7 +926,7 @@ impl<'a> GenCtx<'a> {
                     if !error.quiet {
                         let frames = self.backtrace(error.backtrace);
                         self.genex_error(
-                            if frames.is_empty() {
+                            if error.backtrace.is_none() {
                                 backtrace.to_vec()
                             } else {
                                 frames
@@ -1066,18 +1089,10 @@ impl<'a> GenCtx<'a> {
         ) || root_property.starts_with("IMPORTED_LINK_INTERFACE_LIBRARIES");
         // Link-library expressions are evaluated with the head's
         // cmGeneratorTarget::LinkerLanguage member: the hard-coded language
-        // from the constructor (HAS_CXX or LINKER_LANGUAGE), or during the
-        // ComputeLinkClosure second pass the first pass's linker language.
-        let second_pass_language = if language.is_none() && link {
-            self.memo
-                .borrow()
-                .get(&second_pass_key(&head_key))
-                .cloned()
-                .or_else(|| super::target::fixed_linker_language(head).map(str::to_owned))
-        } else {
-            None
-        };
-        let language = language.or(second_pass_language.as_deref());
+        // from the constructor (HAS_CXX or LINKER_LANGUAGE), then the last
+        // first-pass language selected by ComputeLinkClosure.
+        let linker_language = link.then(|| super::target::linker_language_member(self, head));
+        let language = linker_language.as_deref().or(language);
         let host_policy = super::genex_host::CtxHost::new(self, owner.makefile);
         let transitive = link
             && !root_property.starts_with("INTERFACE_LINK_LIBRARIES_DIRECT")
@@ -1095,6 +1110,12 @@ impl<'a> GenCtx<'a> {
                         owner,
                         crate::policy::index_of("CMP0131").unwrap_or_default(),
                     ) == crate::policy::PolicyStatus::New),
+            // Upstream's root cmGeneratorExpressionDAGChecker owns a real,
+            // usually empty cmListFileBacktrace.  DAG self-reference errors
+            // are anchored to that object rather than falling back to the
+            // compiled expression's backtrace, so preserve the empty object
+            // distinctly from "no checker backtrace".
+            backtrace: Some(self.intern_backtrace(Vec::new())),
             ..crate::genex::DagChecker::new(&head_key, root_property)
         };
         // EvaluateInterfaceProperty: the evaluated entry's checker sits under
@@ -1152,7 +1173,7 @@ impl<'a> GenCtx<'a> {
             Err(error) => {
                 if !error.quiet {
                     let frames = self.backtrace(error.backtrace);
-                    let frames = if frames.is_empty() {
+                    let frames = if error.backtrace.is_none() {
                         backtrace.to_vec()
                     } else {
                         frames
@@ -1346,9 +1367,27 @@ impl<'a> GenCtx<'a> {
             // (IDE project file) generator, if one was selected.
             let globals = super::makefile::global_targets(self);
             super::extra::generate(self, &globals);
+        } else if super::ghs::is_ghs_multi(self.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+            // cmGlobalGhsMultiGenerator::Generate -> cmGlobalGenerator::Generate:
+            // each local generator writes its targets, install rules and
+            // test files; then the build export sets; then the summary and
+            // the top-level projects.
+            // cmGlobalGenerator::CreateGenerationObjects: CheckTargetProperties.
+            super::check_target_properties(self);
+            super::ghs::begin(self);
+            let order = super::target_order_index(self);
+            for dir in 0..self.interp.makefiles.len() {
+                report(super::ghs::generate_directory(self, &order, dir));
+                report(super::install::write_install_script(self, dir));
+                report(super::tests::write_test_file(self, dir));
+            }
+            report(super::export::write_build_exports(self));
+            report(super::ghs::finish(self));
         } else if super::visualstudio::is_visual_studio(
             self.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
         ) {
+            // cmGlobalGenerator::CreateGenerationObjects: CheckTargetProperties.
+            super::check_target_properties(self);
             // The Visual Studio project writers run after the build export
             // sets, so the local generators' linker-language check (in
             // directory order) is made first.  The Makefile and Ninja
@@ -1433,12 +1472,6 @@ impl<'a> GenCtx<'a> {
             self.warning(Vec::new(), text);
         }
     }
-}
-
-/// The memo key under which `ComputeLinkClosure`'s second pass publishes
-/// the first-pass linker language of the head target.
-pub(super) fn second_pass_key(head_key: &str) -> String {
-    format!("linker-language-second-pass\0{head_key}")
 }
 
 /// The memo key of `cmGeneratorTarget::MaxLanguageStandards[lang]`.

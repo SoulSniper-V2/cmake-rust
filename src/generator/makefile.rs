@@ -698,7 +698,13 @@ fn makefile_create_rule_var(
         }
         TargetKind::StaticLibrary => format!("CMAKE_{language}_CREATE_STATIC_LIBRARY"),
         TargetKind::SharedLibrary => {
-            if target.is_archived_aix_shared_library() {
+            if target.is_framework_on_apple() {
+                // cmMakefileLibraryTargetGenerator::WriteFrameworkRules uses
+                // the framework rule variable rather than the plain shared
+                // library rule (including its independent USE_WATCOM_QUOTE
+                // setting).
+                format!("CMAKE_{language}_CREATE_MACOSX_FRAMEWORK")
+            } else if target.is_archived_aix_shared_library() {
                 format!("CMAKE_{language}_CREATE_SHARED_LIBRARY_ARCHIVE")
             } else {
                 format!("CMAKE_{language}_CREATE_SHARED_LIBRARY")
@@ -1212,46 +1218,13 @@ impl<'a> MakefileGenerator<'a> {
         self.write_top_makefile();
     }
 
-    /// `cmGlobalGenerator::ComputeTargetOrder(gt, index)`: a post-order
-    /// index over direct dependencies, reserved before they are visited.
-    fn compute_target_order(
-        &self,
-        key: &str,
-        order: &mut HashMap<String, Option<usize>>,
-        index: &mut usize,
-    ) {
-        if order.contains_key(key) {
-            return;
-        }
-        order.insert(key.to_owned(), None);
-        if let Some(target) = self.ctx.interp.ext.targets.get(key) {
-            for depend in super::link::target_depends(self.ctx, target).iter() {
-                self.compute_target_order(&depend.key, order, index);
-            }
-        }
-        order.insert(key.to_owned(), Some(*index));
-        *index += 1;
-    }
-
     /// `cmGlobalGenerator::GetLocalGeneratorTargetsInOrder`: the directory's
     /// targets sorted by the global `TargetOrderIndex`, which
     /// `ComputeTargetOrder` assigns walking every local generator's targets
     /// in order, dependencies first.
     fn dependency_ordered_keys(&mut self, keys: &[String]) -> Vec<String> {
         if self.target_order.is_none() {
-            let mut order = HashMap::new();
-            let mut index = 0;
-            for makefile in &self.ctx.interp.makefiles {
-                for key in &makefile.targets {
-                    self.compute_target_order(key, &mut order, &mut index);
-                }
-            }
-            self.target_order = Some(
-                order
-                    .into_iter()
-                    .filter_map(|(key, index)| Some((key, index?)))
-                    .collect(),
-            );
+            self.target_order = Some(super::target_order_index(self.ctx));
         }
         let order = self.target_order.as_ref().expect("computed target order");
         let mut ordered = keys.to_vec();
@@ -1860,8 +1833,12 @@ impl<'a> MakefileGenerator<'a> {
                     &source.language,
                     arch,
                 );
+                // cmMakefileTargetGenerator::WriteObjectRuleFiles appends
+                // the PCH header and file paths unconditionally.  Watcom has
+                // no PCH object path, so its empty GetPchFile result becomes
+                // an intentionally empty dependency line in the makefile.
+                depends.push(self.top_rule_path(dir, &header));
                 if !header.is_empty() {
-                    depends.push(self.top_rule_path(dir, &header));
                     impl_depends.add(
                         &source.language,
                         &object_full,
@@ -1877,9 +1854,7 @@ impl<'a> MakefileGenerator<'a> {
                         &source.language,
                         arch,
                     );
-                    if !file.is_empty() {
-                        depends.push(self.top_rule_path(dir, &file));
-                    }
+                    depends.push(self.top_rule_path(dir, &file));
                 }
             }
         }
@@ -3627,6 +3602,19 @@ impl<'a> MakefileGenerator<'a> {
                 .ctx
                 .var_safe(target.makefile, &format!("CMAKE_{language}_ARCHIVE_FINISH"));
             template = format!("{create};{finish}");
+        }
+        if target.kind == TargetKind::Executable && target.is_executable_with_exports() {
+            // cmMakefileExecutableTargetGenerator::WriteExecutableRule
+            // appends CMAKE_<lang>_CREATE_IMPORT_LIBRARY to the link rule
+            // command list for executables with ENABLE_EXPORTS.
+            let import_rule = self.ctx.var_safe(
+                target.makefile,
+                &format!("CMAKE_{language}_CREATE_IMPORT_LIBRARY"),
+            );
+            if !import_rule.is_empty() {
+                template.push(';');
+                template.push_str(&import_rule);
+            }
         }
         let link_vars = flags::link_language_flag_vars(self.ctx, target, &config, language);
         let flags = if target.kind == TargetKind::Executable {

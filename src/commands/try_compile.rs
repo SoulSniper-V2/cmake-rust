@@ -2351,8 +2351,24 @@ fn try_compile_code(
         }
     }
 
-    // (UseGhsMultiIDE is always false for the Ninja generator; GHS platform
-    // variables are forwarded only there.)
+    // cmCoreTryCompile: the Green Hills generator forwards its platform
+    // variables to the inner project cache.
+    if crate::generator::ghs::is_ghs_multi(interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+        for var in [
+            "GHS_TARGET_PLATFORM",
+            "GHS_PRIMARY_TARGET",
+            "GHS_TOOLSET_ROOT",
+            "GHS_OS_ROOT",
+            "GHS_OS_DIR",
+            "GHS_BSP_NAME",
+            "GHS_OS_DIR_OPTION",
+        ] {
+            if let Some(value) = interp.get_def(var).map(str::to_owned) {
+                args.cmake_flags.push(format!("-D{var}='{value}'"));
+                cmake_variables.insert(var.to_owned(), value);
+            }
+        }
+    }
 
     if interp.debug_trycompile {
         let result_var = args.compile_result_variable.clone().unwrap_or_default();
@@ -2417,7 +2433,11 @@ fn try_compile_code(
                         tc.output_file, tc.find_error_message
                     );
                     if args.copy_file_error.is_none() {
-                        fatal(interp, error);
+                        // cmCoreTryCompile reports through IssueMessage but
+                        // does not make the try_compile command itself fail;
+                        // generation is incomplete while the outer list file
+                        // continues executing.
+                        interp.issue(MessageType::FatalError, &error);
                         return None;
                     }
                     copy_file_error_message = error;

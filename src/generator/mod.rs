@@ -31,6 +31,7 @@ pub mod export;
 pub mod extra;
 pub mod flags;
 pub mod genex_host;
+pub mod ghs;
 pub mod graphviz;
 pub mod install;
 mod install_name;
@@ -62,6 +63,7 @@ use crate::interp::Interp;
 /// success.
 pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let generator_name = interp.get_def("CMAKE_GENERATOR").unwrap_or("");
+    let generator_is_ghs = ghs::is_ghs_multi(generator_name);
     let ninja_multi = generator_name == "Ninja Multi-Config";
     let xcode = generator_name == "Xcode";
     let visual_studio = visualstudio::is_visual_studio(generator_name);
@@ -287,6 +289,11 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
             .map(|(key, _)| key.clone())
             .collect();
         generation_caches.clear_target_caches(interp, &target_keys);
+    }
+    // cmGlobalGenerator::AddExtraIDETargets.  The Green Hills generator
+    // materializes ALL_BUILD and RERUN_CMAKE before dependency tracing.
+    if generator_is_ghs {
+        ghs::add_extra_ide_targets(interp);
     }
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its
@@ -653,6 +660,7 @@ pub(crate) fn issue_diagnostics(interp: &mut Interp, diagnostics: Vec<ctx::Diagn
                 interp.error = true;
                 interp.stderr_line(&format!("CMake Error: {message}"));
             }
+            ctx::Diagnostic::Plain(message) => interp.stderr_line(&message),
         }
     }
 }
@@ -987,3 +995,38 @@ fn run_build_database_actions(
 /// The languages `cmGlobalGenerator::AddBuildDatabaseTargets` merges
 /// module compilation databases for.
 const MODULE_DATABASE_LANGUAGES: &[&str] = &["CXX"];
+
+/// `cmGlobalGenerator::ComputeTargetOrder`: the global `TargetOrderIndex`,
+/// assigned walking every local generator's targets in order, dependencies
+/// first (a post-order index reserved before the dependencies are visited).
+pub(crate) fn target_order_index(ctx: &ctx::GenCtx) -> std::collections::HashMap<String, usize> {
+    fn visit(
+        ctx: &ctx::GenCtx,
+        key: &str,
+        order: &mut std::collections::HashMap<String, Option<usize>>,
+        index: &mut usize,
+    ) {
+        if order.contains_key(key) {
+            return;
+        }
+        order.insert(key.to_owned(), None);
+        if let Some(target) = ctx.interp.ext.targets.get(key) {
+            for depend in link::target_depends(ctx, target).iter() {
+                visit(ctx, &depend.key, order, index);
+            }
+        }
+        order.insert(key.to_owned(), Some(*index));
+        *index += 1;
+    }
+    let mut order = std::collections::HashMap::new();
+    let mut index = 0;
+    for makefile in &ctx.interp.makefiles {
+        for key in &makefile.targets {
+            visit(ctx, key, &mut order, &mut index);
+        }
+    }
+    order
+        .into_iter()
+        .filter_map(|(key, index)| Some((key, index?)))
+        .collect()
+}

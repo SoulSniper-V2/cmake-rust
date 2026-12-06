@@ -220,11 +220,21 @@ fn find_make_program(interp: &mut Interp) -> bool {
 }
 
 /// `cmGlobalGenerator::EnableLanguage`.
-/// `cmGlobalNinjaGenerator::EnableLanguage`: the common language enabling,
-/// then `ResolveLanguageCompiler` for each language, which runs even when
-/// enabling stopped early.
+/// `cmGlobalNinjaGenerator::EnableLanguage` and
+/// `cmGlobalUnixMakefileGenerator3::EnableLanguage` (inherited by every
+/// Makefile-family generator) then call `ResolveLanguageCompiler` for each
+/// language, which runs even when enabling stopped early.  The IDE
+/// generators (Visual Studio, Xcode, Green Hills MULTI) do not.
 pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool) {
     enable_language_common(interp, languages, optional);
+    let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or_default();
+    let resolves = generator.starts_with("Ninja")
+        || generator.ends_with("Makefiles")
+        || generator.ends_with("Makefiles JOM")
+        || generator == "Watcom WMake";
+    if !resolves {
+        return;
+    }
     for lang in languages {
         if lang != "NONE" {
             resolve_language_compiler(interp, lang, optional);
@@ -382,6 +392,11 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             CacheType::Internal,
         );
     }
+    // cmGlobalGhsMultiGenerator::EnableLanguage defines the target system
+    // before delegating to the common language-enabling implementation.
+    if crate::generator::ghs::is_ghs_multi(interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+        crate::generator::ghs::enable_language_defs(interp);
+    }
     let read_system = interp.get_def("CMAKE_SYSTEM_LOADED").is_none();
     if read_system {
         let path = format!("{root_bin}/CMakeSystem.cmake");
@@ -414,6 +429,10 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             if !crate::generator::visualstudio::initialize_generator(interp) {
                 return;
             }
+        } else if crate::generator::ghs::is_ghs_multi(&generator) {
+            if !crate::generator::ghs::initialize_generator(interp) {
+                return;
+            }
         } else {
             // cmGlobalGenerator::SetGeneratorInstance.
             let instance = interp.get_safe("CMAKE_GENERATOR_INSTANCE");
@@ -426,7 +445,7 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
                 return;
             }
             let platform = interp.get_safe("CMAKE_GENERATOR_PLATFORM");
-            if !platform.is_empty() {
+            if !platform.is_empty() && !crate::generator::ghs::is_ghs_multi(&generator) {
                 let text = format!(
                     "Generator\n  {generator}\ndoes not support platform specification, but platform\n  {platform}\nwas specified."
                 );
@@ -439,7 +458,7 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
                 if !crate::generator::xcode::set_toolset(interp) {
                     return;
                 }
-            } else if !toolset.is_empty() {
+            } else if !toolset.is_empty() && !crate::generator::ghs::is_ghs_multi(&generator) {
                 let text = format!(
                     "Generator\n  {generator}\ndoes not support toolset specification, but toolset\n  {toolset}\nwas specified."
                 );

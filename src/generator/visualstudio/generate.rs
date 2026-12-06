@@ -490,7 +490,7 @@ fn write_stamps(ctx: &GenCtx) -> std::io::Result<()> {
 
 /// `cmGlobalGenerator::WriteSummary(target)`: per-target Labels.txt and
 /// Labels.json when target or directory labels apply.
-fn write_labels(
+pub(crate) fn write_labels(
     ctx: &GenCtx,
     target: &crate::state::Target,
     directory: &str,

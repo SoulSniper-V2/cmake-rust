@@ -1,0 +1,5 @@
+#!/bin/sh
+# Build-tool stub.  It intentionally performs no build; generation validation
+# compares the files written by CMake rather than executing a licensed GHS IDE.
+echo "fake gbuild $*"
+exit 0

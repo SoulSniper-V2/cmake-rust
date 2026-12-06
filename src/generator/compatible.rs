@@ -68,7 +68,7 @@ pub(super) fn property(
     if prop == PIC && raw.is_some() {
         return None;
     }
-    let deps = link::compile_implementation_closure(ctx, target, config);
+    let deps = link::implementation_closure(ctx, target, config, true);
     for kind in Kind::ALL {
         if matches!(kind, Kind::Bool | Kind::String) && raw.is_some() {
             continue;
@@ -96,7 +96,7 @@ pub(super) fn property(
 }
 
 pub(super) fn pic(ctx: &GenCtx, target: &Target, config: &str) -> Option<bool> {
-    let deps = link::compile_implementation_closure(ctx, target, config);
+    let deps = link::implementation_closure(ctx, target, config, true);
     compatible_value(ctx, target, config, PIC, Kind::Bool, &deps).map(|value| is_on(&value))
 }
 
@@ -131,7 +131,7 @@ pub(super) fn check_declarations<'a>(
                 }
                 if emitted.insert(prop.clone()) {
                     let deps = deps.get_or_insert_with(|| {
-                        link::compile_implementation_closure(ctx, target, config)
+                        link::implementation_closure(ctx, target, config, true)
                     });
                     compatible_value(ctx, target, config, &prop, kind, deps);
                     if ctx.has_error() {

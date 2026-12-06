@@ -273,51 +273,6 @@ pub(super) fn module_link_targets<'i>(
         .collect()
 }
 
-/// GetLinkImplementationClosure(config, UseTo::Compile).
-pub(super) fn compile_implementation_closure<'i>(
-    ctx: &GenCtx<'i>,
-    head: &Target,
-    config: &str,
-) -> Vec<&'i Target> {
-    if !target::can_compile_sources(head) || !head.props.contains("LINK_LIBRARIES") {
-        return Vec::new();
-    }
-    fn visit<'i>(
-        query: &Query<'_, 'i>,
-        head: &Target,
-        items: Vec<Item<'i>>,
-        seen: &mut HashSet<*const Target>,
-        closure: &mut Vec<&'i Target>,
-    ) {
-        for target in items.into_iter().filter_map(|item| item.target) {
-            if seen.insert(std::ptr::from_ref(target)) {
-                closure.push(target);
-                visit(
-                    query,
-                    head,
-                    interface(query, target, head).libraries,
-                    seen,
-                    closure,
-                );
-            }
-        }
-    }
-    let query = Query {
-        compile_usage: true,
-        ..Query::new(ctx, config, "")
-    };
-    let mut closure = Vec::new();
-    let mut seen = HashSet::from([std::ptr::from_ref(head)]);
-    visit(
-        &query,
-        head,
-        implementation(&query, head),
-        &mut seen,
-        &mut closure,
-    );
-    closure
-}
-
 /// `AddLangSpecificImplicitIncludeDirectories(target, "ISPC", config,
 /// "ISPC_HEADER_DIRECTORY", OBJECT, ...)`: for each directly linked
 /// (UseTo::Compile) in-build-system target that compiles ISPC, its header
@@ -1168,6 +1123,11 @@ pub(crate) struct Interface<'a> {
     /// `cmLinkInterface::SharedDeps`: an imported target's
     /// `IMPORTED_LINK_DEPENDENT_LIBRARIES`, resolved with the interface.
     pub(crate) shared_deps: Vec<Item<'a>>,
+    /// `cmLinkInterface::Languages`, propagated from a static library's
+    /// link implementation.
+    pub(crate) languages: Vec<String>,
+    /// `cmLinkInterface::Multiplicity` of a static library.
+    pub(crate) multiplicity: usize,
     sensitivity: Sensitivity,
 }
 
@@ -1385,7 +1345,7 @@ fn provenanced_items<'i>(
             &backtrace,
             &mut directory,
             self_check,
-            false,
+            property == "INTERFACE_LINK_LIBRARIES",
         ));
         result.sensitivity.add(&evaluated);
     }
@@ -1428,6 +1388,8 @@ fn materialize_interface<'i>(ctx: &GenCtx<'i>, stored: &StoredLinkInterface) -> 
         include: materialize_items(ctx, &stored.include),
         exclude: materialize_items(ctx, &stored.exclude),
         shared_deps: materialize_items(ctx, &stored.shared_deps),
+        languages: stored.languages.clone(),
+        multiplicity: stored.multiplicity,
         sensitivity: Sensitivity {
             head: stored.had_head_sensitive,
             context: stored.had_context_sensitive,
@@ -1484,6 +1446,7 @@ fn implementation_impl<'i>(
     let computed = compute_implementation(query, head);
     let stored = StoredLinkImplementation {
         libraries: store_items(query.ctx, &computed.items),
+        languages: None,
         had_head_sensitive: computed.sensitivity.head,
         had_context_sensitive: computed.sensitivity.context,
         had_link_language_sensitive: computed.sensitivity.link_language,
@@ -1515,43 +1478,6 @@ fn stored_implementation_sensitivity(query: &Query<'_, '_>, target: &Target) -> 
     }
 }
 
-/// Whether `ComputeLinkClosure`'s first pass encountered a
-/// `$<LINK_LANGUAGE:...>`-sensitive condition in the head implementation or
-/// in any transitively visited link interface.  Calling this after the
-/// implementation is memoized does not itself recompute completed entries.
-pub(crate) fn link_closure_language_sensitive(ctx: &GenCtx, target: &Target, config: &str) -> bool {
-    fn visit_interface(
-        query: &Query<'_, '_>,
-        owner: &Target,
-        head: &Target,
-        visited: &mut HashSet<usize>,
-    ) -> bool {
-        if !visited.insert(owner.id) {
-            return false;
-        }
-        let iface = interface(query, owner, head);
-        if iface.sensitivity.link_language {
-            return true;
-        }
-        iface
-            .libraries
-            .iter()
-            .filter_map(|item| item.target)
-            .any(|dep| visit_interface(query, dep, head, visited))
-    }
-
-    let query = Query::with_usage(ctx, config, "", false);
-    implementation(&query, target);
-    if stored_implementation_sensitivity(&query, target).link_language {
-        return true;
-    }
-    let mut visited = HashSet::from([target.id]);
-    implementation(&query, target)
-        .iter()
-        .filter_map(|item| item.target)
-        .any(|dep| visit_interface(&query, dep, target, &mut visited))
-}
-
 pub(crate) fn implementation<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
     implementation_impl(query, head, false)
 }
@@ -1570,29 +1496,50 @@ pub(crate) fn implementation_context_sensitive(query: &Query<'_, '_>, head: &Tar
     )
 }
 
-/// `GetLinkImplementation(..., secondPass = true)`: reset this target's
-/// memoized entry before recomputing it.
-fn implementation_second_pass<'i>(query: &Query<'_, 'i>, head: &Target) -> Vec<Item<'i>> {
-    implementation_impl(query, head, true)
-}
-
 /// `cmGeneratorTarget::GetLinkImplementation` rather than
 /// `GetLinkImplementationLibraries`: after the libraries are available the
 /// implementation's language phase computes the target sources.  Source
 /// computation itself performs compile- and link-use implementation lookups,
 /// so this distinction is observable and part of the cache lifetime.
-pub(crate) fn implementation_full<'i>(query: &Query<'_, 'i>, target: &'i Target) -> Vec<Item<'i>> {
-    let items = implementation(query, target);
-    if target::can_compile_sources(target) {
-        target::sources(query.ctx, target, query.config);
+pub(super) fn implementation_full<'i>(
+    query: &Query<'_, 'i>,
+    target: &Target,
+    second_pass: bool,
+) -> (Vec<Item<'i>>, Vec<String>) {
+    let items = implementation_impl(query, target, second_pass);
+    let key = (
+        query.ctx.target_key_rc(target),
+        GenCtx::link_config_key(query.config),
+        query.compile_usage,
+    );
+    {
+        let mut caches = query.ctx.link_caches.borrow_mut();
+        let Some(LinkCacheSlot::Done(stored)) = caches.implementations.get_mut(&key) else {
+            return (items, Vec::new());
+        };
+        if let Some(languages) = &stored.languages {
+            return (items, languages.clone());
+        }
+        // Set LanguagesDone before the source computation can recurse.
+        stored.languages = Some(Vec::new());
     }
-    items
+    let languages = target::link_implementation_languages(query.ctx, target, query.config);
+    if let Some(LinkCacheSlot::Done(stored)) = query
+        .ctx
+        .link_caches
+        .borrow_mut()
+        .implementations
+        .get_mut(&key)
+    {
+        stored.languages = Some(languages.clone());
+    }
+    (items, languages)
 }
 
 fn implementation_closure_visit<'i>(
     query: &Query<'_, 'i>,
     owner: &'i Target,
-    head: &'i Target,
+    head: &Target,
     seen: &mut HashSet<usize>,
     output: &mut Vec<&'i Target>,
 ) {
@@ -1612,18 +1559,14 @@ fn implementation_closure_visit<'i>(
 /// itself done before recursion, like upstream's `LinkImplClosure::Done`.
 pub(crate) fn implementation_closure<'i>(
     ctx: &GenCtx<'i>,
-    target: &'i Target,
+    target: &Target,
     config: &str,
     compile_usage: bool,
 ) -> Vec<&'i Target> {
     if !target::can_compile_sources(target) {
         return Vec::new();
     }
-    let key = (
-        ctx.target_key_rc(target),
-        GenCtx::link_config_key(config),
-        compile_usage,
-    );
+    let key = (ctx.target_key_rc(target), Rc::from(config), compile_usage);
     if let Some(stored) = ctx
         .link_caches
         .borrow()
@@ -1665,7 +1608,12 @@ fn interface_impl<'i>(
     head: &Target,
     second_pass: bool,
 ) -> Interface<'i> {
-    if owner.kind == TargetKind::Executable && !on(owner, "ENABLE_EXPORTS") {
+    let import = target::import_info(owner, query.config);
+    if (owner.imported && import.is_none())
+        || (owner.kind == TargetKind::Executable && !on(owner, "ENABLE_EXPORTS"))
+    {
+        // GetImportLinkInterface returns before expanding any link items
+        // when GetImportInfo cannot supply this configuration.
         return Interface::default();
     }
     let owner_key = query.ctx.target_key_rc(owner);
@@ -1720,17 +1668,19 @@ fn interface_impl<'i>(
             .get(effective_head_key.as_ref())
             .unwrap_or(head)
     };
-    let computed = compute_interface(query, owner, effective_head);
+    let computed = compute_interface(query, owner, effective_head, import.as_ref());
     let stored = StoredLinkInterface {
         libraries: store_items(query.ctx, &computed.interface.libraries),
         include: store_items(query.ctx, &computed.interface.include),
         exclude: store_items(query.ctx, &computed.interface.exclude),
         shared_deps: store_items(query.ctx, &computed.interface.shared_deps),
+        languages: computed.interface.languages.clone(),
+        multiplicity: computed.interface.multiplicity,
         had_head_sensitive: computed.sensitivity.head,
         had_context_sensitive: computed.sensitivity.context,
         had_link_language_sensitive: computed.sensitivity.link_language,
         check_link_libraries: check,
-        all_done: false,
+        all_done: owner.imported,
     };
     query
         .ctx
@@ -1768,20 +1718,37 @@ fn effective_interface_head(
     }
 }
 
-/// `cmGeneratorTarget::GetLinkInterface`: the libraries, then, once per
-/// interface entry (`AllDone`), `ComputeLinkInterface`.  For shared and
-/// static libraries that reads the link implementation (runtime SharedDeps,
-/// and a static library's propagated languages).  `ClearSourcesCache` resets
-/// the implementation but not the interface entry, so a later full lookup
-/// does not read (and diagnose) the implementation again.
+/// `ComputeLinkInterface`'s unsigned multiplicity property.
+fn parse_multiplicity(value: Option<&str>) -> usize {
+    let Some(value) = value else {
+        return 0;
+    };
+    let mut multiplicity: libc::c_uint = 0;
+    if let Ok(value) = std::ffi::CString::new(value) {
+        // SAFETY: CString is NUL terminated and %u takes a pointer to c_uint.
+        unsafe { libc::sscanf(value.as_ptr(), c"%u".as_ptr(), &mut multiplicity) };
+    }
+    multiplicity as usize
+}
+
+/// `cmGeneratorTarget::GetLinkInterface`: complete the interface after
+/// its libraries, once per memoized entry.
 pub(crate) fn interface_full<'i>(
     query: &Query<'_, 'i>,
     owner: &Target,
     head: &Target,
 ) -> Interface<'i> {
-    let mut iface = interface(query, owner, head);
+    full_interface_impl(query, owner, head, false)
+}
+
+fn full_interface_impl<'i>(
+    query: &Query<'_, 'i>,
+    owner: &Target,
+    head: &Target,
+    second_pass: bool,
+) -> Interface<'i> {
+    let mut iface = interface_impl(query, owner, head, second_pass);
     if owner.imported
-        || query.compile_usage
         || !matches!(
             owner.kind,
             TargetKind::StaticLibrary | TargetKind::SharedLibrary
@@ -1789,31 +1756,51 @@ pub(crate) fn interface_full<'i>(
     {
         return iface;
     }
-    if let Some(shared_deps) = mark_interface_done(query, owner, head, |query| {
-        let mut emitted: HashSet<_> = iface.libraries.iter().map(Item::identity).collect();
-        implementation(query, owner)
-            .into_iter()
-            .filter(|item| {
-                emitted.insert(item.identity())
-                    && item
-                        .target
-                        .is_some_and(|target| target.kind == TargetKind::SharedLibrary)
-            })
-            .collect()
-    }) {
+    if let Some((shared_deps, languages, multiplicity)) =
+        mark_interface_done(query, owner, head, |query| {
+            // ComputeLinkInterface uses the full implementation first for
+            // runtime dependencies, then again for a static library's
+            // languages. Each lookup applies the second-pass reset.
+            let (implementation, _) = implementation_full(query, owner, second_pass);
+            let mut emitted: HashSet<_> = iface.libraries.iter().map(Item::identity).collect();
+            let shared_deps = implementation
+                .into_iter()
+                .filter(|item| {
+                    emitted.insert(item.identity())
+                        && item
+                            .target
+                            .is_some_and(|dep| dep.kind == TargetKind::SharedLibrary)
+                })
+                .collect();
+            let (languages, multiplicity) = if owner.kind == TargetKind::StaticLibrary {
+                let (_, languages) = implementation_full(query, owner, second_pass);
+                let multiplicity = owner
+                    .props
+                    .get(&format!(
+                        "LINK_INTERFACE_MULTIPLICITY{}",
+                        config_suffix(query.config)
+                    ))
+                    .or_else(|| owner.props.get("LINK_INTERFACE_MULTIPLICITY"));
+                (languages, parse_multiplicity(multiplicity))
+            } else {
+                (Vec::new(), 0)
+            };
+            (shared_deps, languages, multiplicity)
+        })
+    {
         iface.shared_deps = shared_deps;
+        iface.languages = languages;
+        iface.multiplicity = multiplicity;
     }
     iface
 }
 
-/// Run `compute` (`ComputeLinkInterface`) for the interface entry `head`
-/// uses unless it already ran, storing its SharedDeps on the entry.
 fn mark_interface_done<'i>(
     query: &Query<'_, 'i>,
     owner: &Target,
     head: &Target,
-    compute: impl FnOnce(&Query<'_, 'i>) -> Vec<Item<'i>>,
-) -> Option<Vec<Item<'i>>> {
+    compute: impl FnOnce(&Query<'_, 'i>) -> (Vec<Item<'i>>, Vec<String>, usize),
+) -> Option<(Vec<Item<'i>>, Vec<String>, usize)> {
     let map_key = (
         query.ctx.target_key_rc(owner),
         GenCtx::link_config_key(query.config),
@@ -1831,7 +1818,7 @@ fn mark_interface_done<'i>(
             _ => return None,
         }
     }
-    let shared_deps = compute(query);
+    let (shared_deps, languages, multiplicity) = compute(query);
     let stored_items = store_items(query.ctx, &shared_deps);
     if let Some(LinkCacheSlot::Done(stored)) = query
         .ctx
@@ -1842,8 +1829,10 @@ fn mark_interface_done<'i>(
         .and_then(|heads| heads.get_mut(&head_key))
     {
         stored.shared_deps = stored_items;
+        stored.languages = languages.clone();
+        stored.multiplicity = multiplicity;
     }
-    Some(shared_deps)
+    Some((shared_deps, languages, multiplicity))
 }
 
 /// `cmGeneratorTarget::CheckLinkLibrariesSuppressionRAII`: lookups made
@@ -1942,112 +1931,57 @@ pub(crate) fn custom_transitive_interface_names(
     names
 }
 
-/// `GetLinkInterface(..., secondPass = true)`.
-fn interface_second_pass<'i>(
-    query: &Query<'_, 'i>,
-    owner: &Target,
-    head: &Target,
-) -> Interface<'i> {
-    interface_impl(query, owner, head, true)
-}
-
-/// Recompute the link closure for `ComputeLinkClosure`'s second pass.  The
-/// head implementation is reset first; each visited interface is reset as it
-/// is reached, and static/shared library implementations beneath it are
-/// reset for the implementation reads performed by `ComputeLinkInterface`.
-/// The targets `cmTargetCollectLinkLanguages` visits for
-/// `cmGeneratorTarget::ComputeLinkClosure`: the link implementation's
-/// targets, then (depth first, each once) the libraries of each visited
-/// target's link interface for this head.  Unlike
-/// `GetLinkImplementationClosure` this is not memoized: after the second-pass
-/// reset it observes the re-evaluated implementation and interfaces.
-pub(crate) fn link_language_targets<'i>(
-    ctx: &GenCtx<'i>,
-    target: &'i Target,
+/// One `ComputeLinkClosure` pass. Complete the head implementation, then
+/// visit each dependency's full interface in link-item order.
+pub(super) fn collect_link_languages(
+    ctx: &GenCtx,
+    target: &Target,
     config: &str,
-) -> Vec<&'i Target> {
-    fn visit<'i>(
-        query: &Query<'_, 'i>,
-        owner: &'i Target,
-        head: &'i Target,
+    second_pass: bool,
+) -> (Vec<String>, Vec<String>, bool) {
+    fn visit(
+        query: &Query<'_, '_>,
+        owner: &Target,
+        head: &Target,
+        second_pass: bool,
         visited: &mut HashSet<usize>,
-        output: &mut Vec<&'i Target>,
-    ) {
+        languages: &mut Vec<String>,
+    ) -> bool {
         if !visited.insert(owner.id) {
-            return;
+            return false;
         }
-        output.push(owner);
-        // cmTargetCollectLinkLanguages::Visit calls GetLinkInterface: after
-        // ComputeLinkInterfaceLibraries, ComputeLinkInterface computes the
-        // link implementation of shared and static libraries (runtime
-        // SharedDeps and propagated languages).
-        let iface = interface_full(query, owner, head);
+        let iface = full_interface_impl(query, owner, head, second_pass);
+        languages.extend(iface.languages);
+        let mut sensitive = iface.sensitivity.link_language;
         for dep in iface.libraries.iter().filter_map(|item| item.target) {
-            visit(query, dep, head, visited, output);
+            sensitive |= visit(query, dep, head, second_pass, visited, languages);
         }
-    }
-    let query = Query::with_usage(ctx, config, "", false);
-    let mut visited = HashSet::from([target.id]);
-    let mut output = Vec::new();
-    for dep in implementation(&query, target)
-        .iter()
-        .filter_map(|item| item.target)
-    {
-        visit(&query, dep, target, &mut visited, &mut output);
-    }
-    output
-}
-
-pub(crate) fn second_pass_link_closure(ctx: &GenCtx, target: &Target, config: &str) {
-    fn visit<'i>(
-        query: &Query<'_, 'i>,
-        owner: &'i Target,
-        head: &'i Target,
-        visited: &mut HashSet<usize>,
-    ) {
-        if !visited.insert(owner.id) {
-            return;
-        }
-        let iface = interface_second_pass(query, owner, head);
-        if !owner.imported
-            && matches!(
-                owner.kind,
-                TargetKind::StaticLibrary | TargetKind::SharedLibrary
-            )
-        {
-            mark_interface_done(query, owner, head, |query| {
-                let mut emitted: HashSet<_> = iface.libraries.iter().map(Item::identity).collect();
-                implementation_second_pass(query, owner)
-                    .into_iter()
-                    .filter(|item| {
-                        emitted.insert(item.identity())
-                            && item
-                                .target
-                                .is_some_and(|target| target.kind == TargetKind::SharedLibrary)
-                    })
-                    .collect()
-            });
-        }
-        for dep in iface.libraries.iter().filter_map(|item| item.target) {
-            visit(query, dep, head, visited);
-        }
+        sensitive
     }
 
-    let query = Query::with_usage(ctx, config, "", false);
-    implementation_second_pass(&query, target);
+    let query = Query::new(ctx, config, "");
+    let (items, own) = implementation_full(&query, target, second_pass);
+    let mut languages = own.clone();
+    let mut sensitive = stored_implementation_sensitivity(&query, target).link_language;
     let mut visited = HashSet::from([target.id]);
-    for dep in implementation(&query, target)
-        .iter()
-        .filter_map(|item| item.target)
-    {
-        visit(&query, dep, target, &mut visited);
+    for dep in items.iter().filter_map(|item| item.target) {
+        sensitive |= visit(
+            &query,
+            dep,
+            target,
+            second_pass,
+            &mut visited,
+            &mut languages,
+        );
     }
+    (own, languages, sensitive)
 }
 
 fn compute_interface<'i>(
     query: &Query<'_, 'i>,
     owner: &Target,
     head: &Target,
+    import: Option<&target::ImportInfo<'_>>,
 ) -> ComputedInterface<'i> {
     let mut sensitivity = Sensitivity::default();
     let direct = |sensitivity: &mut Sensitivity, property| {
@@ -2065,35 +1999,40 @@ fn compute_interface<'i>(
             direct(&mut sensitivity, "INTERFACE_LINK_LIBRARIES_DIRECT_EXCLUDE"),
         )
     });
-    let (value, property) = match owner.props.get("INTERFACE_LINK_LIBRARIES") {
-        Some(value) => (Some(value), "INTERFACE_LINK_LIBRARIES"),
-        None => (
-            (owner.imported && owner.kind != TargetKind::InterfaceLibrary)
-                .then(|| import_property(owner, query.config, "IMPORTED_LINK_INTERFACE_LIBRARIES"))
-                .flatten(),
-            "IMPORTED_LINK_INTERFACE_LIBRARIES",
-        ),
-    };
-    let (mut libraries, library_sensitivity) = if property == "INTERFACE_LINK_LIBRARIES" {
-        let evaluated = provenanced_items(query, owner, head, property);
-        (evaluated.items, evaluated.sensitivity)
-    } else {
-        let evaluated =
-            query.eval_entry_outcome(value.unwrap_or_default(), owner, head, property, &[]);
-        let items = plain_items(query, owner, &evaluated.value);
-        (items, {
-            let mut sensitivity = Sensitivity::default();
+    let libraries = if !owner.props.contains("INTERFACE_LINK_LIBRARIES")
+        && let Some(info) = import
+        && owner.kind != TargetKind::InterfaceLibrary
+    {
+        // ComputeImportInfo copies old-style properties into link entries
+        // without backtraces, using the mapped property's name for the DAG.
+        let property = format!("IMPORTED_LINK_INTERFACE_LIBRARIES{}", info.suffix);
+        let legacy = owner
+            .props
+            .get(&property)
+            .map(|value| (property.as_str(), value))
+            .or_else(|| {
+                owner
+                    .props
+                    .get("IMPORTED_LINK_INTERFACE_LIBRARIES")
+                    .map(|value| ("IMPORTED_LINK_INTERFACE_LIBRARIES", value))
+            });
+        legacy.map_or_else(Vec::new, |(property, value)| {
+            let evaluated = query.eval_entry_outcome(value, owner, head, property, &[]);
             sensitivity.add(&evaluated);
-            sensitivity
+            let mut directory = owner.makefile;
+            plain_items_bt(
+                query,
+                owner,
+                &evaluated.value,
+                &[],
+                &mut directory,
+                None,
+                true,
+            )
         })
+    } else {
+        direct(&mut sensitivity, "INTERFACE_LINK_LIBRARIES")
     };
-    sensitivity.head |= library_sensitivity.head;
-    sensitivity.context |= library_sensitivity.context;
-    sensitivity.link_language |= library_sensitivity.link_language;
-    libraries.retain(|item| {
-        item.target
-            .is_none_or(|target| !std::ptr::eq(target, owner))
-    });
     let (include, exclude) = match early_direct.take() {
         Some(direct) => direct,
         None => (
@@ -2103,7 +2042,7 @@ fn compute_interface<'i>(
     };
     // The imported target's SharedDeps, looked up (with an empty backtrace)
     // each time its link interface is computed.
-    let shared_deps = target::import_info(owner, query.config)
+    let shared_deps = import
         .map(|info| info.shared_deps)
         .filter(|value| !value.is_empty())
         .map(|value| {
@@ -2117,6 +2056,20 @@ fn compute_interface<'i>(
             include,
             exclude,
             shared_deps,
+            languages: import.map_or_else(Vec::new, |info| expand_list(info.languages, false)),
+            multiplicity: import
+                .filter(|_| owner.kind == TargetKind::StaticLibrary)
+                .map_or(0, |info| {
+                    parse_multiplicity(
+                        owner
+                            .props
+                            .get(&format!(
+                                "IMPORTED_LINK_INTERFACE_MULTIPLICITY{}",
+                                info.suffix
+                            ))
+                            .or_else(|| owner.props.get("IMPORTED_LINK_INTERFACE_MULTIPLICITY")),
+                    )
+                }),
             sensitivity,
         },
         sensitivity,
@@ -2204,6 +2157,7 @@ impl<'i> DirectLinks<'_, '_, 'i> {
     }
 }
 
+#[cfg(test)]
 fn imported_suffix(target: &Target, config: &str) -> String {
     let config = config_suffix(config);
     let base = match target.kind {
@@ -2248,6 +2202,7 @@ fn imported_suffix(target: &Target, config: &str) -> String {
     .unwrap_or_default()
 }
 
+#[cfg(test)]
 fn import_property<'a>(target: &'a Target, config: &str, property: &str) -> Option<&'a str> {
     let suffix = imported_suffix(target, config);
     target

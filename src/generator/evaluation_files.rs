@@ -203,6 +203,7 @@ pub fn create_outputs(interp: &mut Interp) {
                 interp.error = true;
                 interp.stderr_line(&format!("CMake Error: {message}"));
             }
+            super::ctx::Diagnostic::Plain(message) => interp.stderr_line(&message),
         }
     }
 }
