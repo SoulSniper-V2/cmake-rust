@@ -307,8 +307,12 @@ fn command_line(argv: &[String], allow_make_vars: bool, old_style: bool) -> Stri
 }
 
 /// `cmGhsMultiTargetGenerator::WriteCustomCommandsHelper` (Unix host).
-fn write_custom_command_script(ctx: &GenCtx, command: &CustomCommand, config: &str) -> String {
-    let evaluated = custom::evaluate_spec_cfg(ctx, &custom_spec(command), config, config);
+/// Uses the command's single `cmCustomCommandGenerator` evaluation.
+fn write_custom_command_script(
+    ctx: &GenCtx,
+    command: &CustomCommand,
+    evaluated: &custom::EvaluatedCommand,
+) -> String {
     let mut lines: Vec<String> = Vec::new();
     if let Some(comment) = &evaluated.comment {
         lines.push(format!(
@@ -367,14 +371,14 @@ fn write_build_events(
             name,
             index
         );
-        let script = write_custom_command_script(ctx, command, config);
+        let evaluated = custom::evaluate_spec_cfg(ctx, &custom_spec(command), config, config);
+        let script = write_custom_command_script(ctx, command, &evaluated);
         scripts.push((fname.clone(), script));
         if tag != GpjType::CustomTarget {
             let _ = writeln!(out, "    :{cmd}=\"/bin/sh {fname}\"");
         } else {
             let _ = writeln!(out, "{fname}\n    :outputName=\"{fname}.rule\"");
         }
-        let evaluated = custom::evaluate_spec_cfg(ctx, &custom_spec(command), config, config);
         for byproduct in &evaluated.byproducts {
             let _ = writeln!(out, "    :extraOutputFile=\"{byproduct}\"");
         }
@@ -688,10 +692,10 @@ fn write_custom_target_build_events(
                 index
             );
             index += 1;
-            let script = write_custom_command_script(ctx, command, config);
+            let evaluated = custom::evaluate_spec_cfg(ctx, &custom_spec(command), config, config);
+            let script = write_custom_command_script(ctx, command, &evaluated);
             scripts.push((fname.clone(), script));
             let _ = writeln!(out, "{fname}\n    :outputName=\"{fname}.rule\"");
-            let evaluated = custom::evaluate_spec_cfg(ctx, &custom_spec(command), config, config);
             for byproduct in &evaluated.byproducts {
                 let _ = writeln!(out, "    :extraOutputFile=\"{byproduct}\"");
             }
@@ -730,7 +734,7 @@ fn write_custom_rule_file(
             index,
             stem
         );
-        let script = write_custom_command_script(ctx, command, config);
+        let script = write_custom_command_script(ctx, command, &evaluated);
         scripts.push((fname.clone(), script));
         let mut specify_extra = true;
         for output in &evaluated.outputs {
