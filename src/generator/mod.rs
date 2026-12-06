@@ -204,14 +204,15 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
         interp.ext.gen_cross_configs = cross_configs;
         interp.ext.gen_default_configs = default_configs;
     } else if xcode {
-        interp.ext.gen_configs =
+        // GetGeneratorConfigs(IncludeEmptyConfig): an empty
+        // CMAKE_CONFIGURATION_TYPES leaves the empty configuration.
+        let mut config_list =
             crate::util::expand_list(&interp.get_safe("CMAKE_CONFIGURATION_TYPES"), false);
-        interp.ext.gen_default_file_config = interp
-            .ext
-            .gen_configs
-            .first()
-            .cloned()
-            .unwrap_or_else(|| "Debug".to_owned());
+        if config_list.is_empty() {
+            config_list.push(String::new());
+        }
+        interp.ext.gen_default_file_config = config_list[0].clone();
+        interp.ext.gen_configs = config_list;
     }
     let start = std::time::Instant::now();
     finalize_target_configuration(interp);

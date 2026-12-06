@@ -18,49 +18,64 @@ fn config_pattern(config: &str) -> String {
     out
 }
 
-fn property_lines(ctx: &GenCtx, indent: &str) -> String {
+/// `cmCPackPropertiesGenerator::GenerateScriptForConfig` for one file.
+fn file_lines(
+    ctx: &GenCtx,
+    filename: &str,
+    properties: &crate::props::Props,
+    indent: &str,
+) -> String {
     let mut out = String::new();
-    let mut files: Vec<_> = ctx.interp.ext.install_properties.iter().collect();
-    files.sort_by(|a, b| a.0.cmp(b.0));
     let backtrace = Vec::new();
-    for (filename, properties) in files {
-        let expanded_file = ctx
-            .genex_eval(filename, 0, None, None, false, &backtrace)
+    let expanded_file = ctx
+        .genex_eval(filename, 0, None, None, false, &backtrace)
+        .value;
+    let mut names: Vec<(&String, &String)> = properties.iter().collect();
+    names.sort_by(|a, b| a.0.cmp(b.0));
+    for (name, value) in names {
+        let expanded_value = ctx
+            .genex_eval(value, 0, None, None, false, &backtrace)
             .value;
-        for (name, value) in properties.iter() {
-            let expanded_value = ctx
-                .genex_eval(value, 0, None, None, false, &backtrace)
-                .value;
-            out.push_str(&format!(
-                "{indent}set_property(INSTALL {} PROPERTY {} {})\n",
-                util::escape_for_cmake(&expanded_file),
-                util::escape_for_cmake(name),
-                util::escape_for_cmake(&expanded_value),
-            ));
-        }
+        out.push_str(&format!(
+            "{indent}set_property(INSTALL {} PROPERTY {} {})\n",
+            util::escape_for_cmake(&expanded_file),
+            util::escape_for_cmake(name),
+            util::escape_for_cmake(&expanded_value),
+        ));
     }
     out
 }
 
-/// `cmGlobalGenerator::GenerateCPackPropertiesFile`.
+/// `cmGlobalGenerator::GenerateCPackPropertiesFile`: one
+/// `cmCPackPropertiesGenerator` per installed file, its actions per
+/// configuration (`cmScriptGenerator::GenerateScriptActionsPerConfig`).
 pub fn generate(ctx: &GenCtx) {
-    if ctx.interp.ext.install_properties.is_empty() {
+    let path = format!("{}/CPackProperties.cmake", ctx.interp.home_binary);
+    if ctx.interp.ext.install_properties.is_empty() && !std::path::Path::new(&path).exists() {
         return;
     }
-    let path = format!("{}/CPackProperties.cmake", ctx.interp.home_binary);
     let mut text = String::from("# CPack properties\n");
-    if ctx.multi_config {
-        for (index, config) in ctx.configs.iter().enumerate() {
-            let keyword = if index == 0 { "if" } else { "elseif" };
-            text.push_str(&format!(
-                "{keyword}(CPACK_BUILD_CONFIG MATCHES \"^({})$)\")\n",
-                config_pattern(config)
-            ));
-            text.push_str(&property_lines(&ctx.for_config(config), "  "));
+    let mut files: Vec<_> = ctx.interp.ext.install_properties.iter().collect();
+    files.sort_by(|a, b| a.0.cmp(b.0));
+    for (filename, properties) in files {
+        if ctx.multi_config && !ctx.configs.is_empty() {
+            for (index, config) in ctx.configs.iter().enumerate() {
+                let keyword = if index == 0 { "if" } else { "elseif" };
+                text.push_str(&format!(
+                    "{keyword}(CPACK_BUILD_CONFIG MATCHES \"^({})$\")\n",
+                    config_pattern(config)
+                ));
+                text.push_str(&file_lines(
+                    &ctx.for_config(config),
+                    filename,
+                    properties,
+                    "  ",
+                ));
+            }
+            text.push_str("endif()\n");
+        } else {
+            text.push_str(&file_lines(ctx, filename, properties, ""));
         }
-        text.push_str("endif()\n");
-    } else {
-        text.push_str(&property_lines(ctx, ""));
     }
     if let Err(error) = std::fs::write(&path, text) {
         ctx.error(
