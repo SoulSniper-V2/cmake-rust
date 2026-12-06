@@ -2349,7 +2349,7 @@ fn build(argv: &[String], cwd: &str) -> i32 {
 }
 
 fn visual_studio_msbuild(cache: &Cache, version: &str) -> String {
-    if version == "17.0" || version == "16.0" {
+    if matches!(version, "17.0" | "16.0" | "15.0") {
         let instance = cache
             .value("CMAKE_GENERATOR_INSTANCE")
             .map(crate::cache::convert_to_unix_slashes)
@@ -2399,12 +2399,12 @@ fn run_visual_studio_build(
 ) -> i32 {
     let verbose = options.verbose || util::is_on_opt(cache.value("CMAKE_VERBOSE_MAKEFILE"));
     let project = cache.value("CMAKE_PROJECT_NAME").unwrap_or("").to_owned();
-    let version = if generator.contains(" 17 ") {
-        "17.0"
-    } else if generator.contains(" 16 ") {
-        "16.0"
-    } else {
-        "15.0"
+    let version = match crate::generator::visualstudio::visual_studio_version(generator) {
+        Some(17) => "17.0",
+        Some(16) => "16.0",
+        Some(15) => "15.0",
+        Some(14) => "14.0",
+        _ => "15.0",
     };
     let make_program = cache
         .value("CMAKE_MAKE_PROGRAM")
@@ -2418,7 +2418,11 @@ fn run_visual_studio_build(
             .next()
             .unwrap_or(cached_platform)
             .to_owned()
-    } else if cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64") {
+    } else if matches!(
+        crate::generator::visualstudio::visual_studio_version(generator),
+        Some(16 | 17)
+    ) && (cfg!(target_arch = "x86_64") || cfg!(target_arch = "aarch64"))
+    {
         "x64".to_owned()
     } else {
         "Win32".to_owned()

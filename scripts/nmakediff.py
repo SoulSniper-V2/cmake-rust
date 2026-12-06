@@ -273,6 +273,7 @@ def configure_visual_studio_side(
     source: Path,
     build: Path,
     keep: Path,
+    generator: str,
     cmake_args: list[str],
 ) -> tuple[int, dict[str, tuple[int | None, int | None, str]], str]:
     """Configure and exercise one Visual Studio build tree.
@@ -299,7 +300,7 @@ def configure_visual_studio_side(
         "-B",
         str(build),
         "-G",
-        "Visual Studio 17 2022",
+        generator,
         *cmake_args,
         *read_args(case, visual_studio=True),
     ]
@@ -355,10 +356,10 @@ def visual_studio_project_mode(args) -> int:
         oracle_keep = root / "oracle-generated"
         candidate_keep = root / "candidate-generated"
         oracle_code, oracle_results, oracle_log = configure_visual_studio_side(
-            case, args.oracle_cmake, source, build, oracle_keep, args.cmake_arg
+            case, args.oracle_cmake, source, build, oracle_keep, args.vs_generator, args.cmake_arg
         )
         candidate_code, candidate_results, candidate_log = configure_visual_studio_side(
-            case, args.candidate_cmake, source, build, candidate_keep, args.cmake_arg
+            case, args.candidate_cmake, source, build, candidate_keep, args.vs_generator, args.cmake_arg
         )
         replacements = cmake_replacements(args.oracle_cmake, args.candidate_cmake)
         replacements.extend(
@@ -557,6 +558,7 @@ def main() -> int:
     parser.add_argument("--ninja", default="ninja", help="ninja executable for Ninja project builds")
     parser.add_argument("--ninja-smoke", action="store_true", help="configure, build and ctest representative Windows-suitable cases with Ninja")
     parser.add_argument("--visual-studio", action="store_true", help="configure, build Debug/Release, ctest and tree-compare Visual Studio cases")
+    parser.add_argument("--vs-generator", default="Visual Studio 17 2022", help="Visual Studio generator used by --visual-studio")
     parser.add_argument("--max-files", type=int, default=8)
     parser.add_argument("--max-lines", type=int, default=180)
     args = parser.parse_args()

@@ -67,7 +67,22 @@ pub fn write_solution(
     let name = ctx.var_safe(0, "CMAKE_PROJECT_NAME");
     let mut out =
         String::from("\u{feff}\nMicrosoft Visual Studio Solution File, Format Version 12.00\n");
-    out.push_str(&format!("# Visual Studio Version {}\n", state.version));
+    // cmGlobalVisualStudioGenerator::WriteSLNHeader: VS 2015/2017 use
+    // their unversioned historical banner, while VS 2019+ write "Version".
+    match state.version {
+        14 if state.express_edition => {
+            out.push_str("# Visual Studio Express 14 for Windows Desktop\n")
+        }
+        14 => out.push_str("# Visual Studio 14\n"),
+        15 => out.push_str("# Visual Studio 15\n"),
+        16 if state.express_edition => {
+            out.push_str("# Visual Studio Express 16 for Windows Desktop\n")
+        }
+        17 if state.express_edition => {
+            out.push_str("# Visual Studio Express 17 for Windows Desktop\n")
+        }
+        _ => out.push_str(&format!("# Visual Studio Version {}\n", state.version)),
+    }
     let folders = solution_folders(projects);
     for key in folders.keys() {
         let guid = project_guid(&ctx.interp.home_binary, key);

@@ -247,6 +247,15 @@ pub struct ProjectWriter<'a> {
 }
 
 impl<'a> ProjectWriter<'a> {
+    /// `cmVisualStudio10TargetGenerator::WriteStdOutEncodingUtf8`.
+    fn write_stdout_encoding(&self, xml: &mut String) {
+        if self.state.utf8_encoding_supported() {
+            xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+        } else if self.state.stdout_encoding_supported() {
+            xml.push_str("      <StdOutEncoding>UTF-8</StdOutEncoding>\n");
+        }
+    }
+
     pub fn write_target(
         &self,
         project: &VsTarget<'a>,
@@ -322,7 +331,7 @@ impl<'a> ProjectWriter<'a> {
             if let Some((command, utf8)) = postbuild {
                 xml.push_str("    <PostBuildEvent>\n");
                 if utf8 {
-                    xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+                    self.write_stdout_encoding(&mut xml);
                 }
                 xml.push_str("      <Message></Message>\n");
                 xml.push_str(&format!(
@@ -563,6 +572,14 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str(&tag(4, "VCProjectUpgraderObjectName", "NoUpgrade"));
         xml.push_str("  </PropertyGroup>\n");
         xml.push_str("  <Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.Default.props\" />\n");
+        // cmVisualStudio10TargetGenerator imports resolved side-by-side toolset
+        // version props immediately after Microsoft.Cpp.Default.props.
+        if !self.state.toolset_version_props.is_empty() {
+            xml.push_str(&format!(
+                "  <Import Project=\"{}\" />\n",
+                attr_esc(&windows_slashes(&self.state.toolset_version_props))
+            ));
+        }
         for config in self.configs {
             xml.push_str(&format!(
                 "  <PropertyGroup Condition=\"{}\" Label=\"Configuration\">\n",
@@ -741,7 +758,11 @@ impl<'a> ProjectWriter<'a> {
             options.add_flag("PrecompiledHeaderOutputFile", &pch_file);
         }
         options.fix_exception_handling_default();
-        options.add_flag("UseFullPaths", "false");
+        // cmVisualStudio10TargetGenerator::WriteClOptions adds the explicit
+        // negative UseFullPaths setting only for VS 2017 and newer.
+        if self.state.version >= 15 {
+            options.add_flag("UseFullPaths", "false");
+        }
         options.add_flag("AssemblerListingLocation", "$(IntDir)");
 
         let compile = visual_studio_compile_flags(&ctx, target, config, lang);
@@ -1049,7 +1070,7 @@ impl<'a> ProjectWriter<'a> {
             info.def_file
         ));
         xml.push_str("    <PreLinkEvent>\n");
-        xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+        self.write_stdout_encoding(xml);
         xml.push_str("      <Message>Auto build dll exports</Message>\n");
         xml.push_str(&format!(
             "      <Command>{}</Command>\n",
@@ -1200,11 +1221,16 @@ impl<'a> ProjectWriter<'a> {
         }
         xml.push_str("      <DataExecutionPrevention></DataExecutionPrevention>\n");
         let debug = matches!(config, "Debug" | "RelWithDebInfo");
-        xml.push_str(&tag(
-            6,
-            "GenerateDebugInformation",
-            if debug { "true" } else { "false" },
-        ));
+        // v140-era link.xml may declare DEBUG as a Debug/No enum rather
+        // than a boolean (cmVisualStudio10TargetGenerator::WriteLinkOptions).
+        let debug_value = if self.state.platform_toolset_needs_debug_enum {
+            if debug { "Debug" } else { "No" }
+        } else if debug {
+            "true"
+        } else {
+            "false"
+        };
+        xml.push_str(&tag(6, "GenerateDebugInformation", debug_value));
         xml.push_str("      <IgnoreSpecificDefaultLibraries>%(IgnoreSpecificDefaultLibraries)</IgnoreSpecificDefaultLibraries>\n      <ImageHasSafeExceptionHandlers></ImageHasSafeExceptionHandlers>\n");
         let import = target::full_path(&ctx, target, config, ArtifactType::Import, false);
         xml.push_str(&tag(6, "ImportLibrary", &convert_to_unix_slashes(&import)));
@@ -1341,7 +1367,7 @@ impl<'a> ProjectWriter<'a> {
             let script = scripts.join("\n");
             xml.push_str(&format!("    <{name}>\n"));
             if utf8 {
-                xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+                self.write_stdout_encoding(xml);
             }
             xml.push_str(&tag(6, "Message", &escape_comment(&comments.join("\n"))));
             xml.push_str(&format!("      <Command>{}</Command>\n", esc(&script)));
@@ -1571,7 +1597,7 @@ impl<'a> ProjectWriter<'a> {
             let spec = custom::spec_from_command(&config_ctx, command);
             let evaluated = custom::evaluate_spec_cfg(&config_ctx, &spec, config, config);
             let cond = condition(config, self.state.platform_name());
-            if parallel {
+            if parallel && self.state.build_in_parallel_supported() {
                 xml.push_str(&cond_tag(6, "BuildInParallel", &cond, "true"));
             }
             let message = evaluated.comment.clone().unwrap_or_else(|| {
@@ -1818,11 +1844,11 @@ impl<'a> ProjectWriter<'a> {
             attr_esc(&windows_slashes(include))
         ));
         if utf8 {
-            xml.push_str("      <UseUtf8Encoding>Always</UseUtf8Encoding>\n");
+            self.write_stdout_encoding(xml);
         }
         for config in self.configs {
             let cond = condition(config, self.state.platform_name());
-            if parallel {
+            if parallel && self.state.build_in_parallel_supported() {
                 xml.push_str(&cond_tag(6, "BuildInParallel", &cond, "true"));
             }
             xml.push_str(&cond_tag(6, "Message", &cond, message));
@@ -1852,7 +1878,7 @@ impl<'a> ProjectWriter<'a> {
                     .join(";"),
             ));
             xml.push_str(&cond_tag(6, "LinkObjects", &cond, "false"));
-            if outputs.iter().any(|o| o.ends_with("_force")) {
+            if outputs.iter().any(|o| o.ends_with("_force")) && self.state.version >= 16 {
                 xml.push_str(&cond_tag(6, "VerifyInputsAndOutputsExist", &cond, "false"));
             }
         }
@@ -1885,6 +1911,9 @@ impl<'a> ProjectWriter<'a> {
     }
 
     fn native_unity_supported(&self) -> bool {
+        if !self.state.supports_unity_builds {
+            return false;
+        }
         let toolset = self.state.platform_toolset();
         let version = toolset.trim_start_matches(['v', 'V']);
         if version.is_empty() {
@@ -2138,8 +2167,19 @@ impl<'a> ProjectWriter<'a> {
                     inner.push_str(&tag(6, "PrecompiledHeader", "NotUsing"));
                 }
             }
+            let unity_source = self.source_property(target, &info.path, "UNITY_SOURCE_FILE");
+            let unity_skip = self
+                .source_property(target, &info.path, "SKIP_UNITY_BUILD_INCLUSION")
+                .is_some_and(|value| crate::util::is_on(&value));
+            let exclude_for_nonnative_unity = have_unity
+                && !native_unity
+                && tool == "ClCompile"
+                && unity_source.is_some()
+                && !unity_skip;
             for config in self.configs {
-                if !source.configs.iter().any(|included| included == config) {
+                if exclude_for_nonnative_unity
+                    || !source.configs.iter().any(|included| included == config)
+                {
                     inner.push_str(&cond_tag(
                         6,
                         "ExcludedFromBuild",
