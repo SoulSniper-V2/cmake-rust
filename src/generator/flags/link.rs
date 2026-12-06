@@ -520,6 +520,32 @@ fn xcode(ctx: &GenCtx) -> bool {
     ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
 }
 
+/// `cmGlobalXCodeGenerator::LookupFlags`: a link-step variable appended
+/// with `LINKER:` prefix expansion.
+pub fn xcode_lookup_flags(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+    variable: &str,
+) -> String {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang: language,
+    };
+    let mut flags = String::new();
+    if !language.is_empty()
+        && let Some(value) = ctx
+            .var(target.makefile, variable)
+            .filter(|value| !value.is_empty())
+    {
+        append_link_variable(&inputs, &mut flags, &value);
+    }
+    flags
+}
+
 /// The `extraLinkOptions` of `cmGlobalXCodeGenerator::CreateBuildSettings`
 /// before the target-type creation flags.
 pub fn xcode_link_options(ctx: &GenCtx, target: &Target, config: &str, language: &str) -> String {

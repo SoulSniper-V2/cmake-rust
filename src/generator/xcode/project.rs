@@ -463,11 +463,7 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
         // The flags creating the target type; Xcode passes -bundle and
         // -dynamiclib itself.
         let lookup = |name: &str| {
-            if language.is_empty() {
-                String::new()
-            } else {
-                ctx.var_safe(target.makefile, &format!("CMAKE_{name}"))
-            }
+            flags::xcode_lookup_flags(&ctx, target, config, &language, &format!("CMAKE_{name}"))
         };
         let create = match target.kind {
             TargetKind::ModuleLibrary => {
@@ -1159,7 +1155,8 @@ fn source_settings(
         flags::append(&mut compiler_flags, &defines.join(" "));
     }
     if let Some(includes) = includes {
-        let include_flags = flags::source_include_flags(ctx, target, "", source, Some(&includes));
+        let include_flags =
+            flags::source_include_flags(ctx, target, &ctx.config, source, Some(&includes));
         flags::append(&mut compiler_flags, &include_flags);
     }
     if !compiler_flags.is_empty() {

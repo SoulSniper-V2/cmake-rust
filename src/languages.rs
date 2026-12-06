@@ -227,6 +227,10 @@ fn find_make_program(interp: &mut Interp) -> bool {
 /// generators (Visual Studio, Xcode, Green Hills MULTI) do not.
 pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool) {
     enable_language_common(interp, languages, optional);
+    // cmGlobalXCodeGenerator::EnableLanguage: ComputeArchitectures.
+    if interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        crate::generator::xcode::update_object_arch(interp);
+    }
     let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or_default();
     let resolves = generator.starts_with("Ninja")
         || generator.ends_with("Makefiles")
@@ -239,9 +243,6 @@ pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool
         if lang != "NONE" {
             resolve_language_compiler(interp, lang, optional);
         }
-    }
-    if interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
-        crate::generator::xcode::update_object_arch(interp);
     }
 }
 
