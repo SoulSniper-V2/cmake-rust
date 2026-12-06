@@ -31,6 +31,7 @@ pub mod export;
 pub mod extra;
 pub mod flags;
 pub mod genex_host;
+pub mod ghs;
 pub mod graphviz;
 pub mod install;
 mod install_name;
@@ -61,6 +62,7 @@ use crate::interp::Interp;
 /// success.
 pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let generator_name = interp.get_def("CMAKE_GENERATOR").unwrap_or("");
+    let generator_is_ghs = ghs::is_ghs_multi(generator_name);
     let ninja_multi = generator_name == "Ninja Multi-Config";
     let visual_studio = visualstudio::is_visual_studio(generator_name);
     let multi_config = ninja_multi || visual_studio;
@@ -272,6 +274,11 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
             .map(|(key, _)| key.clone())
             .collect();
         generation_caches.clear_target_caches(interp, &target_keys);
+    }
+    // cmGlobalGenerator::AddExtraIDETargets.  The Green Hills generator
+    // materializes ALL_BUILD and RERUN_CMAKE before dependency tracing.
+    if generator_is_ghs {
+        ghs::add_extra_ide_targets(interp);
     }
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its

@@ -1024,6 +1024,7 @@ fn actual_configure(
         && generator != "Ninja Multi-Config"
         && !makefile_supported
         && !visual_studio_supported
+        && !crate::generator::ghs::is_ghs_multi(&generator)
     {
         let name = resolved.as_deref().unwrap_or(&generator);
         let mut message = format!("Could not create named generator {name}");
@@ -1584,6 +1585,17 @@ pub fn try_compile_project(
             }
             command.push(target);
         }
+        command
+    } else if crate::generator::ghs::is_ghs_multi(&generator) {
+        let mut command = vec![
+            make,
+            "-top".to_owned(),
+            "CMAKE_TRY_COMPILE.top.gpj".to_owned(),
+        ];
+        if !target_name.is_empty() {
+            command.push(format!("{target_name}.tgt.gpj"));
+        }
+        command.push("-commands".to_owned());
         command
     } else {
         let mut command = vec![make, "-v".to_owned()];

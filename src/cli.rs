@@ -2302,12 +2302,16 @@ fn build(argv: &[String], cwd: &str) -> i32 {
         matches!(generator, "Unix Makefiles" | "Watcom WMake")
     };
     let visual_studio = crate::generator::visualstudio::is_visual_studio(generator);
-    if !matches!(generator, "Ninja" | "Ninja Multi-Config") && !makefile_supported && !visual_studio
+    let ghs = crate::generator::ghs::is_ghs_multi(generator);
+    if !matches!(generator, "Ninja" | "Ninja Multi-Config")
+        && !makefile_supported
+        && !visual_studio
+        && !ghs
     {
         eprintln!("Error: could not create CMAKE_GENERATOR \"{generator}\"");
         return 1;
     }
-    if !visual_studio {
+    if !visual_studio && !ghs {
         for (key, setting) in [
             ("CMAKE_GENERATOR_INSTANCE", "instance"),
             ("CMAKE_GENERATOR_PLATFORM", "platform"),
@@ -2503,10 +2507,74 @@ fn run_visual_studio_build(
     0
 }
 
+fn run_ghs_build(options: BuildOptions, cache: &Cache, dir: &std::path::Path) -> i32 {
+    let verbose = options.verbose || util::is_on_opt(cache.value("CMAKE_VERBOSE_MAKEFILE"));
+    let make_program = cache.value("CMAKE_MAKE_PROGRAM").unwrap_or("gbuild");
+    let mut command = vec![make_program.to_owned()];
+    if let Some(jobs) = options.jobs {
+        if jobs == 0 {
+            command.push("-parallel".to_owned());
+        } else {
+            command.push(format!("-parallel={jobs}"));
+        }
+    }
+    let project = cache.value("CMAKE_PROJECT_NAME").unwrap_or("Project");
+    let mut top = format!("{project}.top.gpj");
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        let mut tops: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.ends_with(".top.gpj").then_some(name)
+            })
+            .collect();
+        tops.sort();
+        if let Some(first) = tops.first() {
+            top = first.clone();
+        }
+    }
+    command.extend(["-top".to_owned(), top]);
+    let mut build_all = options.targets.is_empty();
+    for target in &options.targets {
+        if target == "clean" {
+            command.push("-clean".to_owned());
+        } else if target.is_empty() {
+            build_all = true;
+        } else {
+            command.push(format!("{target}.tgt.gpj"));
+        }
+    }
+    if build_all {
+        command.push("ALL_BUILD.tgt.gpj".to_owned());
+    }
+    if verbose {
+        command.push("-commands".to_owned());
+    }
+    command.extend(options.native);
+    if verbose {
+        println!("Run Build Command(s): {}", quote_command(&command));
+    }
+    match Command::new(&command[0])
+        .args(&command[1..])
+        .current_dir(dir)
+        .status()
+    {
+        Ok(status) if status.success() => 0,
+        Ok(_) => 1,
+        Err(error) => {
+            eprintln!("{}", cmcmd::process_error(&error));
+            1
+        }
+    }
+}
+
 fn run_build(options: BuildOptions, cache: &Cache, generator: &str) -> i32 {
     let dir = std::path::PathBuf::from(&options.dir);
     if crate::generator::visualstudio::is_visual_studio(generator) {
         return run_visual_studio_build(options, cache, generator, &dir);
+    }
+    if crate::generator::ghs::is_ghs_multi(generator) {
+        return run_ghs_build(options, cache, &dir);
     }
     let verbose = options.verbose || util::is_on_opt(cache.value("CMAKE_VERBOSE_MAKEFILE"));
     let make_program = cache
