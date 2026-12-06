@@ -672,14 +672,11 @@ fn append_options_gen(
             );
         }
     } else if xcode(inputs.ctx) {
-        // The Xcode local generator is not a link-script shell.
+        // Xcode passes `$` through to the shell unchanged.
         for option in options {
             append(
                 flags,
-                &crate::outconv::escape_for_shell(
-                    &option,
-                    crate::outconv::FLAG_IS_UNIX | crate::outconv::FLAG_MAKE,
-                ),
+                &crate::outconv::escape_for_shell(&option, crate::outconv::FLAG_IS_UNIX),
             );
         }
     } else {
