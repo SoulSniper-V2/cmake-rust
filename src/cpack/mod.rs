@@ -3,6 +3,8 @@
 
 mod archive;
 mod deb;
+#[cfg(unix)]
+mod dragndrop;
 mod external;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +57,7 @@ enum Kind {
     Ifw,
     InnoSetup,
     Nsis,
+    DragNDrop,
 }
 
 #[derive(Clone, Copy)]
@@ -87,12 +90,15 @@ fn generator_info(name: &str) -> Option<GeneratorInfo> {
             kind: Kind::External,
         },
         "RPM" => GeneratorInfo { kind: Kind::Rpm },
+        "DragNDrop" if cfg!(target_os = "macos") => GeneratorInfo {
+            kind: Kind::DragNDrop,
+        },
         _ => return None,
     })
 }
 
 fn generator_list() -> Vec<(&'static str, &'static str)> {
-    vec![
+    let mut list = vec![
         ("7Z", "7-Zip file format"),
         ("DEB", "Debian packages"),
         ("External", "CPack External packages"),
@@ -110,7 +116,13 @@ fn generator_list() -> Vec<(&'static str, &'static str)> {
         ("TZ", "Tar Compress compression"),
         ("TZST", "Tar Zstandard compression"),
         ("ZIP", "ZIP file format"),
-    ]
+    ];
+    // cmCPackGeneratorFactory registers the macOS generators on Apple.
+    if cfg!(target_os = "macos") {
+        list.push(("DragNDrop", "Mac OSX Drag And Drop"));
+        list.sort_by(|a, b| a.0.cmp(b.0));
+    }
+    list
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -245,6 +257,10 @@ struct Generator {
     package_file_names: Vec<String>,
     trace: bool,
     trace_expand: bool,
+    /// cmCPackDragNDropGenerator::slaDirectory.
+    sla_directory: String,
+    /// cmCPackDragNDropGenerator::singleLicense.
+    single_license: bool,
 }
 
 fn option(interp: &Interp, name: &str) -> Option<String> {
@@ -518,7 +534,12 @@ impl Generator {
         Self {
             name: name.to_owned(),
             kind,
-            method: Method::OnePackagePerGroup,
+            // cmCPackDragNDropGenerator defaults to one package.
+            method: if kind == Kind::DragNDrop {
+                Method::OnePackage
+            } else {
+                Method::OnePackagePerGroup
+            },
             components: BTreeMap::new(),
             groups: BTreeMap::new(),
             installation_types: BTreeMap::new(),
@@ -528,6 +549,8 @@ impl Generator {
             package_file_names: Vec::new(),
             trace,
             trace_expand,
+            sla_directory: String::new(),
+            single_license: false,
         }
     }
 
@@ -549,6 +572,7 @@ impl Generator {
             Kind::Ifw => "cmCPackIFWGenerator",
             Kind::InnoSetup => "cmCPackInnoSetupGenerator",
             Kind::Nsis => "cmCPackNSISGenerator",
+            Kind::DragNDrop => "cmCPackDragNDropGenerator",
         }
     }
 
@@ -568,6 +592,7 @@ impl Generator {
             Kind::External => ".json",
             Kind::NuGet => ".nupkg",
             Kind::Ifw | Kind::InnoSetup | Kind::Nsis => ".exe",
+            Kind::DragNDrop => ".dmg",
         }
         // The archive extension may be overridden; callers use extension().
     }
@@ -608,7 +633,7 @@ impl Generator {
             | Kind::Stgz => is_on(interp, "CPACK_ARCHIVE_COMPONENT_INSTALL"),
             Kind::Deb => is_on(interp, "CPACK_DEB_COMPONENT_INSTALL"),
             Kind::Rpm => is_on(interp, "CPACK_RPM_COMPONENT_INSTALL"),
-            Kind::External => true,
+            Kind::External | Kind::DragNDrop => true,
             _ => false,
         }
     }
@@ -713,6 +738,10 @@ impl Generator {
                 log.error("Could not read NSIS registry value. This is usually caused by NSIS not being installed. Please install NSIS from http://nsis.sourceforge.net");
                 false
             }
+            #[cfg(unix)]
+            Kind::DragNDrop => dragndrop::initialize(self, interp, log),
+            #[cfg(not(unix))]
+            Kind::DragNDrop => false,
         }
     }
 
@@ -1502,6 +1531,8 @@ impl Generator {
                 let var = format!("CPACK_COMPONENT_{}_GROUP", component.to_ascii_uppercase());
                 option(interp, &var).unwrap_or_else(|| component.into())
             }
+            #[cfg(unix)]
+            Kind::DragNDrop => dragndrop::component_install_suffix(self, interp, component),
             _ => component.into(),
         }
     }
@@ -1667,6 +1698,10 @@ impl Generator {
             Kind::External => external::package_files(self, interp, log),
             Kind::NuGet => nuget_package_files(self, interp, log),
             Kind::Ifw | Kind::InnoSetup | Kind::Nsis => false,
+            #[cfg(unix)]
+            Kind::DragNDrop => dragndrop::package_files(self, interp, log),
+            #[cfg(not(unix))]
+            Kind::DragNDrop => false,
         }
     }
 }
