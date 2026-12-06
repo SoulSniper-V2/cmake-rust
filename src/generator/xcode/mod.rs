@@ -18,7 +18,7 @@ use crate::util::{expand_list, is_on};
 
 use super::ctx::GenCtx;
 
-pub(crate) use project::{generate, prepare_guids};
+pub(crate) use project::{add_extra_targets, generate, prepare_guids};
 
 thread_local! {
     /// The `CurrentRootGenerator` of the project being written.

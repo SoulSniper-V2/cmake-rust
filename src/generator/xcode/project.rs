@@ -83,10 +83,7 @@ pub(crate) fn prepare_guids(interp: &mut Interp) -> io::Result<()> {
     let project = interp.get_safe("CMAKE_PROJECT_NAME");
     let root = &interp.home_binary;
     let mut entries = vec![(format!("PROJECT_{project}"), Kind::Project, String::new())];
-    for name in [ALL, ZERO, INSTALL, PACKAGE, RUN_TESTS] {
-        if name == ZERO && interp.is_on("CMAKE_SUPPRESS_REGENERATION") {
-            continue;
-        }
+    for name in [INSTALL, PACKAGE, RUN_TESTS] {
         if name == INSTALL && !install_enabled(&ctx) {
             continue;
         }
@@ -243,6 +240,16 @@ fn add_configurations(
             ("defaultConfigurationName", ctx.config.clone().into()),
         ]),
     )
+}
+
+/// Append `child` to the children of `parent`.
+fn append_child(graph: &mut Graph, parent: Index, child: Index) {
+    let mut children = match graph.get(parent, "children") {
+        Some(Value::List(children)) => children.clone(),
+        _ => Vec::new(),
+    };
+    children.push(Value::Ref(child));
+    graph.set(parent, "children", Value::List(children));
 }
 
 /// `baseConfigurationReference` of each configuration of a list.
@@ -1188,7 +1195,27 @@ fn file_sources(
     let source_dir = &ctx.interp.makefiles[target.makefile].source_dir;
     let cmakelists = ctx.interp.project_list_file(source_dir);
     let list_ref = file_ref(graph, root, &cmakelists, "sourcecode.text")?;
-    let mut source_groups: BTreeMap<&str, Vec<Index>> = BTreeMap::new();
+    let sources = gt::sources(ctx, target, &ctx.config);
+    // CreateGroups: the target's source groups, in the order of the first
+    // source of each (the directory's CMakeLists.txt last).
+    let group_of = |path: &str| super::super::ghs::find_source_group(ctx, target.makefile, path);
+    let mut group_order: Vec<String> = Vec::new();
+    for path in sources
+        .iter()
+        .filter(|source| source.object_library.is_none())
+        .map(|source| source.path.as_str())
+        .chain([cmakelists.as_str()])
+    {
+        let name = group_of(path);
+        if !name.is_empty() && !group_order.contains(&name) {
+            group_order.push(name);
+        }
+    }
+    let mut grouped: BTreeMap<String, Vec<(String, Index)>> = BTreeMap::new();
+    grouped
+        .entry(group_of(&cmakelists))
+        .or_default()
+        .push((cmakelists.clone(), list_ref));
     let mut found = BTreeSet::new();
     let pch_skip = pch_skip_language_sets(ctx, target);
     let enabled_langs = expand_list(
@@ -1207,20 +1234,16 @@ fn file_sources(
     use osx_bundle::SourceFileType::{
         DeepResource, MacContent, PrivateHeader, PublicHeader, Resource,
     };
-    for source in gt::sources(ctx, target, &ctx.config).iter() {
+    for source in sources.iter() {
+        // CreateUtilityTarget references only the non-generated sources.
         if !found.insert(&source.path)
             || source.path == cmakelists
             || source.object_library.is_some()
             || source.kind == gt::SourceKind::CustomCommandOutput
+            || (!native(target) && source.generated)
         {
             continue;
         }
-        let source_group = match source.kind {
-            gt::SourceKind::Header => "Header Files",
-            gt::SourceKind::ObjectSource => "Source Files",
-            gt::SourceKind::ExternalObject => "Object Files",
-            _ => "",
-        };
         let (file_type, last_known) = source_file_type(ctx, target, source, &enabled_langs);
         let file = file_ref(graph, root, &source.path, &file_type)?;
         file_refs.insert(source.path.clone(), file);
@@ -1228,7 +1251,10 @@ fn file_sources(
             graph.remove_attribute(file, "explicitFileType");
             graph.set(file, "lastKnownFileType", file_type.clone().into());
         }
-        source_groups.entry(source_group).or_default().push(file);
+        grouped
+            .entry(group_of(&source.path))
+            .or_default()
+            .push((source.path.clone(), file));
         let package = osx_bundle::target_source_file_flags(ctx, target, &source.path, None);
         let is_bundle = target.is_bundle_on_apple();
         let build_files = match (package.kind, source.kind) {
@@ -1309,18 +1335,58 @@ fn file_sources(
     if !objects.is_empty() {
         phases.push(phase(graph, Kind::Sources, "Sources", objects)?);
     }
-    let mut children = Vec::new();
-    if let Some(files) = source_groups.remove("") {
-        children.extend(files);
+    // CreateOrGetPBXGroup: nested groups ("A\\B") in creation order,
+    // each followed by its files in sorted path order.
+    struct Node {
+        name: String,
+        groups: Vec<Node>,
+        files: Vec<(String, Index)>,
     }
-    for (name, files) in source_groups {
-        children.push(group(graph, Some(name), files)?);
+    fn node_at<'n>(mut node: &'n mut Node, path: &[&str]) -> &'n mut Node {
+        for part in path {
+            let index = match node.groups.iter().position(|group| group.name == *part) {
+                Some(index) => index,
+                None => {
+                    node.groups.push(Node {
+                        name: (*part).to_owned(),
+                        groups: Vec::new(),
+                        files: Vec::new(),
+                    });
+                    node.groups.len() - 1
+                }
+            };
+            node = &mut node.groups[index];
+        }
+        node
     }
-    children.push(list_ref);
-    Ok((
-        group(graph, Some(&target.name), children)?,
-        external_objects,
-    ))
+    fn render(graph: &mut Graph, node: Node) -> io::Result<Index> {
+        let mut children = Vec::new();
+        for child in node.groups {
+            children.push(render(graph, child)?);
+        }
+        let mut files = node.files;
+        files.sort_by(|a, b| a.0.cmp(&b.0));
+        children.extend(files.into_iter().map(|(_, file)| file));
+        group(graph, Some(&node.name), children)
+    }
+    let mut top = Node {
+        name: target.name.clone(),
+        groups: Vec::new(),
+        files: Vec::new(),
+    };
+    for name in &group_order {
+        let path: Vec<&str> = name.split('\\').collect();
+        node_at(&mut top, &path);
+    }
+    for (name, files) in grouped {
+        let path: Vec<&str> = if name.is_empty() {
+            Vec::new()
+        } else {
+            name.split('\\').collect()
+        };
+        node_at(&mut top, &path).files.extend(files);
+    }
+    Ok((render(graph, top)?, external_objects))
 }
 
 fn add_target(
@@ -1393,39 +1459,6 @@ fn add_target(
             CustomCommandKind::PostBuild,
         )?);
         Some(group)
-    } else if name == ALL {
-        let rules = group(graph, Some("CMake Rules"), Vec::new())?;
-        let list = file_ref(
-            graph,
-            &ctx.interp.makefiles[super::project_root()].source_dir,
-            &ctx.interp
-                .project_list_file(&ctx.interp.makefiles[super::project_root()].source_dir),
-            "sourcecode.text",
-        )?;
-        // AddExtraTargets: the CMAKE_XCODE_XCCONFIG files are ALL_BUILD
-        // sources.
-        let mut children = vec![rules];
-        let project_dir = &ctx.interp.makefiles[super::project_root()];
-        for config in &ctx.configs {
-            let xcconfig = ctx.for_config(config).genex(
-                &ctx.var_safe(super::project_root(), "CMAKE_XCODE_XCCONFIG"),
-                None,
-                None,
-            );
-            if xcconfig.is_empty() {
-                continue;
-            }
-            let path = crate::util::collapse_full_path(&xcconfig, &project_dir.source_dir);
-            if let std::collections::btree_map::Entry::Vacant(entry) = file_refs.entry(path) {
-                let file = file_ref(graph, &project_dir.source_dir, entry.key(), "text.xcconfig")?;
-                graph.remove_attribute(file, "explicitFileType");
-                graph.set(file, "lastKnownFileType", "text.xcconfig".into());
-                entry.insert(file);
-                children.push(file);
-            }
-        }
-        children.push(list);
-        Some(group(graph, Some(name), children)?)
     } else {
         None
     };
@@ -1449,38 +1482,6 @@ fn add_target(
         phases.push(commands::install_phase(graph, ctx)?);
     } else if target.is_none() && (name == PACKAGE || name == RUN_TESTS) {
         phases.push(commands::global_target_phase(graph, ctx, name == PACKAGE)?);
-    } else if target.is_none() {
-        let output = format!("{tree}/CMakeFiles/{name}");
-        let title = format!("Generate CMakeFiles/{name}");
-        let command = if name == ALL {
-            "echo Build\\ all\\ projects".to_owned()
-        } else {
-            format!(
-                "make -f {}",
-                flags::shell(&format!("{tree}/CMakeScripts/ReRunCMake.make"))
-            )
-        };
-        let mut script = String::from("set -e\n");
-        for config in &ctx.configs {
-            writeln!(
-                script,
-                "if test \"$CONFIGURATION\" = \"{config}\"; then :\n  cd {}\n  {command}\nfi",
-                flags::shell(tree)
-            )
-            .unwrap();
-        }
-        // CreateRunScriptBuildPhase keys utility commands by the target name
-        // and the generated source carrying the command.
-        let key = format!("{name}:{output}.rule");
-        phases.push(shell_phase(
-            graph,
-            &key,
-            Some(&title),
-            script,
-            Vec::new(),
-            vec![output.clone()],
-            true,
-        )?);
     }
     let mut attrs = attributes([
         ("buildPhases", references(phases)),
@@ -1724,20 +1725,7 @@ fn supported(ctx: &GenCtx, target: &Target) -> bool {
 
 /// `cmGlobalXCodeGenerator::Generate`: one project per `ProjectMap` entry.
 pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
-    let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    // cmGlobalGenerator::FillProjectMap.
-    for dir in 0..ctx.interp.makefiles.len() {
-        let mut name = None;
-        let mut current = Some(dir);
-        while let Some(index) = current {
-            let level = directory_project_name(ctx, index);
-            if name.as_ref() != Some(&level) {
-                map.entry(level.clone()).or_default().push(dir);
-                name = Some(level);
-            }
-            current = ctx.interp.makefiles[index].parent;
-        }
-    }
+    let map = project_map(ctx);
     for dirs in map.values() {
         let root = dirs[0];
         if ctx.interp.makefiles[root].parent.is_some()
@@ -1754,6 +1742,116 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         result?;
     }
     Ok(())
+}
+
+/// `cmGlobalXCodeGenerator::AddExtraIDETargets`: `AddExtraTargets` for
+/// every `ProjectMap` root creates ALL_BUILD (with the CMAKE_XCODE_XCCONFIG
+/// files as sources) and ZERO_CHECK, makes every target depend on
+/// ZERO_CHECK, and ALL_BUILD on every target the root builds by default.
+pub(crate) fn add_extra_targets(interp: &mut Interp) {
+    let regenerate = !interp.is_on("CMAKE_SUPPRESS_REGENERATION");
+    let projects: Vec<Vec<usize>> = {
+        let ctx = GenCtx::new(interp);
+        project_map(&ctx).into_values().collect()
+    };
+    for dirs in projects {
+        let root = dirs[0];
+        let xcconfigs: Vec<String> = {
+            let ctx = GenCtx::new(interp);
+            let value = ctx.var_safe(root, "CMAKE_XCODE_XCCONFIG");
+            ctx.configs
+                .iter()
+                .map(|config| ctx.for_config(config).genex(&value, None, None))
+                .filter(|file| !file.is_empty())
+                .collect()
+        };
+        let scheme = interp.with_final_directory(root, |interp| {
+            interp
+                .get_def("CMAKE_XCODE_GENERATE_SCHEME")
+                .map(str::to_owned)
+        });
+        let mut command = super::super::ghs::generator_command(root);
+        command.command_lines = vec![vec!["echo".to_owned(), "Build all projects".to_owned()]];
+        let all = super::super::ghs::create_utility(interp, root, ALL, command);
+        let backtrace = interp.makefiles[root].backtrace.clone();
+        let base = interp.makefiles[root].source_dir.clone();
+        if let Some(target) = interp.ext.targets.get_mut(&all) {
+            target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+            if let Some(value) = &scheme {
+                target.props.set("XCODE_GENERATE_SCHEME", value.clone());
+            }
+            for file in &xcconfigs {
+                let path = crate::util::collapse_full_path(file, &base);
+                target.insert_entry("SOURCES", &path, &backtrace, false);
+            }
+        }
+        let top_level_only = interp.with_final_directory(root, |interp| {
+            interp.is_on("CMAKE_XCODE_GENERATE_TOP_LEVEL_PROJECT_ONLY")
+        });
+        let is_top = interp.makefiles[root].parent.is_none();
+        if regenerate && (is_top || !top_level_only) {
+            let file = format!(
+                "{}/CMakeScripts/ReRunCMake.make",
+                interp.makefiles[root].binary_dir
+            );
+            let mut command = super::super::ghs::generator_command(root);
+            command.command_lines = vec![vec!["make".to_owned(), "-f".to_owned(), file]];
+            let check = super::super::ghs::create_utility(interp, root, ZERO, command);
+            if let Some(target) = interp.ext.targets.get_mut(&check) {
+                target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+                if let Some(value) = &scheme {
+                    target.props.set("XCODE_GENERATE_SCHEME", value.clone());
+                }
+            }
+        }
+        // Make ALL_BUILD depend on the targets the project builds by
+        // default, and every target on ZERO_CHECK.
+        let decisions: Vec<(String, String, bool)> = {
+            let ctx = GenCtx::new(interp);
+            dirs.iter()
+                .flat_map(|&dir| ctx.interp.makefiles[dir].targets.clone())
+                .filter_map(|key| {
+                    let target = ctx.interp.ext.targets.get(&key)?;
+                    (target.kind != TargetKind::GlobalTarget && !target.imported).then(|| {
+                        (
+                            key.clone(),
+                            target.name.clone(),
+                            is_excluded(&ctx, root, target),
+                        )
+                    })
+                })
+                .collect()
+        };
+        for (key, name, excluded) in decisions {
+            if regenerate
+                && name != ZERO
+                && let Some(target) = interp.ext.targets.get_mut(&key)
+            {
+                target.add_utility_dependency(ZERO, &[]);
+            }
+            if !excluded && let Some(target) = interp.ext.targets.get_mut(&all) {
+                target.add_utility_dependency(&name, &[]);
+            }
+        }
+    }
+}
+
+/// `cmGlobalGenerator::FillProjectMap`.
+fn project_map(ctx: &GenCtx) -> BTreeMap<String, Vec<usize>> {
+    let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for dir in 0..ctx.interp.makefiles.len() {
+        let mut name = None;
+        let mut current = Some(dir);
+        while let Some(index) = current {
+            let level = directory_project_name(ctx, index);
+            if name.as_ref() != Some(&level) {
+                map.entry(level.clone()).or_default().push(dir);
+                name = Some(level);
+            }
+            current = ctx.interp.makefiles[index].parent;
+        }
+    }
+    map
 }
 
 /// `cmStateSnapshot::GetProjectName`.
@@ -1777,9 +1875,14 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
     if top && name.is_empty() {
         name = ctx.interp.get_safe("CMAKE_PROJECT_NAME");
     }
+    // SpecialTargetEmitted: ALL_BUILD and ZERO_CHECK only once, the root's.
     let targets: Vec<&Target> = targets(ctx)
         .into_iter()
-        .filter(|target| dirs.contains(&target.makefile))
+        .filter(|target| {
+            dirs.contains(&target.makefile)
+                && (!(target.generator_provided && matches!(target.name.as_str(), ALL | ZERO))
+                    || target.makefile == project_root)
+        })
         .collect();
     if targets.iter().any(|target| !supported(ctx, target)) {
         return Ok(());
@@ -1787,7 +1890,6 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
     let Some(source_commands) = commands::plan_sources(ctx, &targets) else {
         return Ok(());
     };
-    let regen = !ctx.interp.is_on("CMAKE_SUPPRESS_REGENERATION");
     let install = install_enabled(ctx);
     let mut graph = Graph::default();
     let mut styles = Vec::new();
@@ -1855,13 +1957,15 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
     let mut product_of: BTreeMap<String, Index> = BTreeMap::new();
     let mut frameworks_of: BTreeMap<String, Index> = BTreeMap::new();
     let mut all_file_refs: BTreeMap<String, Index> = BTreeMap::new();
-    for (target_name, target) in std::iter::once((ALL, None))
-        .chain(
-            targets
-                .iter()
-                .map(|target| (target.name.as_str(), Some(*target))),
-        )
-        .chain(regen.then_some((ZERO, None)))
+    let mut folder_groups: BTreeMap<String, Index> = BTreeMap::new();
+    // cmGlobalGenerator::UseFolderProperty.
+    let use_folders = match ctx.interp.global_props.get("USE_FOLDERS") {
+        Some(value) => crate::util::is_on(value),
+        None => ctx.interp.policy_status_at(0, "CMP0143") == crate::policy::PolicyStatus::New,
+    };
+    for (target_name, target) in targets
+        .iter()
+        .map(|target| (target.name.as_str(), Some(*target)))
         .chain(install.then_some((INSTALL, None)))
         .chain(package_enabled(ctx).then_some((PACKAGE, None)))
         .chain(testing_enabled(ctx).then_some((RUN_TESTS, None)))
@@ -1890,7 +1994,36 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
                 target,
             ));
         }
-        groups.extend(target_node.group);
+        // CreateOrGetPBXGroup: the target group under its FOLDER groups.
+        if let Some(target_group) = target_node.group {
+            let folder = target
+                .filter(|_| use_folders)
+                .and_then(|target| target.props.get("FOLDER"))
+                .unwrap_or_default();
+            let mut parent: Option<Index> = None;
+            let mut path = String::new();
+            for part in folder.split('/').filter(|part| !part.is_empty()) {
+                if !path.is_empty() {
+                    path.push('/');
+                }
+                path.push_str(part);
+                if let Some(&existing) = folder_groups.get(&path) {
+                    parent = Some(existing);
+                    continue;
+                }
+                let created = group(&mut graph, Some(part), Vec::new())?;
+                match parent {
+                    Some(parent) => append_child(&mut graph, parent, created),
+                    None => groups.push(created),
+                }
+                folder_groups.insert(path.clone(), created);
+                parent = Some(created);
+            }
+            match parent {
+                Some(parent) => append_child(&mut graph, parent, target_group),
+                None => groups.push(target_group),
+            }
+        }
         if target_name == ALL {
             all_file_refs = target_node.file_refs.clone();
         }
@@ -1975,7 +2108,6 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
         "targets",
         references(ordered.iter().map(|(_, node)| *node)),
     );
-    let mut all_deps = Vec::new();
     let mut embed = Embedding {
         source: source.clone(),
         product_of,
@@ -1988,17 +2120,6 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
     let mut linking = LinkBuildFiles::default();
     for target in &targets {
         let mut dependencies = Vec::new();
-        if regen {
-            dependencies.push(add_dependency(&mut graph, root, nodes[ZERO], ZERO)?);
-        }
-        if !is_excluded(ctx, project_root, target) {
-            all_deps.push(add_dependency(
-                &mut graph,
-                root,
-                nodes[target.name.as_str()],
-                &target.name,
-            )?);
-        }
         for dependency in link::target_depends(ctx, target).iter() {
             let dep = &ctx.interp.ext.targets[&dependency.key];
             if let Some(&node) = nodes.get(dep.name.as_str()) {
@@ -2046,20 +2167,18 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
         "children",
         references(embed.resource_children.iter().copied()),
     );
-    if regen {
-        all_deps.push(add_dependency(&mut graph, root, nodes[ZERO], ZERO)?);
+    if nodes.contains_key(ZERO) {
         regeneration(ctx, project_root, dirs)?;
     }
-    graph.set(nodes[ALL], "dependencies", references(all_deps));
     if install {
         let dependency = if crate::util::is_off_opt(
             ctx.var(0, "CMAKE_SKIP_INSTALL_ALL_DEPENDENCY").as_deref(),
         ) {
             Some(ALL)
         } else {
-            regen.then_some(ZERO)
+            nodes.contains_key(ZERO).then_some(ZERO)
         };
-        if let Some(dependency) = dependency {
+        if let Some(dependency) = dependency.filter(|name| nodes.contains_key(name)) {
             let edge = add_dependency(&mut graph, root, nodes[dependency], dependency)?;
             graph.set(nodes[INSTALL], "dependencies", references([edge]));
         }
@@ -2091,10 +2210,6 @@ fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Re
     let mut dirs = String::new();
     for target in self::targets(ctx) {
         writeln!(dirs, "{}", gt::support_directory(ctx, target)).unwrap();
-    }
-    writeln!(dirs, "{directory}/CMakeFiles/{ALL}.dir").unwrap();
-    if regen {
-        writeln!(dirs, "{directory}/CMakeFiles/{ZERO}.dir").unwrap();
     }
     crate::fsutil::write_if_different(
         &Path::new(directory).join("CMakeFiles/TargetDirectories.txt"),

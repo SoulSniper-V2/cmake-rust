@@ -295,6 +295,9 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     if generator_is_ghs {
         ghs::add_extra_ide_targets(interp);
     }
+    if xcode {
+        xcode::add_extra_targets(interp);
+    }
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its
     // database path, and before TraceDependencies resolves their produced

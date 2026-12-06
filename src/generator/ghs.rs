@@ -583,7 +583,7 @@ fn header_file_set_files(ctx: &GenCtx, dir: usize) -> BTreeSet<String> {
 
 /// cmMakefile's default source-group lookup, as used by
 /// `cmGhsMultiTargetGenerator::WriteSources`.
-fn find_source_group(ctx: &GenCtx, dir: usize, path: &str) -> String {
+pub(crate) fn find_source_group(ctx: &GenCtx, dir: usize, path: &str) -> String {
     if let Some(groups) = ctx.interp.ext.source_groups.get(&dir) {
         let mut user: Vec<_> = groups.iter().collect();
         user.sort_by_key(|(_, group)| group.seq);
@@ -1534,7 +1534,7 @@ pub(crate) fn finish(ctx: &GenCtx) -> std::io::Result<()> {
     )
 }
 
-fn generator_command(dir: usize) -> CustomCommand {
+pub(crate) fn generator_command(dir: usize) -> CustomCommand {
     let mut policies = crate::policy::PolicyMap::default();
     if let Some(index) = crate::policy::index_of("CMP0116") {
         policies.set(index, crate::policy::PolicyStatus::New);
@@ -1547,7 +1547,7 @@ fn generator_command(dir: usize) -> CustomCommand {
     }
 }
 
-fn create_utility(
+pub(crate) fn create_utility(
     interp: &mut Interp,
     dir: usize,
     name: &str,
