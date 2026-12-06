@@ -155,7 +155,33 @@ fn load() -> Result<La, String> {
     let names: &[&CStr] = &[c"libarchive.so.13", c"libarchive.so"];
     #[cfg(windows)]
     let names: &[&CStr] = &[c"archive.dll", c"libarchive.dll"];
-    let library = crate::dylib::load(names)
+    // A libarchive installed next to the executable comes first, as the
+    // Windows loader does for archive.dll; it lets an installation carry the
+    // libarchive version CMake bundles.
+    #[cfg(unix)]
+    let local: Vec<CString> = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(std::path::Path::to_path_buf))
+        .into_iter()
+        .flat_map(|dir| {
+            [
+                "libarchive.13.dylib",
+                "libarchive.so.13",
+                "../lib/libarchive.13.dylib",
+                "../lib/libarchive.so.13",
+            ]
+            .map(|name| dir.join(name))
+        })
+        .filter(|path| path.is_file())
+        .filter_map(|path| CString::new(path.to_string_lossy().into_owned()).ok())
+        .collect();
+    #[cfg(unix)]
+    let names: Vec<&CStr> = local
+        .iter()
+        .map(CString::as_c_str)
+        .chain(names.iter().copied())
+        .collect();
+    let library = crate::dylib::load(&names)
         .map_err(|reason| format!("could not load libarchive: {reason}"))?;
     macro_rules! sym {
         ($name:literal) => {{
