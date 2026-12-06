@@ -516,6 +516,104 @@ fn creation_flags(inputs: &Flags<'_, '_>) -> String {
     .unwrap_or_default()
 }
 
+fn xcode(ctx: &GenCtx) -> bool {
+    ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+}
+
+/// The `extraLinkOptions` of `cmGlobalXCodeGenerator::CreateBuildSettings`
+/// before the target-type creation flags.
+pub fn xcode_link_options(ctx: &GenCtx, target: &Target, config: &str, language: &str) -> String {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang: language,
+    };
+    let mut flags = String::new();
+    let variable = match target.kind {
+        TargetKind::Executable => "CMAKE_EXE_LINKER_FLAGS",
+        TargetKind::SharedLibrary => "CMAKE_SHARED_LINKER_FLAGS",
+        TargetKind::ModuleLibrary => "CMAKE_MODULE_LINKER_FLAGS",
+        _ => "",
+    };
+    if !variable.is_empty() {
+        append_link_variable(&inputs, &mut flags, &inputs.config_flags(variable));
+    }
+    let upper_config = config.to_ascii_uppercase();
+    if matches!(
+        target.kind,
+        TargetKind::ObjectLibrary | TargetKind::StaticLibrary
+    ) {
+        // cmLocalGenerator::GetStaticLibraryFlags.
+        if language != "Swift" && !crate::generator::target::is_split_swift_build(ctx, target) {
+            append(
+                &mut flags,
+                &inputs.config_flags("CMAKE_STATIC_LINKER_FLAGS"),
+            );
+        }
+        for name in [
+            "STATIC_LIBRARY_FLAGS".to_owned(),
+            format!("STATIC_LIBRARY_FLAGS_{upper_config}"),
+        ] {
+            if (name == "STATIC_LIBRARY_FLAGS" || !config.is_empty())
+                && let Some(raw) = inputs.prop(&name)
+            {
+                append(&mut flags, raw);
+            }
+        }
+        let options = target_options(inputs.usage("STATIC_LIBRARY_OPTIONS"));
+        append_options_gen(
+            &inputs,
+            &mut flags,
+            resolve_wrapper(&inputs, options, "ARCHIVER"),
+        );
+        return flags;
+    }
+    // AppendLinkerTypeFlags.
+    if matches!(
+        target.kind,
+        TargetKind::Executable | TargetKind::SharedLibrary | TargetKind::ModuleLibrary
+    ) && inputs
+        .lang_var("LINK_MODE")
+        .as_deref()
+        .is_none_or(|mode| mode == "DRIVER")
+        && let Some(options) = selected_linker(&inputs)
+    {
+        for flag in resolve_wrapper(&inputs, expand_list(&options, false), "LINKER") {
+            append(&mut flags, &flag);
+        }
+    }
+    warning_as_error(&inputs, &mut flags);
+    if let Some(value) = inputs.prop("LINK_FLAGS") {
+        append(&mut flags, value);
+    }
+    if !config.is_empty()
+        && let Some(value) = inputs.prop(&format!("LINK_FLAGS_{upper_config}"))
+    {
+        append(&mut flags, value);
+    }
+    // LINK_OPTIONS are escaped.
+    let options = inputs
+        .usage("LINK_OPTIONS")
+        .into_iter()
+        .scan(false, |device_only, item| {
+            if item == "<DEVICE_LINK>" || item == "</DEVICE_LINK>" {
+                *device_only = item == "<DEVICE_LINK>";
+                Some(None)
+            } else {
+                Some((!*device_only).then_some(item))
+            }
+        })
+        .flatten()
+        .collect();
+    append_options_gen(
+        &inputs,
+        &mut flags,
+        resolve_wrapper(&inputs, options, "LINKER"),
+    );
+    flags
+}
+
 fn unix_makefiles_link_script(ctx: &GenCtx) -> bool {
     crate::generator::make_flavor::is_makefile_generator(
         ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
@@ -525,7 +623,7 @@ fn unix_makefiles_link_script(ctx: &GenCtx) -> bool {
 /// `cmGlobalGenerator::GetEncodedLiteral`: Ninja encodes `$` and newlines;
 /// Unix Makefiles has no additional build-file encoding inside link.txt.
 fn encode_literal_gen(inputs: &Flags<'_, '_>, value: &str) -> String {
-    if unix_makefiles_link_script(inputs.ctx) {
+    if unix_makefiles_link_script(inputs.ctx) || xcode(inputs.ctx) {
         value.to_owned()
     } else {
         encode_literal(value)
@@ -545,6 +643,17 @@ fn append_options_gen(
             append(
                 flags,
                 &crate::outconv::escape_for_shell(&option, crate::outconv::FLAG_IS_UNIX),
+            );
+        }
+    } else if xcode(inputs.ctx) {
+        // The Xcode local generator is not a link-script shell.
+        for option in options {
+            append(
+                flags,
+                &crate::outconv::escape_for_shell(
+                    &option,
+                    crate::outconv::FLAG_IS_UNIX | crate::outconv::FLAG_MAKE,
+                ),
             );
         }
     } else {

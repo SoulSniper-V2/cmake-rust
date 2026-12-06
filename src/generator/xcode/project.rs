@@ -452,9 +452,41 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
                 }
             }
         }
-        let link_flags = flags::link_flag_vars(&ctx, target, config, &language);
-        let mut extra = link_flags.flags;
-        flags::append(&mut extra, &link_flags.link_flags);
+        let mut extra = flags::xcode_link_options(&ctx, target, config, &language);
+        // The flags creating the target type; Xcode passes -bundle and
+        // -dynamiclib itself.
+        let lookup = |name: &str| {
+            if language.is_empty() {
+                String::new()
+            } else {
+                ctx.var_safe(target.makefile, &format!("CMAKE_{name}"))
+            }
+        };
+        let create = match target.kind {
+            TargetKind::ModuleLibrary => {
+                let flags = lookup(&format!("SHARED_MODULE_CREATE_{language}_FLAGS"));
+                let product = target.props.get("XCODE_PRODUCT_TYPE").map_or_else(
+                    || format!("com.apple.product-type.{}", product_type(target).0),
+                    str::to_owned,
+                );
+                if product == "com.apple.product-type.app-extension" {
+                    flags
+                } else {
+                    flags.replace("-bundle", "")
+                }
+            }
+            TargetKind::SharedLibrary if !target.is_framework_on_apple() => {
+                lookup(&format!("SHARED_LIBRARY_CREATE_{language}_FLAGS"))
+                    .replace("-dynamiclib", "")
+            }
+            TargetKind::Executable => lookup(&format!("{language}_LINK_FLAGS")),
+            _ => String::new(),
+        };
+        let create = create.trim();
+        if !create.is_empty() {
+            extra.push(' ');
+            extra.push_str(create);
+        }
         search_path_settings(&ctx, target, config, &language, uses_swift, &mut attrs);
         if target.kind == TargetKind::SharedLibrary {
             let library = gt::names(&ctx, target, config);
@@ -469,7 +501,8 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
             let mut directory = install_name::install_name_dir_for_build_tree(&ctx, target, config);
             if library.real != library.shared_object || directory.is_empty() {
                 let name = format!("{directory}{}", library.shared_object);
-                flags::append(&mut extra, &format!("-install_name {}", escape_path(&name)));
+                extra.push_str(" -install_name ");
+                extra.push_str(&escape_path(&name));
                 directory.clear();
             }
             attrs.insert(
