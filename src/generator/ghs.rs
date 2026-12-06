@@ -1098,8 +1098,9 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
             let _ = writeln!(out, "    -o \"{real}\"");
         }
         out.push_str("    :outputDirRelative=\".\"\n");
-        let vars = flags::compile_target_vars(local, target, &config, &language);
-        for flag in split_unix_flags(&vars.flags) {
+        // SetCompilerFlags, then WriteCompilerDefinitions and WriteIncludes.
+        let compile_flags = flags::compile_target_flags(local, target, &config, &language);
+        for flag in split_unix_flags(&compile_flags) {
             let _ = writeln!(out, "    {flag}");
         }
         for define in flags::compile_definitions(local, target, &config, &language) {
@@ -1494,23 +1495,42 @@ fn local_generator_reads(ctx: &GenCtx, dir: usize) {
     }
 }
 
-pub(crate) fn generate(ctx: &GenCtx) -> std::io::Result<()> {
-    write_target_directories(ctx)?;
-    // cmGlobalGenerator::CreateLocalGenerators.
+/// `cmGlobalGenerator::CreateLocalGenerators`: the per-directory
+/// constructor reads, before anything is generated.
+pub(crate) fn begin(ctx: &GenCtx) {
     for dir in 0..ctx.interp.makefiles.len() {
         local_generator_reads(ctx, dir);
     }
-    // cmLocalGhsMultiGenerator::Generate for every local generator, over
-    // GetLocalGeneratorTargetsInOrder.
-    let order = super::target_order_index(ctx);
-    for dir in 0..ctx.interp.makefiles.len() {
-        let mut keys = ctx.interp.makefiles[dir].targets.clone();
-        keys.sort_by_key(|key| order.get(key).copied().unwrap_or(usize::MAX));
-        for key in keys {
-            if let Some(target) = ctx.interp.ext.targets.get(&key) {
-                write_target(ctx, target)?;
-            }
+}
+
+/// `cmLocalGhsMultiGenerator::Generate` for one local generator, over
+/// GetLocalGeneratorTargetsInOrder.
+pub(crate) fn generate_directory(
+    ctx: &GenCtx,
+    order: &HashMap<String, usize>,
+    dir: usize,
+) -> std::io::Result<()> {
+    let mut keys = ctx.interp.makefiles[dir].targets.clone();
+    keys.sort_by_key(|key| order.get(key).copied().unwrap_or(usize::MAX));
+    for key in keys {
+        if let Some(target) = ctx.interp.ext.targets.get(&key) {
+            write_target(ctx, target)?;
         }
+    }
+    Ok(())
+}
+
+/// The end of `cmGlobalGhsMultiGenerator::Generate`: WriteSummary's
+/// TargetDirectories.txt (after the build export sets), then the top-level
+/// projects and the custom rule/target BOD files.
+pub(crate) fn finish(ctx: &GenCtx) -> std::io::Result<()> {
+    write_target_directories(ctx)?;
+    for (project, dirs) in project_map(ctx) {
+        if dirs.is_empty() {
+            continue;
+        }
+        let keys = sorted_project_targets(ctx, dirs[0], &dirs);
+        write_top_level(ctx, &project, dirs[0], &keys)?;
     }
     let home = &ctx.interp.home_binary;
     write(
@@ -1520,15 +1540,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     write(
         &format!("{home}/CMakeFiles/custom_target.bod"),
         &custom_target_bod(),
-    )?;
-    for (project, dirs) in project_map(ctx) {
-        if dirs.is_empty() {
-            continue;
-        }
-        let keys = sorted_project_targets(ctx, dirs[0], &dirs);
-        write_top_level(ctx, &project, dirs[0], &keys)?;
-    }
-    Ok(())
+    )
 }
 
 fn generator_command(dir: usize) -> CustomCommand {

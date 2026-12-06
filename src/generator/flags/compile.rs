@@ -80,6 +80,21 @@ pub fn compile_target_vars_for_arch(
     }
 }
 
+/// The target's compile flags alone (`AddLanguageFlags` through
+/// `AddCompileOptions`), for generators that compute them before the
+/// defines and includes (cmGhsMultiTargetGenerator::SetCompilerFlags).
+pub fn compile_target_flags(ctx: &GenCtx, target: &Target, config: &str, lang: &str) -> String {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang,
+    };
+    target_flags(&inputs, "")
+        .trim_matches(cmake_space)
+        .to_owned()
+}
+
 /// `cmLocalGenerator::GetDefines` for a target-wide Swift compile: unlike
 /// per-source `ComputeDefines`, this does not inject `CMAKE_INTDIR`.
 pub fn target_compile_defines(ctx: &GenCtx, target: &Target, config: &str, lang: &str) -> String {

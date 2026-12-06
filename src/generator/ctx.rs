@@ -1360,17 +1360,26 @@ impl<'a> GenCtx<'a> {
             let globals = super::makefile::global_targets(self);
             super::extra::generate(self, &globals);
         } else if super::ghs::is_ghs_multi(self.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
-            // Local generation (install and test files) precedes the global
-            // Green Hills project writers, matching cmGlobalGenerator.
+            // cmGlobalGhsMultiGenerator::Generate -> cmGlobalGenerator::Generate:
+            // each local generator writes its targets, install rules and
+            // test files; then the build export sets; then the summary and
+            // the top-level projects.
+            // cmGlobalGenerator::CreateGenerationObjects: CheckTargetProperties.
+            super::check_target_properties(self);
+            super::ghs::begin(self);
+            let order = super::target_order_index(self);
             for dir in 0..self.interp.makefiles.len() {
+                report(super::ghs::generate_directory(self, &order, dir));
                 report(super::install::write_install_script(self, dir));
                 report(super::tests::write_test_file(self, dir));
             }
             report(super::export::write_build_exports(self));
-            report(super::ghs::generate(self));
+            report(super::ghs::finish(self));
         } else if super::visualstudio::is_visual_studio(
             self.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
         ) {
+            // cmGlobalGenerator::CreateGenerationObjects: CheckTargetProperties.
+            super::check_target_properties(self);
             // The Visual Studio project writers run after the build export
             // sets, so the local generators' linker-language check (in
             // directory order) is made first.  The Makefile and Ninja
