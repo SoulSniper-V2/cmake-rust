@@ -67,6 +67,27 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     let visual_studio = visualstudio::is_visual_studio(generator_name);
     let multi_config = ninja_multi || visual_studio;
     ninja::MULTI_CONFIG.set(ninja_multi);
+    // cmGlobalGenerator::Compute: UnsupportedVariableIsDefined for the
+    // variables only Ninja Multi-Config supports.
+    if !ninja_multi {
+        let generator = interp.get_safe("CMAKE_GENERATOR");
+        for name in [
+            "CMAKE_DEFAULT_BUILD_TYPE",
+            "CMAKE_CROSS_CONFIGS",
+            "CMAKE_DEFAULT_CONFIGS",
+        ] {
+            if interp.get_def(name).is_some() {
+                interp.issue_at(
+                    crate::messages::MessageType::FatalError,
+                    &format!(
+                        "Generator\n  {generator}\ndoes not support variable\n  {name}\nbut it has been specified."
+                    ),
+                    &[],
+                );
+                return -1;
+            }
+        }
+    }
     if visual_studio {
         let mut config_list: Vec<String> = interp
             .get_def("CMAKE_CONFIGURATION_TYPES")
@@ -189,23 +210,6 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
             .first()
             .cloned()
             .unwrap_or_else(|| "Debug".to_owned());
-    } else {
-        for name in [
-            "CMAKE_DEFAULT_BUILD_TYPE",
-            "CMAKE_CROSS_CONFIGS",
-            "CMAKE_DEFAULT_CONFIGS",
-        ] {
-            if interp.get_def(name).is_some() {
-                interp.issue_at(
-                    crate::messages::MessageType::FatalError,
-                    &format!(
-                        "Generator\n  Ninja\ndoes not support variable\n  {name}\nbut it has been specified."
-                    ),
-                    &[],
-                );
-                return -1;
-            }
-        }
     }
     let start = std::time::Instant::now();
     finalize_target_configuration(interp);

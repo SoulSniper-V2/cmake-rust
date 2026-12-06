@@ -877,6 +877,26 @@ fn add_target(
     let mut phases = Vec::new();
     let mut product = None;
     let mut product_name = name.to_owned();
+    // CreateXCodeTarget: CheckCxxModuleStatus for every configuration; the
+    // Xcode generator has no C++ module support.
+    if let Some(target) = target {
+        for config in &ctx.configs {
+            let modules = super::super::module_support::ModuleSupport::new(ctx, target, config);
+            let scannable = gt::have_cxx20_module_sources(target)
+                || gt::sources(ctx, target, config).iter().any(|source| {
+                    source.language == "CXX" && modules.need_dyndep_for_source(source)
+                });
+            if scannable {
+                ctx.error(
+                    ctx.dir_backtrace(target.makefile),
+                    format!(
+                        "The target named \"{}\" has C++ sources that may use modules, but modules are not supported by this generator:\n  Xcode\nModules are supported only by Ninja, Ninja Multi-Config, and Visual Studio generators for VS 17.4 and newer.  See the cmake-cxxmodules(7) manual for details.  Use the CMAKE_CXX_SCAN_FOR_MODULES variable to enable or disable scanning.",
+                        target.name
+                    ),
+                );
+            }
+        }
+    }
     let source_group = if let Some(target) = target {
         phases.extend(commands::target_phase(
             graph,
