@@ -209,11 +209,21 @@ fn find_make_program(interp: &mut Interp) -> bool {
 }
 
 /// `cmGlobalGenerator::EnableLanguage`.
-/// `cmGlobalNinjaGenerator::EnableLanguage`: the common language enabling,
-/// then `ResolveLanguageCompiler` for each language, which runs even when
-/// enabling stopped early.
+/// `cmGlobalNinjaGenerator::EnableLanguage` and
+/// `cmGlobalUnixMakefileGenerator3::EnableLanguage` (inherited by every
+/// Makefile-family generator) then call `ResolveLanguageCompiler` for each
+/// language, which runs even when enabling stopped early.  The IDE
+/// generators (Visual Studio, Xcode, Green Hills MULTI) do not.
 pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool) {
     enable_language_common(interp, languages, optional);
+    let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or_default();
+    let resolves = generator.starts_with("Ninja")
+        || generator.ends_with("Makefiles")
+        || generator.ends_with("Makefiles JOM")
+        || generator == "Watcom WMake";
+    if !resolves {
+        return;
+    }
     for lang in languages {
         if lang != "NONE" {
             resolve_language_compiler(interp, lang, optional);
