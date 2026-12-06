@@ -338,6 +338,8 @@ fn write_custom_command_script(ctx: &GenCtx, command: &CustomCommand, config: &s
     out
 }
 
+// Mirrors cmGhsMultiTargetGenerator::WriteBuildEventsHelper's parameters.
+#[allow(clippy::too_many_arguments)]
 fn write_build_events(
     ctx: &GenCtx,
     target: &Target,
@@ -828,7 +830,7 @@ fn write_sources(
         }
         if group != "CMake Rules" {
             for source in &grouped[&group] {
-                let compile = !(tag == GpjType::CustomTarget && !source.language.is_empty());
+                let compile = tag != GpjType::CustomTarget || source.language.is_empty();
                 if !compile {
                     output.push_str("{comment} ");
                 }
