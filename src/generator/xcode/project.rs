@@ -16,6 +16,23 @@ use crate::util::{expand_list, filename_name, is_on_opt, relative_if_under};
 const ALL: &str = "ALL_BUILD";
 const ZERO: &str = "ZERO_CHECK";
 const INSTALL: &str = "install";
+// cmGlobalXCodeGenerator::GetPackageTargetName and the default test target.
+const PACKAGE: &str = "package";
+const RUN_TESTS: &str = "RUN_TESTS";
+
+/// AddGlobalTarget_Package: the root binary directory has CPackConfig.cmake.
+fn package_enabled(ctx: &GenCtx) -> bool {
+    Path::new(&format!(
+        "{}/CPackConfig.cmake",
+        ctx.interp.makefiles[0].binary_dir
+    ))
+    .exists()
+}
+
+/// AddGlobalTarget_Test: CMAKE_TESTING_ENABLED in the top directory.
+fn testing_enabled(ctx: &GenCtx) -> bool {
+    is_on_opt(ctx.var(0, "CMAKE_TESTING_ENABLED").as_deref())
+}
 
 fn install_enabled(ctx: &GenCtx) -> bool {
     ctx.interp.ext.misc.contains_key("install-target-enabled")
@@ -61,11 +78,17 @@ pub(crate) fn prepare_guids(interp: &mut Interp) -> io::Result<()> {
     let project = interp.get_safe("CMAKE_PROJECT_NAME");
     let root = &interp.home_binary;
     let mut entries = vec![(format!("PROJECT_{project}"), Kind::Project, String::new())];
-    for name in [ALL, ZERO, INSTALL] {
+    for name in [ALL, ZERO, INSTALL, PACKAGE, RUN_TESTS] {
         if name == ZERO && interp.is_on("CMAKE_SUPPRESS_REGENERATION") {
             continue;
         }
         if name == INSTALL && !install_enabled(&ctx) {
+            continue;
+        }
+        if name == PACKAGE && !package_enabled(&ctx) {
+            continue;
+        }
+        if name == RUN_TESTS && !testing_enabled(&ctx) {
             continue;
         }
         entries.push((
@@ -890,6 +913,8 @@ fn add_target(
     }
     if target.is_none() && name == INSTALL {
         phases.push(commands::install_phase(graph, ctx)?);
+    } else if target.is_none() && (name == PACKAGE || name == RUN_TESTS) {
+        phases.push(commands::global_target_phase(graph, ctx, name == PACKAGE)?);
     } else if target.is_none() {
         let output = format!("{tree}/CMakeFiles/{name}");
         let title = format!("Generate CMakeFiles/{name}");
@@ -1222,6 +1247,8 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         )
         .chain(regen.then_some((ZERO, None)))
         .chain(install.then_some((INSTALL, None)))
+        .chain(package_enabled(ctx).then_some((PACKAGE, None)))
+        .chain(testing_enabled(ctx).then_some((RUN_TESTS, None)))
     {
         let commands = target
             .and_then(|target| source_commands.get(&ctx.target_key(target)))
@@ -1336,6 +1363,23 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
             let edge = add_dependency(&mut graph, root, nodes[dependency], dependency)?;
             graph.set(nodes[INSTALL], "dependencies", references([edge]));
         }
+    }
+    // AddGlobalTarget_Package depends on ALL_BUILD unless
+    // CMAKE_SKIP_PACKAGE_ALL_DEPENDENCY; AddGlobalTarget_Test only when
+    // CMAKE_SKIP_TEST_ALL_DEPENDENCY is explicitly off.
+    if let Some(&package) = nodes.get(PACKAGE)
+        && crate::util::is_off_opt(ctx.var(0, "CMAKE_SKIP_PACKAGE_ALL_DEPENDENCY").as_deref())
+    {
+        let edge = add_dependency(&mut graph, root, nodes[ALL], ALL)?;
+        graph.set(package, "dependencies", references([edge]));
+    }
+    if let Some(&tests) = nodes.get(RUN_TESTS)
+        && ctx
+            .var(0, "CMAKE_SKIP_TEST_ALL_DEPENDENCY")
+            .is_some_and(|value| crate::util::is_off(&value))
+    {
+        let edge = add_dependency(&mut graph, root, nodes[ALL], ALL)?;
+        graph.set(tests, "dependencies", references([edge]));
     }
     let text = graph.render(root)?;
     crate::fsutil::write_if_different(&project.join("project.pbxproj"), &text)?;

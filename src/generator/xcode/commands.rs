@@ -127,6 +127,51 @@ pub(super) fn install_phase(graph: &mut Graph, ctx: &GenCtx) -> io::Result<Index
     )
 }
 
+/// The post-build command of the PACKAGE (`cpack`) or RUN_TESTS (`ctest`)
+/// global target (cmGlobalGenerator::AddGlobalTarget_Package/_Test with the
+/// Xcode GetCMakeCFGIntDir).
+pub(super) fn global_target_phase(
+    graph: &mut Graph,
+    ctx: &GenCtx,
+    package: bool,
+) -> io::Result<Index> {
+    let bin = crate::util::filename_path(&ctx.var_safe(0, "CMAKE_COMMAND")).to_owned();
+    let mut line = if package {
+        format!(
+            "{} -C $CONFIGURATION$EFFECTIVE_PLATFORM_NAME --config ./CPackConfig.cmake",
+            flags::shell(&format!("{bin}/cpack"))
+        )
+    } else {
+        let mut line = flags::shell(&format!("{bin}/ctest"));
+        for arg in crate::util::expand_list(&ctx.var_safe(0, "CMAKE_CTEST_ARGUMENTS"), false) {
+            line.push(' ');
+            line.push_str(&flags::shell(&arg));
+        }
+        line
+    };
+    if !package {
+        line.push_str(" -C $CONFIGURATION$EFFECTIVE_PLATFORM_NAME");
+    }
+    let cwd = flags::shell(&ctx.interp.makefiles[0].binary_dir);
+    let mut script = String::from("set -e\n");
+    for cfg in &ctx.configs {
+        writeln!(
+            script,
+            "if test \"$CONFIGURATION\" = \"{cfg}\"; then :\n  cd {cwd}\n  {line}\nfi"
+        )
+        .unwrap();
+    }
+    shell_phase(
+        graph,
+        "",
+        Some("CMake PostBuild Rules"),
+        script,
+        Vec::new(),
+        Vec::new(),
+        true,
+    )
+}
+
 pub(super) fn target_phase(
     graph: &mut Graph,
     ctx: &GenCtx,
