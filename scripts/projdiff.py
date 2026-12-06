@@ -377,6 +377,9 @@ def run_side(binary, case, work):
             if path.name.startswith("index-"):
                 continue
             key = re.sub(r"-[0-9a-f]{20}\.json$", "", path.name)
+            # cmFileAPI writes a failed run's reply index as
+            # "error-<ComputeSuffixTime>.json": key it by kind, compare text.
+            key = re.sub(r"^error-[0-9T-]+\.json$", "error", key)
             # Byte-compare the text (jsoncpp's layout included); only the
             # hashed references between reply objects are hidden.
             text = path.read_text()

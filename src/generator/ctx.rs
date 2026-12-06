@@ -19,6 +19,8 @@ pub enum Diagnostic {
     Message(MessageType, Vec<Frame>, String),
     /// `cmSystemTools::Error`: a bare `CMake Error: <text>` line.
     Bare(String),
+    /// `cmSystemTools::Message`: the text alone on stderr, not an error.
+    Plain(String),
 }
 
 /// What an expression evaluation collected besides its value.
@@ -121,7 +123,9 @@ impl LinkCaches {
 impl Diagnostic {
     pub fn text(&self) -> &str {
         match self {
-            Diagnostic::Message(_, _, text) | Diagnostic::Bare(text) => text,
+            Diagnostic::Message(_, _, text) | Diagnostic::Bare(text) | Diagnostic::Plain(text) => {
+                text
+            }
         }
     }
 
@@ -130,6 +134,7 @@ impl Diagnostic {
     pub fn is_error(&self, dev_warnings_as_errors: bool) -> bool {
         match self {
             Diagnostic::Bare(_) => true,
+            Diagnostic::Plain(_) => false,
             Diagnostic::Message(kind, _, _) => {
                 crate::messages::is_error(*kind)
                     || (dev_warnings_as_errors
@@ -649,6 +654,14 @@ impl<'a> GenCtx<'a> {
         self.errors
             .borrow_mut()
             .push(Diagnostic::Message(kind, backtrace, message.into()));
+    }
+
+    /// `cmSystemTools::Message` during generation, kept in order with the
+    /// other diagnostics.
+    pub fn system_message(&self, message: impl Into<String>) {
+        self.errors
+            .borrow_mut()
+            .push(Diagnostic::Plain(message.into()));
     }
 
     /// `cmSystemTools::Error`: a bare `CMake Error:` diagnostic.

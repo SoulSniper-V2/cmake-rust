@@ -981,17 +981,17 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
     if target.kind == TargetKind::SharedLibrary {
         // cmGhsMultiTargetGenerator::Generate reports unsupported target
         // types with cmSystemTools::Message and writes no project file.
-        eprintln!(
+        ctx.system_message(format!(
             "add_library(<name> SHARED ...) not supported: {}",
             target.name
-        );
+        ));
         return Ok(());
     }
     if target.kind == TargetKind::ModuleLibrary {
-        eprintln!(
+        ctx.system_message(format!(
             "add_library(<name> MODULE ...) not supported: {}",
             target.name
-        );
+        ));
         return Ok(());
     }
     let Some(kind) = gpj_target_type(local, target, &config) else {
@@ -1002,6 +1002,19 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
     } else {
         target::linker_language(local, target, &config)
     };
+    // cmGhsMultiTargetGenerator::GenerateTarget: MULTI does not support
+    // cmGeneratorTarget::GetLinkerTypeProperty on executables.
+    if target.kind == TargetKind::Executable
+        && let Some(value) = target.props.get("LINKER_TYPE").filter(|v| !v.is_empty())
+        && !local
+            .genex_with_dag(value, target, target, "LINKER_TYPE", Some(&language))
+            .is_empty()
+    {
+        ctx.system_message(format!(
+            "'LINKER_TYPE' property, specified on target '{}', is not supported by this generator.",
+            target.name
+        ));
+    }
     let mut out = file_header();
     write_tag(&mut out, kind);
     let mut scripts = Vec::new();
@@ -1352,11 +1365,80 @@ fn write_target_directories(ctx: &GenCtx) -> std::io::Result<()> {
 }
 
 /// `cmGlobalGhsMultiGenerator::Generate`.
+/// The variable reads of the `cmLocalGenerator` constructor (one per
+/// directory): sysroots, the Apple architecture sysroot map with its
+/// length check, and the rule variable mappings of every enabled language.
+fn local_generator_reads(ctx: &GenCtx, dir: usize) {
+    let _ = ctx.var(dir, "CMAKE_OBJECT_PATH_MAX");
+    if ctx.var(dir, "CMAKE_SYSROOT_COMPILE").is_none() {
+        let _ = ctx.var(dir, "CMAKE_SYSROOT");
+    }
+    if ctx.var(dir, "CMAKE_SYSROOT_LINK").is_none() {
+        let _ = ctx.var(dir, "CMAKE_SYSROOT");
+    }
+    let _ = ctx.var(dir, "CMAKE_OSX_SYSROOT");
+    if let Some(sysroots) = ctx.var(dir, "CMAKE_APPLE_ARCH_SYSROOTS") {
+        let archs = ctx.var_safe(dir, "CMAKE_OSX_ARCHITECTURES");
+        if util::expand_list(&archs, false).len() != util::expand_list(&sysroots, true).len() {
+            ctx.error(
+                ctx.dir_backtrace(dir),
+                format!(
+                    "CMAKE_APPLE_ARCH_SYSROOTS:\n  {sysroots}\nis not the same length as CMAKE_OSX_ARCHITECTURES:\n  {archs}"
+                ),
+            );
+        }
+    }
+    const RULE_REPLACE_VARS: [&str; 16] = [
+        "CMAKE_${LANG}_COMPILER",
+        "CMAKE_SHARED_MODULE_${LANG}_FLAGS",
+        "CMAKE_SHARED_LIBRARY_${LANG}_FLAGS",
+        "CMAKE_SHARED_LIBRARY_SONAME_${LANG}_FLAG",
+        "CMAKE_${LANG}_ARCHIVE",
+        "CMAKE_AR",
+        "CMAKE_CURRENT_SOURCE_DIR",
+        "CMAKE_CURRENT_BINARY_DIR",
+        "CMAKE_RANLIB",
+        "CMAKE_MT",
+        "CMAKE_TAPI",
+        "CMAKE_CUDA_HOST_COMPILER",
+        "CMAKE_CUDA_HOST_LINK_LAUNCHER",
+        "CMAKE_HIP_HOST_COMPILER",
+        "CMAKE_HIP_HOST_LINK_LAUNCHER",
+        "CMAKE_CL_SHOWINCLUDES_PREFIX",
+    ];
+    for lang in &ctx.interp.langs.enabled {
+        if lang == "NONE" {
+            continue;
+        }
+        for name in [
+            "COMPILER",
+            "COMPILER_ARG1",
+            "COMPILER_TARGET",
+            "COMPILE_OPTIONS_TARGET",
+            "COMPILER_EXTERNAL_TOOLCHAIN",
+            "COMPILE_OPTIONS_EXTERNAL_TOOLCHAIN",
+            "COMPILE_OPTIONS_SYSROOT",
+        ] {
+            let _ = ctx.var(dir, &format!("CMAKE_{lang}_{name}"));
+        }
+        for var in RULE_REPLACE_VARS {
+            let _ = ctx.var(dir, &var.replace("${LANG}", lang));
+        }
+    }
+}
+
 pub(crate) fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     write_target_directories(ctx)?;
-    // cmLocalGhsMultiGenerator::Generate for every local generator.
+    // cmGlobalGenerator::CreateLocalGenerators.
     for dir in 0..ctx.interp.makefiles.len() {
-        let keys = ctx.interp.makefiles[dir].targets.clone();
+        local_generator_reads(ctx, dir);
+    }
+    // cmLocalGhsMultiGenerator::Generate for every local generator, over
+    // GetLocalGeneratorTargetsInOrder.
+    let order = super::target_order_index(ctx);
+    for dir in 0..ctx.interp.makefiles.len() {
+        let mut keys = ctx.interp.makefiles[dir].targets.clone();
+        keys.sort_by_key(|key| order.get(key).copied().unwrap_or(usize::MAX));
         for key in keys {
             if let Some(target) = ctx.interp.ext.targets.get(&key) {
                 write_target(ctx, target)?;

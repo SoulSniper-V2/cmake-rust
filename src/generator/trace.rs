@@ -71,6 +71,7 @@ pub fn trace_dependencies(interp: &mut Interp, mut caches: Caches) -> Caches {
                         interp.error = true;
                         interp.stderr_line(&format!("CMake Error: {message}"));
                     }
+                    super::ctx::Diagnostic::Plain(message) => interp.stderr_line(&message),
                 }
             }
             apply(interp, &key, traced);

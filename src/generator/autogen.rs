@@ -351,6 +351,7 @@ fn flush(interp: &mut Interp, diagnostics: Vec<Diagnostic>) -> bool {
         match diagnostic {
             Diagnostic::Message(kind, backtrace, text) => interp.issue_at(kind, &text, &backtrace),
             Diagnostic::Bare(text) => crate::configure::system_error(Some(interp), &text),
+            Diagnostic::Plain(text) => interp.stderr_line(&text),
         }
     }
     ok

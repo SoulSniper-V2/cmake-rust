@@ -1212,46 +1212,13 @@ impl<'a> MakefileGenerator<'a> {
         self.write_top_makefile();
     }
 
-    /// `cmGlobalGenerator::ComputeTargetOrder(gt, index)`: a post-order
-    /// index over direct dependencies, reserved before they are visited.
-    fn compute_target_order(
-        &self,
-        key: &str,
-        order: &mut HashMap<String, Option<usize>>,
-        index: &mut usize,
-    ) {
-        if order.contains_key(key) {
-            return;
-        }
-        order.insert(key.to_owned(), None);
-        if let Some(target) = self.ctx.interp.ext.targets.get(key) {
-            for depend in super::link::target_depends(self.ctx, target).iter() {
-                self.compute_target_order(&depend.key, order, index);
-            }
-        }
-        order.insert(key.to_owned(), Some(*index));
-        *index += 1;
-    }
-
     /// `cmGlobalGenerator::GetLocalGeneratorTargetsInOrder`: the directory's
     /// targets sorted by the global `TargetOrderIndex`, which
     /// `ComputeTargetOrder` assigns walking every local generator's targets
     /// in order, dependencies first.
     fn dependency_ordered_keys(&mut self, keys: &[String]) -> Vec<String> {
         if self.target_order.is_none() {
-            let mut order = HashMap::new();
-            let mut index = 0;
-            for makefile in &self.ctx.interp.makefiles {
-                for key in &makefile.targets {
-                    self.compute_target_order(key, &mut order, &mut index);
-                }
-            }
-            self.target_order = Some(
-                order
-                    .into_iter()
-                    .filter_map(|(key, index)| Some((key, index?)))
-                    .collect(),
-            );
+            self.target_order = Some(super::target_order_index(self.ctx));
         }
         let order = self.target_order.as_ref().expect("computed target order");
         let mut ordered = keys.to_vec();
