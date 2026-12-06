@@ -54,9 +54,14 @@ fn targets<'a>(ctx: &GenCtx<'a>) -> Vec<&'a Target> {
     ctx.targets_in_order()
         .into_iter()
         .filter(|target| {
-            !target.imported
-                && target.alias_of.is_none()
-                && (native(target) || target.kind == TargetKind::Utility)
+            // CreateXCodeTarget skips targets that are not IsInBuildSystem;
+            // interface libraries with sources become utility targets.
+            crate::generator::link::target_graph::in_build_system(target)
+                && (native(target)
+                    || matches!(
+                        target.kind,
+                        TargetKind::Utility | TargetKind::InterfaceLibrary
+                    ))
         })
         .collect()
 }
@@ -333,7 +338,6 @@ fn inherited(value: String) -> Value {
 
 fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &str) -> Attributes {
     let ctx = ctx.for_config(config);
-    let mut framework_dirs = Vec::new();
     let mut defs = vec![format!("'CMAKE_INTDIR=\"{CONFIGURATION}\"'")];
     let mut attrs = attributes([
         ("ALWAYS_SEARCH_USER_PATHS", "NO".into()),
@@ -343,7 +347,7 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
         ("GCC_OPTIMIZATION_LEVEL", "0".into()),
         ("GCC_SYMBOLS_PRIVATE_EXTERN", "NO".into()),
         ("INSTALL_PATH", "".into()),
-        ("OTHER_LDFLAGS", inherited(String::new())),
+        ("OTHER_LDFLAGS", "".into()),
         ("OTHER_REZFLAGS", "".into()),
         ("PRODUCT_NAME", name.into()),
         ("SECTORDER_FLAGS", "".into()),
@@ -397,6 +401,7 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
             .filter(|source| source.kind == gt::SourceKind::ObjectSource)
             .map(|source| source.language.clone())
             .collect();
+        let uses_swift = languages.contains("Swift");
         for lang in languages {
             let compile = flags::compile_target_vars(&ctx, target, config, &lang);
             let mut parts: Vec<_> = compile.flags.split_ascii_whitespace().collect();
@@ -416,10 +421,7 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
                 "Swift" => "OTHER_SWIFT_FLAGS",
                 _ => "OTHER_CFLAGS",
             };
-            let mut text = parts.join(" ");
-            if !compile.includes.is_empty() {
-                flags::append(&mut text, &compile.includes);
-            }
+            let text = parts.join(" ");
             attrs.insert(key.to_owned(), inherited(text));
             if lang == "Swift" {
                 swift_settings(&ctx, target, config, &mut attrs);
@@ -433,6 +435,7 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
                 }
             }
         }
+        search_path_settings(&ctx, target, config, &language, uses_swift, &mut attrs);
         let link_flags = flags::link_flag_vars(&ctx, target, config, &language);
         let mut extra = link_flags.flags;
         flags::append(&mut extra, &link_flags.link_flags);
@@ -473,34 +476,31 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
                 attrs.insert(attribute.to_owned(), version.into());
             }
         }
-        let mut link_settings = vec![extra];
-        link_settings.extend(
-            gt::sources(&ctx, target, config)
-                .iter()
-                .filter(|source| source.object_library.is_some())
-                .map(|source| escape_path(&source.path)),
-        );
+        // Create the LD_RUNPATH_SEARCH_PATHS.
+        if let Some(info) = link::xcode_link_information(&ctx, target, config, &language) {
+            let mut unique = BTreeSet::new();
+            let mut search_paths = String::new();
+            for runpath in &info.rpath {
+                let runpath = expand_cfg_int_dir(runpath, config);
+                if unique.insert(runpath.clone()) {
+                    if !search_paths.is_empty() {
+                        search_paths.push(' ');
+                    }
+                    search_paths.push_str(&escape_path(&runpath));
+                }
+            }
+            if !search_paths.is_empty() {
+                attrs.insert("LD_RUNPATH_SEARCH_PATHS".to_owned(), search_paths.into());
+            }
+        }
+        attrs.remove("OTHER_LDFLAGS");
+        attrs.insert(link_flags_var(target).to_owned(), extra.into());
         if matches!(
             target.kind,
             TargetKind::ObjectLibrary | TargetKind::StaticLibrary
-        ) {
-            attrs.remove("OTHER_LDFLAGS");
-            attrs.insert("OTHER_LIBTOOLFLAGS".to_owned(), scalar_list(link_settings));
-            if !target.is_framework_on_apple() {
-                attrs.insert("LIBRARY_STYLE".to_owned(), "STATIC".into());
-            }
-        } else {
-            let (libraries, dirs) = link::xcode_link_line(&ctx, target, config, &language);
-            framework_dirs = dirs;
-            let mut ld = String::new();
-            for text in [&libraries.link_path, &libraries.libraries] {
-                flags::append(&mut ld, text);
-            }
-            if !ld.is_empty() {
-                link_settings.push(ld);
-            }
-            link_settings.push("$(inherited)".to_owned());
-            attrs.insert("OTHER_LDFLAGS".to_owned(), scalar_list(link_settings));
+        ) && !target.is_framework_on_apple()
+        {
+            attrs.insert("LIBRARY_STYLE".to_owned(), "STATIC".into());
         }
         if target.kind == TargetKind::SharedLibrary {
             attrs.insert("LIBRARY_STYLE".to_owned(), "DYNAMIC".into());
@@ -571,18 +571,294 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
             Some(target),
         );
     }
-    if !framework_dirs.is_empty() {
-        let key = "FRAMEWORK_SEARCH_PATHS";
-        let mut paths = match attrs.remove(key) {
-            Some(Value::List(paths)) => paths,
-            Some(path) => vec![path],
-            None => Vec::new(),
-        };
-        paths.extend(framework_dirs.iter().map(|path| escape_path(path).into()));
-        paths.push("$(inherited)".into());
-        attrs.insert(key.to_owned(), Value::List(paths));
+    // AddDependAndLinkInformation.
+    let link_var = target.map_or("OTHER_LDFLAGS", link_flags_var);
+    let objects = target
+        .filter(|target| native(target))
+        .map_or_else(Vec::new, |target| {
+            gt::sources(&ctx, target, config)
+                .iter()
+                .filter(|source| source.object_library.is_some())
+                .map(|source| escape_path(&source.path))
+                .collect()
+        });
+    append_setting(&mut attrs, link_var, objects);
+    if let Some(target) = target.filter(|target| native(target))
+        && let Ok(plan) = super::linking::link_plan(&ctx, target)
+        && let Some(index) = ctx.configs.iter().position(|name| name == config)
+    {
+        for appended in super::linking::config_settings(&ctx, target, &plan, index) {
+            append_setting(&mut attrs, appended.key, appended.values);
+        }
+    }
+    // Inherit project-wide values for any target-specific search paths.
+    for key in [
+        "HEADER_SEARCH_PATHS",
+        "SYSTEM_HEADER_SEARCH_PATHS",
+        "FRAMEWORK_SEARCH_PATHS",
+        "SYSTEM_FRAMEWORK_SEARCH_PATHS",
+        "LIBRARY_SEARCH_PATHS",
+        "LD_RUNPATH_SEARCH_PATHS",
+        "OTHER_LDFLAGS",
+    ] {
+        if attrs.contains_key(key) {
+            append_setting(&mut attrs, key, vec!["$(inherited)".to_owned()]);
+        }
     }
     attrs
+}
+
+/// `FileRefToBuildFileMap` and `ExternalLibRefs`.
+#[derive(Default)]
+struct LinkBuildFiles {
+    by_file_ref: BTreeMap<Index, Index>,
+    external: BTreeMap<String, Index>,
+}
+
+/// `CreateXCodeBuildFileFromPath` for a path that is not a source file.
+fn link_build_file_from_path(
+    graph: &mut Graph,
+    embed: &mut Embedding,
+    linking: &mut LinkBuildFiles,
+    target: &Target,
+    path: &str,
+) -> io::Result<Option<Index>> {
+    let Some(file_ref) = embed_file_ref(graph, embed, target, path)? else {
+        return Ok(None);
+    };
+    if let Some(&build_file) = linking.by_file_ref.get(&file_ref) {
+        return Ok(Some(build_file));
+    }
+    let build_file = graph.add(
+        Kind::BuildFile,
+        "",
+        Some(filename_name(path).to_owned()),
+        attributes([("fileRef", Value::Ref(file_ref))]),
+    )?;
+    linking.by_file_ref.insert(file_ref, build_file);
+    Ok(Some(build_file))
+}
+
+/// The "Link Binary With Libraries" part of `AddDependAndLinkInformation`.
+fn add_link_build_phase(
+    graph: &mut Graph,
+    ctx: &GenCtx,
+    embed: &mut Embedding,
+    linking: &mut LinkBuildFiles,
+    target: &Target,
+    frameworks: Option<Index>,
+) -> io::Result<()> {
+    let plan = match super::linking::link_plan(ctx, target) {
+        Ok(plan) => plan,
+        Err(message) => {
+            ctx.system_error(message);
+            return Ok(());
+        }
+    };
+    let mut weak = BTreeSet::new();
+    let mut files = Vec::new();
+    for &item_ref in &plan.phase {
+        let item = plan.item(item_ref);
+        let lib = plan.item_target(ctx, item_ref).filter(|lib| !lib.imported);
+        let build_file = if let Some(lib) = lib {
+            let Some(&product) = embed.product_of.get(&lib.name) else {
+                continue;
+            };
+            match linking.by_file_ref.get(&product) {
+                Some(&build_file) => build_file,
+                None => {
+                    let build_file = graph.add(
+                        Kind::BuildFile,
+                        "",
+                        None,
+                        attributes([("fileRef", Value::Ref(product))]),
+                    )?;
+                    linking.by_file_ref.insert(product, build_file);
+                    build_file
+                }
+            }
+        } else {
+            let path = super::linking::clean_path(&item.value);
+            match linking.external.get(&path) {
+                Some(&build_file) => build_file,
+                None => {
+                    let Some(build_file) =
+                        link_build_file_from_path(graph, embed, linking, target, &path)?
+                    else {
+                        continue;
+                    };
+                    linking.external.insert(path, build_file);
+                    build_file
+                }
+            }
+        };
+        let feature = item.feature_name();
+        let build_file = if feature.starts_with("WEAK_") {
+            let Some(Value::Ref(file_ref)) = graph.get(build_file, "fileRef").cloned() else {
+                continue;
+            };
+            if !weak.insert((file_ref, feature.to_owned())) {
+                continue;
+            }
+            graph.add(
+                Kind::BuildFile,
+                "",
+                None,
+                attributes([
+                    ("fileRef", Value::Ref(file_ref)),
+                    (
+                        "settings",
+                        Value::Group(attributes([(
+                            "ATTRIBUTES",
+                            Value::List(vec!["Weak".into()]),
+                        )])),
+                    ),
+                ]),
+            )?
+        } else {
+            build_file
+        };
+        if !files.contains(&build_file) {
+            files.push(build_file);
+        }
+    }
+    if let Some(phase) = frameworks
+        && !files.is_empty()
+    {
+        let mut list = match graph.get(phase, "files") {
+            Some(Value::List(list)) => list.clone(),
+            _ => Vec::new(),
+        };
+        list.extend(files.into_iter().map(Value::Ref));
+        graph.set(phase, "files", Value::List(list));
+    }
+    // Create file references for embedding imported frameworks.
+    for config in 0..ctx.configs.len() {
+        for path in super::linking::embedding_paths(ctx, &plan, config) {
+            if !linking.external.contains_key(&path)
+                && let Some(build_file) =
+                    link_build_file_from_path(graph, embed, linking, target, &path)?
+            {
+                linking.external.insert(path, build_file);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `GetTargetLinkFlagsVar`.
+fn link_flags_var(target: &Target) -> &'static str {
+    if matches!(
+        target.kind,
+        TargetKind::StaticLibrary | TargetKind::ObjectLibrary
+    ) {
+        "OTHER_LIBTOOLFLAGS"
+    } else {
+        "OTHER_LDFLAGS"
+    }
+}
+
+/// `AppendOrAddBuildSetting` with a list value (`AppendBuildSettingAttribute`).
+fn append_setting(attrs: &mut Attributes, key: &str, values: Vec<String>) {
+    let values = values.into_iter().map(Value::Text);
+    let list = match attrs.remove(key) {
+        None => values.collect(),
+        Some(Value::List(mut list)) => {
+            list.extend(values);
+            list
+        }
+        Some(other) => std::iter::once(other).chain(values).collect(),
+    };
+    attrs.insert(key.to_owned(), Value::List(list));
+}
+
+/// `ExpandCFGIntDir`.
+fn expand_cfg_int_dir(text: &str, config: &str) -> String {
+    text.replace("$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)", config)
+        .replace("$(CONFIGURATION)", config)
+}
+
+/// `NameResolvesToFramework`.
+fn name_resolves_to_framework(ctx: &GenCtx, name: &str) -> bool {
+    crate::apple::is_path_to_framework(name)
+        || ctx
+            .target(name)
+            .is_some_and(|target| target.is_framework_on_apple())
+}
+
+/// The include and framework search paths of `CreateBuildSettings`.
+fn search_path_settings(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+    uses_swift: bool,
+    attrs: &mut Attributes,
+) {
+    let includes = if language.is_empty() {
+        Vec::new()
+    } else {
+        flags::include_items(ctx, target, config, language)
+    };
+    let is_system =
+        |dir: &str| flags::is_system_include_directory(ctx, target, config, language, dir);
+    let mut emitted = BTreeSet::from(["/System/Library/Frameworks".to_owned()]);
+    let (mut dirs, mut fdirs, mut sysdirs, mut sysfdirs) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    for (include, _, _) in includes {
+        if name_resolves_to_framework(ctx, &include) {
+            let framework_dir = crate::util::collapse_full_path(&format!("{include}/../"), "");
+            if emitted.insert(framework_dir.clone()) {
+                let path = escape_path(&framework_dir);
+                if is_system(&framework_dir) {
+                    sysfdirs.push(path);
+                } else {
+                    fdirs.push(path);
+                }
+            }
+        } else {
+            let path = escape_path(&include);
+            if is_system(&include) {
+                sysdirs.push(path);
+            } else {
+                dirs.push(path);
+            }
+        }
+    }
+    // Add framework search paths needed for linking.
+    if let Some(info) = link::xcode_link_information(ctx, target, config, language) {
+        for dir in &info.info.framework_paths {
+            if emitted.insert(dir.clone()) {
+                let path = escape_path(dir);
+                if is_system(dir) {
+                    sysfdirs.push(path);
+                } else {
+                    fdirs.push(path);
+                }
+            }
+        }
+    }
+    if !fdirs.is_empty() {
+        attrs.insert("FRAMEWORK_SEARCH_PATHS".to_owned(), scalar_list(fdirs));
+    }
+    if !dirs.is_empty() {
+        if uses_swift {
+            attrs.insert("SWIFT_INCLUDE_PATHS".to_owned(), scalar_list(dirs.clone()));
+        }
+        attrs.insert("HEADER_SEARCH_PATHS".to_owned(), scalar_list(dirs));
+    }
+    if !sysfdirs.is_empty() {
+        attrs.insert(
+            "SYSTEM_FRAMEWORK_SEARCH_PATHS".to_owned(),
+            scalar_list(sysfdirs),
+        );
+    }
+    if !sysdirs.is_empty() {
+        attrs.insert(
+            "SYSTEM_HEADER_SEARCH_PATHS".to_owned(),
+            scalar_list(sysdirs),
+        );
+    }
 }
 
 fn swift_settings(ctx: &GenCtx, target: &Target, config: &str, attrs: &mut Attributes) {
@@ -591,7 +867,9 @@ fn swift_settings(ctx: &GenCtx, target: &Target, config: &str, attrs: &mut Attri
         .map(|(definition, _)| match definition.split_once('=') {
             Some((name, _)) => name.to_owned(),
             None => definition,
-        });
+        })
+        // InheritBuildSettingAttribute(t, "SWIFT_ACTIVE_COMPILATION_CONDITIONS")
+        .chain(["$(inherited)".to_owned()]);
     attrs.insert(
         "SWIFT_ACTIVE_COMPILATION_CONDITIONS".to_owned(),
         scalar_list(conditions),
@@ -655,6 +933,8 @@ struct GeneratedTarget {
     group: Option<Index>,
     product: Option<Index>,
     product_name: String,
+    /// The PBXFrameworksBuildPhase.
+    frameworks: Option<Index>,
 }
 
 /// The setting group of cmGlobalXCodeGenerator::CreateXCodeSourceFile.
@@ -806,14 +1086,30 @@ fn file_sources(
             (_, gt::SourceKind::ExternalObject) => Some(&mut external_objects),
             _ => None,
         };
-        if let Some(files) = build_files {
-            let mut attrs = attributes([("fileRef", Value::Ref(file))]);
-            let settings = source_settings(ctx, target, source, &package);
-            if !settings.is_empty() {
-                attrs.insert("settings".to_owned(), Value::Group(settings));
-            }
-            files.push(graph.add(Kind::BuildFile, "", Some(source.path.clone()), attrs)?);
+        // CreateXCodeSourceFile creates the PBXBuildFile for every common
+        // source, whether or not a build phase lists it.
+        let mut attrs = attributes([("fileRef", Value::Ref(file))]);
+        let settings = source_settings(ctx, target, source, &package);
+        if !settings.is_empty() {
+            attrs.insert("settings".to_owned(), Value::Group(settings));
         }
+        // Utility targets only get file references (CreateUtilityTarget).
+        if build_files.is_some() || native(target) {
+            let build_file = graph.add(Kind::BuildFile, "", Some(source.path.clone()), attrs)?;
+            if let Some(files) = build_files {
+                files.push(build_file);
+            }
+        }
+    }
+    // AddXCodeProjBuildRule: the directory's CMakeLists.txt joins the common
+    // sources once, so it gets a PBXBuildFile too.
+    if native(target) {
+        graph.add(
+            Kind::BuildFile,
+            "",
+            Some(cmakelists.clone()),
+            attributes([("fileRef", Value::Ref(list_ref))]),
+        )?;
     }
     if !headers.is_empty() {
         phases.push(phase(graph, Kind::Headers, "Headers", headers)?);
@@ -875,6 +1171,7 @@ fn add_target(
         ctx.interp.makefiles[target.makefile].binary_dir.as_str()
     });
     let mut phases = Vec::new();
+    let mut frameworks = None;
     let mut product = None;
     let mut product_name = name.to_owned();
     // CreateXCodeTarget: CheckCxxModuleStatus for every configuration; the
@@ -918,12 +1215,9 @@ fn add_target(
             CustomCommandKind::PreLink,
         )?);
         if native(target) {
-            phases.push(phase(
-                graph,
-                Kind::Frameworks,
-                "Frameworks",
-                external_objects,
-            )?);
+            let index = phase(graph, Kind::Frameworks, "Frameworks", external_objects)?;
+            frameworks = Some(index);
+            phases.push(index);
         }
         phases.extend(commands::target_phase(
             graph,
@@ -1053,6 +1347,7 @@ fn add_target(
         group: source_group,
         product,
         product_name,
+        frameworks,
     })
 }
 
@@ -1288,6 +1583,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
     let mut products = Vec::new();
     let mut generated_schemes = false;
     let mut product_of: BTreeMap<String, Index> = BTreeMap::new();
+    let mut frameworks_of: BTreeMap<String, Index> = BTreeMap::new();
     for (target_name, target) in std::iter::once((ALL, None))
         .chain(
             targets
@@ -1321,6 +1617,9 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
             generated_schemes = true;
         }
         groups.extend(target_node.group);
+        if let Some(frameworks) = target_node.frameworks {
+            frameworks_of.insert(target_name.to_owned(), frameworks);
+        }
         if let Some(product) = target_node.product {
             product_of.insert(target_name.to_owned(), product);
         }
@@ -1365,6 +1664,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         resource_children: Vec::new(),
         names: targets.iter().map(|target| target.name.clone()).collect(),
     };
+    let mut linking = LinkBuildFiles::default();
     for target in &targets {
         let mut dependencies = Vec::new();
         if regen {
@@ -1389,6 +1689,16 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
             "dependencies",
             references(dependencies),
         );
+        if native(target) {
+            add_link_build_phase(
+                &mut graph,
+                ctx,
+                &mut embed,
+                &mut linking,
+                target,
+                frameworks_of.get(&target.name).copied(),
+            )?;
+        }
         // AddEmbeddedFrameworks, ...PlugIns, ...AppExtensions,
         // ...ExtensionKitExtensions, ...Resources, ...XPCServices.
         for (phase_name, property, spec, remove_headers, default_path) in EMBED_KINDS {

@@ -25,13 +25,15 @@ pub(in crate::generator) struct LinkInformation {
     pub depends: Vec<String>,
     /// `GetFrameworkPaths`.
     pub framework_paths: Vec<String>,
+    /// `GetFrameworkPathsEmitted`.
+    pub framework_paths_emitted: std::collections::BTreeSet<String>,
     /// `GetXcFrameworkHeaderPaths`.
     pub xcframework_header_paths: Vec<String>,
     /// `GetSharedLibrariesLinked`: target keys.
     pub shared_libraries_linked: Vec<String>,
     /// `GetRuntimeDLLs`: target keys.
     pub runtime_dlls: Vec<String>,
-    linker_search_path: OrderDirectories,
+    pub(super) linker_search_path: OrderDirectories,
     runtime_search_path: OrderDirectories,
     /// Only with a `-rpath-link` style flag.
     dependent_search_path: Option<OrderDirectories>,
@@ -68,6 +70,18 @@ impl LinkItem {
             feature: None,
             backtrace: backtrace.to_vec(),
         }
+    }
+
+    /// `GetFeatureName`: empty without a feature.
+    pub(crate) fn feature_name(&self) -> &str {
+        self.feature
+            .as_ref()
+            .map_or("", |feature| feature.name.as_str())
+    }
+
+    /// `HasFeature`.
+    pub(crate) fn has_feature(&self) -> bool {
+        self.feature.is_some()
     }
 
     /// `GetFormattedItem`.
@@ -183,6 +197,8 @@ pub(super) fn compute(query: &Query<'_, '_>, head: &Target) -> Option<LinkInform
     };
     builder.set_type(end);
     builder.add_implicit();
+    builder.info.framework_paths_emitted =
+        builder.framework_paths_emitted.iter().cloned().collect();
     add_external_object_targets(query, head);
     super::super::compatible::check_declarations(
         query.ctx,
@@ -720,6 +736,8 @@ struct Builder<'a, 'q, 'i> {
     shared_dependencies: SharedDependencies,
     implicit_libraries: HashSet<String>,
     framework_paths_emitted: HashSet<String>,
+    /// `GlobalGenerator->IsXcode()`.
+    xcode: bool,
 }
 
 impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
@@ -874,6 +892,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
                 items: Vec::new(),
                 depends: Vec::new(),
                 framework_paths: Vec::new(),
+                framework_paths_emitted: std::collections::BTreeSet::new(),
                 xcframework_header_paths: Vec::new(),
                 shared_libraries_linked: Vec::new(),
                 runtime_dlls: Vec::new(),
@@ -916,6 +935,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             shared_dependencies,
             implicit_libraries,
             framework_paths_emitted,
+            xcode: query.ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode"),
         }
     }
 
@@ -1087,6 +1107,10 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
                 LinkItem::new(entry.item.text.to_string(), &entry.item.backtrace),
                 target,
             );
+        } else if self.xcode && !imported_xcframework_path(target, query.config).is_empty() {
+            let path = imported_xcframework_path(target, query.config);
+            let item = self.path_item(&path, entry, "__CMAKE_LINK_XCFRAMEWORK");
+            self.push_target(item, target);
         } else {
             let lib = query
                 .generator
@@ -1314,6 +1338,18 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         if !framework.directory.is_empty() {
             self.add_framework_path(&framework.directory);
         }
+        if self.xcode {
+            let item = if imported_folder {
+                if entry.item.feature.as_ref() == DEFAULT {
+                    self.add_library_feature("FRAMEWORK");
+                }
+                self.path_item(path, entry, "FRAMEWORK")
+            } else {
+                self.path_item(path, entry, "__CMAKE_LINK_FRAMEWORK")
+            };
+            self.push_target(item, target);
+            return;
+        }
         let item = if entry.item.feature.ends_with("FRAMEWORK") {
             self.path_item_unbacktraced(&framework.link_name(), entry, "")
         } else if entry.item.feature.as_ref() == DEFAULT && imported_folder {
@@ -1418,7 +1454,14 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             // Ensure the FRAMEWORK feature is loaded.
             self.add_library_feature("FRAMEWORK");
         }
-        let item = self.path_item_unbacktraced(&framework.link_name(), entry, "FRAMEWORK");
+        // Xcode handles the framework path itself once it is in the "Link
+        // Binary With Libraries" build phase.
+        let value = if self.xcode {
+            name.to_string()
+        } else {
+            framework.link_name()
+        };
+        let item = self.path_item_unbacktraced(&value, entry, "FRAMEWORK");
         self.push_item(item);
     }
 
@@ -1447,6 +1490,12 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         let Some(library) = self.select_xcframework(&entry.item.text, &entry.item.backtrace) else {
             return;
         };
+        if self.xcode {
+            let item =
+                self.path_item_unbacktraced(&entry.item.text, entry, "__CMAKE_LINK_XCFRAMEWORK");
+            self.push_item(item);
+            return;
+        }
         let mut item = Item::new(library.path, None, DEFAULT);
         item.backtrace = entry.item.backtrace.clone();
         let entry = Entry {
@@ -1730,7 +1779,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
 
 impl LinkInformation {
     /// `GetRPath`.
-    fn rpath(&self, reporter: &Reporter<'_, '_, '_>, for_install: bool) -> Vec<String> {
+    pub(super) fn rpath(&self, reporter: &Reporter<'_, '_, '_>, for_install: bool) -> Vec<String> {
         let (query, head) = (reporter.query, reporter.target);
         let var = |name: &str| query.var(head, name);
         let on_var = |name: &str| is_on(&var(name));

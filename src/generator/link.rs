@@ -129,27 +129,38 @@ pub(crate) fn link_depends(
     information::link_depends(&query, target)
 }
 
-/// Xcode runs link rules from the source directory and expands build settings
-/// in the full artifact paths passed to OTHER_LDFLAGS.
-pub(crate) fn xcode_link_line(
+/// The `cmComputeLinkInformation` of `target` as the Xcode generator's
+/// `AddDependAndLinkInformation` and `CreateBuildSettings` read it.
+pub(in crate::generator) struct XcodeLinkInformation {
+    pub info: Rc<information::LinkInformation>,
+    /// `GetDirectories`.
+    pub directories: Vec<String>,
+    /// `GetRPath(runtimeDirs, false)`.
+    pub rpath: Vec<String>,
+    /// `GetLinkLanguage`.
+    pub language: String,
+}
+
+pub(in crate::generator) fn xcode_link_information(
     ctx: &GenCtx,
     target: &Target,
     config: &str,
     language: &str,
-) -> (LinkLine, Vec<String>) {
-    let query = Query {
-        base_computer: true,
-        xcode_build_settings: true,
-        ..Query::new(ctx, config, language)
+) -> Option<XcodeLinkInformation> {
+    let query = Query::new(ctx, config, language);
+    let info = link_information(ctx, target, config, language)?;
+    let reporter = directories::Reporter {
+        query: &query,
+        target,
     };
-    link_information(ctx, target, config, language)
-        .map(|info| {
-            (
-                information::line(&query, target, &info),
-                info.framework_paths.clone(),
-            )
-        })
-        .unwrap_or_default()
+    let directories = info.linker_search_path.ordered(&reporter).to_vec();
+    let rpath = info.rpath(&reporter, false);
+    Some(XcodeLinkInformation {
+        info,
+        directories,
+        rpath,
+        language: language.to_owned(),
+    })
 }
 
 pub fn link_line(ctx: &GenCtx, target: &Target, config: &str, language: &str) -> LinkLine {
