@@ -1436,8 +1436,14 @@ fn add_target(
             target,
             source_commands,
         )?);
-        let (group, external_objects) =
-            file_sources(graph, ctx, target, &mut phases, &mut file_refs)?;
+        // CreateGroups and CreateUtilityTarget give ZERO_CHECK no sources.
+        let check_target = target.generator_provided && target.name == ZERO;
+        let (group, external_objects) = if check_target {
+            (None, Vec::new())
+        } else {
+            let (group, objects) = file_sources(graph, ctx, target, &mut phases, &mut file_refs)?;
+            (Some(group), objects)
+        };
         phases.extend(commands::target_phase(
             graph,
             ctx,
@@ -1455,7 +1461,7 @@ fn add_target(
             target,
             CustomCommandKind::PostBuild,
         )?);
-        Some(group)
+        group
     } else {
         None
     };
