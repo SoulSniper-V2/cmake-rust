@@ -37,7 +37,7 @@ compile_commands.json, AutogenInfo.json, AutoRcc_*_Info.json, *DependInfo.json, 
 TargetDirectories.txt, Labels.json/Labels.txt, InstallScripts.json, Android.mk-style `*.mk` exports, every file under
 CMakeFiles/Export/ (install-tree export files), and extra generator project
 files (*.cbp, *.workspace, *.project, .project, .cproject, .kateproject*,
-*.sublime-project, .settings/*).
+*.sublime-project, .settings/*), and Xcode project, scheme and workspace files.
 
 Usage: scripts/projdiff.py [--candidate PATH] [--oracle PATH] [--generator NAME] [-j N] [-v] [--keep DIR] [cases...]
 """
@@ -206,6 +206,112 @@ def sort_makefile2_target_depends(text):
     return "\n".join(out)
 
 
+# cmGlobalXCodeGenerator::GetObjectId hashes keyed objects and uses CFUUIDCreate
+# for unkeyed ones. Identify the random IDs by configuring Kitware twice at
+# the same path. SortXCodeObjects also orders each section by those IDs.
+PBX_ID = re.compile(r"\b[0-9A-F]{24}\b")
+PBX_RECORD = re.compile(r"^\t\t([0-9A-F]{24}) (?:/\*.*?\*/ )?= \{", re.M)
+PBX_SECTION = re.compile(r"(^/\* Begin [^\n]+ section \*/\n)(.*?)(?=^/\* End )", re.M | re.S)
+PBX_ROOT = re.compile(r"^\trootObject = ([0-9A-F]{24})\b", re.M)
+
+
+def pbx_records(section):
+    locations = list(PBX_RECORD.finditer(section))
+    for index, location in enumerate(locations):
+        end = locations[index + 1].start() if index + 1 < len(locations) else len(section)
+        yield location[1], section[location.start():end]
+
+
+def pbx_ids(text):
+    return {match[1] for match in PBX_RECORD.finditer(text)}
+
+
+def normalize_pbx(text, stable):
+    records = {
+        identifier: contents
+        for section in PBX_SECTION.finditer(text)
+        for identifier, contents in pbx_records(section[2])
+    }
+    root = PBX_ROOT.search(text)
+    if root is None or root[1] not in records or len(records) != len(pbx_ids(text)):
+        return text, {}
+
+    # Assign numbers by first reference from the project object. Attribute
+    # order and reference order are preserved in each record.
+    ids, visited = {}, set()
+
+    def visit(identifier):
+        todo = [identifier]
+        while todo:
+            current = todo.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            if current not in stable:
+                ids[current] = f"<UUID{len(ids):05}>"
+            todo.extend(reversed([
+                value for value in PBX_ID.findall(records[current])
+                if value in records and value != current
+            ]))
+
+    visit(root[1])
+
+    def replace_id(match):
+        return ids.get(match[0], match[0])
+
+    # Unreferenced objects can appear in the file. Match them by their
+    # attributes and by the references already reached from the project.
+    def unreferenced_key(identifier):
+        return PBX_ID.sub(lambda m: ids.get(m[0], "<UUID>") if m[0] in records
+                          and m[0] not in stable else m[0], records[identifier])
+
+    for identifier in sorted(records.keys() - visited, key=unreferenced_key):
+        visit(identifier)
+
+    def replace_section(match):
+        section = match[2]
+        first = PBX_RECORD.search(section)
+        if first is None:
+            return match[0]
+        ordered = sorted(pbx_records(section), key=lambda pair: ids.get(pair[0], pair[0]))
+        return match[1] + section[:first.start()] + "".join(
+            PBX_ID.sub(replace_id, record) for _, record in ordered
+        )
+
+    normalized = PBX_SECTION.sub(replace_section, text)
+    normalized = PBX_ROOT.sub(lambda match: PBX_ID.sub(replace_id, match[0]), normalized)
+    return normalized, ids
+
+
+def normalize_xcode_trees(oracle, repeat, candidate):
+    for key, expected in list(oracle.items()):
+        if not key.endswith(".xcodeproj/project.pbxproj") or key not in repeat:
+            continue
+        stable = pbx_ids(expected) & pbx_ids(repeat[key])
+        for side in (oracle, candidate):
+            if key not in side:
+                continue
+            side[key], ids = normalize_pbx(side[key], stable)
+            project = key.removesuffix("/project.pbxproj")
+            for path, text in list(side.items()):
+                if path.startswith(project + "/") and path.endswith(".xcscheme"):
+                    side[path] = re.sub(
+                        r'(?<=BlueprintIdentifier = ")[0-9A-F]{24}(?=")',
+                        lambda match: ids.get(match[0], match[0]), text,
+                    )
+                elif path == "file:CMakeCache.txt":
+                    side[path] = re.sub(
+                        r"(?m)(^.+_GUID_CMAKE:INTERNAL=)([0-9A-F]{24})$",
+                        lambda match: match[1] + ids.get(match[2], match[2]), text,
+                    )
+
+
+def xcode_tree_file(key):
+    return (".xcodeproj/" in key or ".xcworkspace/" in key) and key.endswith(
+        ("project.pbxproj", ".xcscheme", ".xcworkspacedata", ".xcsettings")
+    )
+
+
 def produced_files(build):
     return "\n".join(sorted(p.relative_to(build).as_posix() for p in build.rglob("*")
                              if p.is_file() and "CMakeFiles" not in p.parts and not p.name.startswith(".ninja")))
@@ -302,7 +408,7 @@ def run_rebuild_scenarios(result, case, generator, build, env, work, src):
     record_build(result, "rebuild.final-noop", proc, build)
 
 
-def run_side(binary, case, work, oracle):
+def run_side(binary, case, work, oracle, *, configure_only=False):
     src = work / "src"
     shutil.copytree(case, src, symlinks=True)
     build = work / "build"
@@ -378,7 +484,7 @@ def run_side(binary, case, work, oracle):
             if key.startswith("target-"):
                 text = sort_fileapi_dependencies(text)
             result[f"fileapi:{key}"] = re.sub(r'"jsonFile" ?: "[^"]*"', '"jsonFile" : "<HASH>"', text)
-    if (case / "build.txt").exists() and proc.returncode == 0:
+    if not configure_only and (case / "build.txt").exists() and proc.returncode == 0:
         b = run_build(generator, build, env, work)
         result["build.exit"] = str(b.returncode)
         result["build.outputs"] = produced_files(build)
@@ -401,7 +507,7 @@ def run_side(binary, case, work, oracle):
                                   "CXX_build_database.json")
                         or path.suffix in (".ddi", ".modmap") or scan_dep):
                     result[f"file:{path.relative_to(build)}"] = path.read_text()
-    if (case / "ctest.txt").exists() and proc.returncode == 0:
+    if not configure_only and (case / "ctest.txt").exists() and proc.returncode == 0:
         ctest_args = ["-C", "Debug"] if generator == "Xcode" else []
         ctest_args.extend(line for line in (case / "ctest.txt").read_text().splitlines() if line.strip())
         t = subprocess.run([str(oracle.parent / "ctest"), "--test-dir", str(build), *ctest_args], cwd=work, env=env,
@@ -463,6 +569,24 @@ def main():
     tops = [case for case in tops if case not in skipped]
 
     def one(case):
+        generator_file = case / "generator.txt"
+        generator = generator_file.read_text().strip() if generator_file.exists() else args.generator
+        if generator == "Xcode":
+            # Keyed PBX IDs hash source and build paths. Configure each side
+            # at the identical real path to preserve those IDs verbatim.
+            with tempfile.TemporaryDirectory(prefix="projdiff-xcode-") as directory:
+                work = Path(directory).resolve() / "case"
+                expected = run_side(oracle, case, work, oracle)
+                if any(xcode_tree_file(key) for key in expected):
+                    shutil.rmtree(work)
+                    repeat = run_side(oracle, case, work, oracle, configure_only=True)
+                else:
+                    repeat = {}
+                shutil.rmtree(work)
+                actual = run_side(args.candidate.resolve(), case, work, oracle)
+                normalize_xcode_trees(expected, repeat, actual)
+                return case, expected, actual
+
         # Equal-length prefixes keep path-derived output comparable; no dots,
         # so a random suffix cannot spell "<name>.c.o" for cases that regex
         # over compiler output (try_compile/try_run_output_variable).
@@ -473,12 +597,15 @@ def main():
             # Normalize work dirs to the same placeholder already.
             return case, expected, actual
 
-    failures = 0
+    failures = tree_count = tree_passes = 0
     with concurrent.futures.ThreadPoolExecutor(args.j) as pool:
         for case, expected, actual in pool.map(one, tops):
             name = case.relative_to(ROOT) if case.is_relative_to(ROOT) else case
             keys = sorted(set(expected) | set(actual))
             bad = [k for k in keys if expected.get(k) != actual.get(k)]
+            if any(xcode_tree_file(key) for key in expected):
+                tree_count += 1
+                tree_passes += not any(xcode_tree_file(key) for key in bad)
             if not bad:
                 print(f"PASS {name}")
                 continue
@@ -493,6 +620,8 @@ def main():
                     for line in list(diff)[:40]:
                         print("    " + line)
     suffix = f", {len(skipped)} skipped" if skipped else ""
+    if tree_count:
+        print(f"Xcode trees: {tree_passes}/{tree_count} matched")
     print(f"{len(tops) - failures}/{len(tops)} passed{suffix}")
     shutil.rmtree(stage.parent, ignore_errors=True)
     return 1 if failures else 0

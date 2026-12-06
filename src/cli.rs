@@ -82,8 +82,13 @@ pub fn main() -> i32 {
             if let Some(config) = config {
                 #[cfg(windows)]
                 println!("{}", config.replace('/', "\\"));
+                // cmakemain passes GetCMakeConfigDirectory through
+                // kwsys::SystemTools::ConvertToOutputPath.
                 #[cfg(not(windows))]
-                println!("{config}");
+                println!(
+                    "{}",
+                    crate::commands::sysinfo::convert_to_unix_output_path(&config)
+                );
             } else {
                 println!();
             }

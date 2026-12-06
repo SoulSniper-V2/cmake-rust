@@ -24,21 +24,21 @@ pub struct Policy {
 pub const LOGICAL_PATH: Policy = Policy {
     symlinks: Symlinks::Lazy,
     existence_required: false,
-    actual_case: cfg!(windows),
+    actual_case: cfg!(any(windows, target_os = "macos")),
 };
 /// `Policies::RealPath` (ported with the full policy set; unused so far).
 #[allow(dead_code)]
 pub const REAL_PATH: Policy = Policy {
     symlinks: Symlinks::Eager,
     existence_required: true,
-    actual_case: cfg!(windows),
+    actual_case: cfg!(any(windows, target_os = "macos")),
 };
 /// `Policies::CasePath`.
 #[allow(dead_code)]
 pub const CASE_PATH: Policy = Policy {
     symlinks: Symlinks::None,
     existence_required: false,
-    actual_case: cfg!(windows),
+    actual_case: cfg!(any(windows, target_os = "macos")),
 };
 /// `Policies::NaivePath` (and `CasePath` off Windows and macOS).
 #[allow(dead_code)]
@@ -159,6 +159,44 @@ fn read_name(path: &str) -> Result<String, i32> {
         }
     }
     Err(libc::ENOENT)
+}
+
+/// `ReadNameOnDisk` on Darwin asks the kernel for the on-disk spelling.
+#[cfg(target_os = "macos")]
+fn read_name(path: &str) -> Result<String, i32> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
+
+    let errno = |error: std::io::Error| error.raw_os_error().unwrap_or(libc::ENOENT);
+    let metadata = std::fs::symlink_metadata(crate::bytes::path(path)).map_err(errno)?;
+    if !metadata.is_dir() && metadata.nlink() >= 2 {
+        // F_GETPATH can choose another name for a multiply linked inode.
+        let (parent, leaf) = path.rsplit_once('/').ok_or(libc::ENOENT)?;
+        let parent = if parent.is_empty() { "/" } else { parent };
+        for entry in std::fs::read_dir(crate::bytes::path(parent)).map_err(errno)? {
+            let name = crate::bytes::decode_os(&entry.map_err(errno)?.file_name());
+            if name.eq_ignore_ascii_case(leaf) {
+                return Ok(name);
+            }
+        }
+        return Err(libc::ENOENT);
+    }
+    let path = std::ffi::CString::new(crate::bytes::encode(path)).map_err(|_| libc::EINVAL)?;
+    // SAFETY: path is NUL-terminated, and O_SYMLINK opens the link itself.
+    let fd = unsafe { libc::open(path.as_ptr(), libc::O_SYMLINK | libc::O_RDONLY) };
+    if fd < 0 {
+        return Err(errno(std::io::Error::last_os_error()));
+    }
+    // SAFETY: a successful open returned a newly owned descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let mut raw = [0u8; libc::MAXPATHLEN as usize + 1];
+    // SAFETY: the descriptor is live and the output buffer holds MAXPATHLEN
+    // bytes plus a terminating NUL.
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETPATH, raw.as_mut_ptr()) } < 0 {
+        return Err(errno(std::io::Error::last_os_error()));
+    }
+    let value = std::ffi::CStr::from_bytes_until_nul(&raw).map_err(|_| libc::EIO)?;
+    Ok(crate::util::filename_name(&crate::bytes::decode(value.to_bytes())).to_owned())
 }
 
 impl Impl {
@@ -312,7 +350,7 @@ impl Impl {
         }
         #[allow(unused_mut)]
         let mut exists = false;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.policy.actual_case {
             let path = self.p[..next_slash].to_owned();
             match read_name(&path) {

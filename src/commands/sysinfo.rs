@@ -575,7 +575,7 @@ pub(crate) fn instrumentation_static_info() -> serde_json::Value {
 
 impl HostInformation {
     #[cfg(unix)]
-    fn read() -> Self {
+    fn read_uname() -> Self {
         let mut info = Self::default();
         // SAFETY: uname writes a complete utsname on success. Its fields
         // are NUL-terminated arrays under the POSIX contract.
@@ -599,6 +599,12 @@ impl HostInformation {
                 }
             }
         }
+        info
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn read() -> Self {
+        let mut info = Self::read_uname();
         let cpus = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
         let mut packages = BTreeMap::new();
         for section in cpus.split("\n\n") {
@@ -639,6 +645,84 @@ impl HostInformation {
                 info.memory.insert(key.into(), value);
             }
         }
+        info
+    }
+
+    /// kwsys `SystemInformationImplementation::QueryOSInformation` and
+    /// `ParseSysCtl`, using the kernel values rather than Linux procfs.
+    #[cfg(target_os = "macos")]
+    fn read() -> Self {
+        let mut info = Self::read_uname();
+        for (key, option) in [
+            ("OS_NAME", "-productName"),
+            ("OS_RELEASE", "-productVersion"),
+            ("OS_VERSION", "-buildVersion"),
+        ] {
+            let version = Command::new("sw_vers")
+                .arg(option)
+                .output()
+                .map(|output| crate::bytes::decode(&output.stdout).replace(['\r', '\n'], ""))
+                .unwrap_or_default();
+            info.os.insert(key, version);
+        }
+
+        info.logical = mac_sysctl_i32(c"hw.logicalcpu").unwrap_or(1) as usize;
+        info.physical = mac_sysctl_i32(c"hw.physicalcpu").unwrap_or(1) as usize;
+        let brand = mac_sysctl_string(c"machdep.cpu.brand_string");
+        info.cpu.insert("model name".into(), brand.clone());
+        info.cpu.insert("extended processor name".into(), brand);
+        let frequency = mac_sysctl_i64(c"hw.cpufrequency").unwrap_or_default() as f32 / 1_000_000.0;
+        info.cpu.insert("cpu MHz".into(), frequency.to_string());
+        if let Some(family) = mac_sysctl_i32(c"machdep.cpu.family") {
+            info.cpu.insert("cpu family".into(), family.to_string());
+            info.cpu
+                .insert("vendor_id".into(), mac_sysctl_string(c"machdep.cpu.vendor"));
+            info.cpu.insert(
+                "model".into(),
+                mac_sysctl_i32(c"machdep.cpu.model")
+                    .unwrap_or_default()
+                    .to_string(),
+            );
+            let features = mac_sysctl_string(c"machdep.cpu.features");
+            let flags = features
+                .split_ascii_whitespace()
+                .filter(|flag| {
+                    matches!(
+                        *flag,
+                        "FPU" | "TSC" | "MMX" | "SSE" | "SSE2" | "APIC" | "CMOV" | "MTRR" | "ACPI"
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_ascii_lowercase();
+            info.cpu.insert("flags".into(), flags);
+        } else {
+            let machine = mac_sysctl_string(c"hw.machine");
+            if machine.contains("arm64") {
+                info.cpu.insert("vendor_id".into(), "Apple".into());
+                if mac_sysctl_i32(c"hw.optional.floatingpoint").is_some_and(|fpu| fpu != 0) {
+                    info.cpu.insert("flags".into(), "fpu".into());
+                }
+            } else if machine.contains("Power") {
+                info.cpu.insert("vendor_id".into(), "IBM".into());
+                info.cpu.insert(
+                    "cpu family".into(),
+                    mac_sysctl_i32(c"hw.cputype")
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+                info.cpu.insert(
+                    "model".into(),
+                    mac_sysctl_i32(c"hw.cpusubtype")
+                        .unwrap_or_default()
+                        .to_string(),
+                );
+            }
+        }
+
+        let total = mac_sysctl_i64(c"hw.memsize").unwrap_or_default() as u64;
+        info.memory.insert("MemTotal".into(), total / 1024);
+        mac_memory(&mut info.memory);
         info
     }
 
@@ -819,6 +903,92 @@ impl HostInformation {
             _ => return cpu("model name").to_owned(),
         }
         .into()
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn mac_sysctl(name: &std::ffi::CStr, buffer: &mut [u8]) -> Option<usize> {
+    let mut length = buffer.len();
+    // SAFETY: the name is NUL-terminated and the writable buffer has length
+    // bytes. Null newp and zero newlen make this a read-only query.
+    let status = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (status == 0 && length <= buffer.len()).then_some(length)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_sysctl_i32(name: &std::ffi::CStr) -> Option<i32> {
+    let mut value = [0; 4];
+    (mac_sysctl(name, &mut value)? == value.len()).then(|| i32::from_ne_bytes(value))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_sysctl_i64(name: &std::ffi::CStr) -> Option<i64> {
+    let mut value = [0; 8];
+    (mac_sysctl(name, &mut value)? == value.len()).then(|| i64::from_ne_bytes(value))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_sysctl_string(name: &std::ffi::CStr) -> String {
+    let mut value = [0; 4096];
+    let Some(length) = mac_sysctl(name, &mut value) else {
+        return String::new();
+    };
+    let bytes = &value[..length];
+    crate::bytes::decode(bytes.strip_suffix(&[0]).unwrap_or(bytes))
+}
+
+#[cfg(target_os = "macos")]
+fn mac_memory(memory: &mut BTreeMap<String, u64>) {
+    let mut stats = std::mem::MaybeUninit::<libc::vm_statistics_data_t>::uninit();
+    let mut count = (std::mem::size_of::<libc::vm_statistics_data_t>()
+        / std::mem::size_of::<libc::integer_t>())
+        as libc::mach_msg_type_number_t;
+    // SAFETY: count describes the stats buffer in integer_t words.
+    let status = unsafe {
+        libc::host_statistics(
+            libc::mach_host_self(),
+            libc::HOST_VM_INFO,
+            stats.as_mut_ptr().cast(),
+            &mut count,
+        )
+    };
+    if status == libc::KERN_SUCCESS
+        && let Some(pagesize) = mac_sysctl_i64(c"hw.pagesize")
+    {
+        // SAFETY: host_statistics succeeded and initialized the page counts.
+        let stats = unsafe { stats.assume_init() };
+        let available =
+            (u64::from(stats.free_count) + u64::from(stats.inactive_count)) * pagesize as u64;
+        memory.insert("MemFree".into(), available / 1024);
+    }
+
+    let mut mib = [libc::CTL_VM, libc::VM_SWAPUSAGE];
+    let mut usage = std::mem::MaybeUninit::<libc::xsw_usage>::uninit();
+    let mut length = std::mem::size_of::<libc::xsw_usage>();
+    // SAFETY: both buffers have the sizes supplied to sysctl.
+    let status = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            usage.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if status == 0 && length == std::mem::size_of::<libc::xsw_usage>() {
+        // SAFETY: sysctl successfully returned the complete xsw_usage value.
+        let usage = unsafe { usage.assume_init() };
+        memory.insert("SwapTotal".into(), usage.xsu_total / 1024);
+        memory.insert("SwapFree".into(), usage.xsu_avail / 1024);
     }
 }
 

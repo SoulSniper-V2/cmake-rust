@@ -910,9 +910,12 @@ fn add_target(
             )
             .unwrap();
         }
+        // CreateRunScriptBuildPhase keys utility commands by the target name
+        // and the generated source carrying the command.
+        let key = format!("{name}:{output}.rule");
         phases.push(shell_phase(
             graph,
-            &output,
+            &key,
             Some(&title),
             script,
             Vec::new(),
