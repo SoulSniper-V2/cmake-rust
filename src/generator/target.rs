@@ -1705,11 +1705,10 @@ fn resolve_source(
     let is_generated = sf.is_some_and(|sf| sf.generated)
         || is_on_opt(sf.and_then(|sf| sf.props.get("GENERATED")))
         || is_on_opt(property(source, "GENERATED").as_deref());
-    // cmSourceFile::FindFullPathFailed belongs to the cmSourceFile.
-    let key = sf.map_or_else(
-        || format!("{makefile}:{source}"),
-        |sf| format!("{:p}", std::ptr::from_ref(sf)),
-    );
+    // cmSourceFile::FindFullPathFailed belongs to the cmSourceFile, which
+    // its directory and location identify (the stored source list can grow
+    // and move while generator targets are added).
+    let key = source_failure_key(makefile, &location);
     find_full_path(
         ctx,
         makefile,
@@ -1721,6 +1720,10 @@ fn resolve_source(
     )
 }
 
+fn source_failure_key(makefile: usize, location: &crate::state::SourceFileLocation) -> String {
+    format!("{makefile}:{}:{}", location.directory, location.name)
+}
+
 /// `cmSourceFile::ResolveFullPath` for a source file stored in directory
 /// `makefile` (`cmMakefile::GetSourceFiles`): its full path, or "" after
 /// reporting it missing in the directory's context.
@@ -1730,7 +1733,7 @@ pub(crate) fn resolve_stored_source(
     sf: &crate::state::SourceFile,
 ) -> String {
     let is_generated = sf.generated || is_on_opt(sf.props.get("GENERATED"));
-    let key = format!("{:p}", std::ptr::from_ref(sf));
+    let key = source_failure_key(makefile, &sf.location);
     find_full_path(
         ctx,
         makefile,

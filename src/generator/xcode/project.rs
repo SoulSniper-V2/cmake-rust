@@ -1809,9 +1809,10 @@ pub(crate) fn add_extra_targets(interp: &mut Interp) {
         }
         // Make ALL_BUILD depend on the targets the project builds by
         // default, and every target on ZERO_CHECK.
-        let decisions: Vec<(String, String, bool)> = {
+        let (decisions, diagnostics) = {
             let ctx = GenCtx::new(interp);
-            dirs.iter()
+            let decisions: Vec<(String, String, bool)> = dirs
+                .iter()
                 .flat_map(|&dir| ctx.interp.makefiles[dir].targets.clone())
                 .filter_map(|key| {
                     let target = ctx.interp.ext.targets.get(&key)?;
@@ -1823,8 +1824,11 @@ pub(crate) fn add_extra_targets(interp: &mut Interp) {
                         )
                     })
                 })
-                .collect()
+                .collect();
+            let diagnostics = std::mem::take(&mut *ctx.errors.borrow_mut());
+            (decisions, diagnostics)
         };
+        super::super::issue_diagnostics(interp, diagnostics);
         for (key, name, excluded) in decisions {
             if regenerate
                 && name != ZERO
