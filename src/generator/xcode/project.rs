@@ -435,10 +435,10 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
                 }
             }
         }
-        search_path_settings(&ctx, target, config, &language, uses_swift, &mut attrs);
         let link_flags = flags::link_flag_vars(&ctx, target, config, &language);
         let mut extra = link_flags.flags;
         flags::append(&mut extra, &link_flags.link_flags);
+        search_path_settings(&ctx, target, config, &language, uses_swift, &mut attrs);
         if target.kind == TargetKind::SharedLibrary {
             let library = gt::names(&ctx, target, config);
             if !target.is_framework_on_apple() && library.real != library.output {

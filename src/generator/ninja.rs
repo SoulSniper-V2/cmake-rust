@@ -3639,25 +3639,7 @@ impl<'a> NinjaGenerator<'a> {
         // `EntriesProcessing` constructor in cmComputeLinkDepends::Compute:
         // the CMP0156 warning is emitted by the first GetLinkInformation
         // for each target, in target generation order.
-        if target
-            .policies
-            .get(crate::policy::index_of("CMP0156").unwrap())
-            == Some(crate::policy::PolicyStatus::Warn)
-            && !self.ctx.interp.in_try_compile
-            && self.ctx.interp.policy_optional_warning(
-                self.ctx
-                    .var(target.makefile, "CMAKE_POLICY_WARNING_CMP0156")
-                    .as_deref(),
-            )
-        {
-            self.ctx.warning(
-                target.backtrace.clone(),
-                format!(
-                    "{}\nSince the policy is not set, legacy libraries de-duplication strategy will be applied.",
-                    crate::policy::policy_warning(crate::policy::index_of("CMP0156").unwrap())
-                ),
-            );
-        }
+        super::link::information::entries_processing_warnings(&self.ctx, target);
         let sources = gt::sources(&self.ctx, target, &config);
         // WriteLanguagesRules: compile rules for every object language.
         let mut languages: Vec<String> = Vec::new();

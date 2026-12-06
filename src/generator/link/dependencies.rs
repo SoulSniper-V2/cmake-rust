@@ -491,6 +491,8 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             .iter()
             .map(|&index| self.entries[index].clone())
             .collect::<Vec<_>>();
+        // FinalLinkOrder, before EntriesProcessing de-duplicates it.
+        let final_link_order = schedule.output.clone();
         let order = self.dedup(schedule.output, member_groups.into_keys().collect());
         for &index in &order {
             let entry = &self.entries[index];
@@ -509,7 +511,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
         if is_on(&self.query.var(self.head, "CMAKE_LINK_DEPENDS_DEBUG_MODE"))
             || on(self.head, "LINK_DEPENDS_DEBUG_MODE")
         {
-            self.display_debug(&components, &order, &result);
+            self.display_debug(&components, &final_link_order, &result);
         }
         result
     }
@@ -518,7 +520,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
     /// OrderedEntries,FinalEntries}` — the `LINK_DEPENDS_DEBUG_MODE` dump.
     fn display_debug(&self, components: &Components, order: &[usize], result: &[Entry<'i>]) {
         eprintln!(
-            "-------------------------------------------------------------------------------"
+            "------------------------------------------------------------------------------"
         );
         eprintln!(
             "Link dependency analysis for target {}, config {}",
@@ -531,18 +533,50 @@ impl<'i> LinkGraph<'_, '_, 'i> {
         );
         {
             use std::fmt::Write as _;
+            // DisplayConstraintGraph: cmWrap("  item ", nl, " must follow
+            // it", "\n") and a newline per item, then one more.
             let mut graph = String::new();
             for (index, edges) in self.edges.iter().enumerate() {
                 let _ = writeln!(graph, "item {index} is [{}]", self.entries[index].item.text);
-                if !edges.is_empty() {
-                    let _ = write!(graph, "  item");
-                    for edge in edges {
-                        let _ = write!(graph, " {edge}");
-                    }
-                    let _ = writeln!(graph, " must follow it\n");
-                }
+                let wrapped: Vec<String> = edges
+                    .iter()
+                    .map(|edge| format!("  item {edge} must follow it"))
+                    .collect();
+                let _ = writeln!(graph, "{}", wrapped.join("\n"));
             }
-            eprint!("{graph}");
+            eprintln!("{graph}");
+        }
+        // OrderLinkEntries: a DFS from every component, in reverse, assigns
+        // the topological order ids.
+        let count = components.members.len();
+        let mut visited = vec![false; count];
+        let mut topo = vec![count; count];
+        let mut next_id = count;
+        fn visit(
+            component: usize,
+            edges: &[Vec<usize>],
+            visited: &mut [bool],
+            topo: &mut [usize],
+            next_id: &mut usize,
+        ) {
+            if visited[component] {
+                return;
+            }
+            visited[component] = true;
+            for &edge in edges[component].iter().rev() {
+                visit(edge, edges, visited, topo, next_id);
+            }
+            *next_id -= 1;
+            topo[component] = *next_id;
+        }
+        for component in (0..count).rev() {
+            visit(
+                component,
+                &components.edges,
+                &mut visited,
+                &mut topo,
+                &mut next_id,
+            );
         }
         eprintln!("The strongly connected components are:");
         for (component, members) in components.members.iter().enumerate() {
@@ -553,10 +587,7 @@ impl<'i> LinkGraph<'_, '_, 'i> {
             for &edge in &components.edges[component] {
                 eprintln!("  followed by Component ({edge})");
             }
-            eprintln!(
-                "  topo order index {}",
-                components.members.len() - 1 - component
-            );
+            eprintln!("  topo order index {}", topo[component]);
         }
         eprintln!();
         eprintln!("target [{}] link dependency ordering:", self.head.name);

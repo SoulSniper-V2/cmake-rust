@@ -152,6 +152,43 @@ pub(in crate::generator) fn link_information(
     computed
 }
 
+/// The policy warnings of the `EntriesProcessing` constructor in
+/// `cmComputeLinkDepends::Compute`: CMP0156, or CMP0179 under CMP0156 NEW.
+pub(in crate::generator) fn entries_processing_warnings(ctx: &GenCtx, head: &Target) {
+    use crate::policy::{PolicyStatus, index_of, policy_warning};
+    let status = |id: &str| head.policies.get(index_of(id).unwrap());
+    let enabled = |id: &str| {
+        !ctx.interp.in_try_compile
+            && ctx.interp.policy_optional_warning(
+                ctx.var(head.makefile, &format!("CMAKE_POLICY_WARNING_{id}"))
+                    .as_deref(),
+            )
+    };
+    match status("CMP0156") {
+        Some(PolicyStatus::New) => {
+            if status("CMP0179") == Some(PolicyStatus::Warn) && enabled("CMP0179") {
+                ctx.warning(
+                    head.backtrace.clone(),
+                    format!(
+                        "{}\nSince the policy is not set, static libraries de-duplication will keep the last occurrence of the static libraries.",
+                        policy_warning(index_of("CMP0179").unwrap())
+                    ),
+                );
+            }
+        }
+        Some(PolicyStatus::Warn) if enabled("CMP0156") => {
+            ctx.warning(
+                head.backtrace.clone(),
+                format!(
+                    "{}\nSince the policy is not set, legacy libraries de-duplication strategy will be applied.",
+                    policy_warning(index_of("CMP0156").unwrap())
+                ),
+            );
+        }
+        _ => {}
+    }
+}
+
 /// `cmComputeLinkInformation::Compute` and `CheckPropertyCompatibility`.
 pub(super) fn compute(query: &Query<'_, '_>, head: &Target) -> Option<LinkInformation> {
     let links = matches!(
@@ -186,6 +223,11 @@ pub(super) fn compute(query: &Query<'_, '_>, head: &Target) -> Option<LinkInform
     }
     let mut builder = Builder::new(query, head);
     let ordered = dependencies::compute(query, head);
+    // The Ninja and Makefile generators report these in target generation
+    // order themselves.
+    if builder.xcode {
+        entries_processing_warnings(query.ctx, head);
+    }
     builder.info.has_implementation = ordered.has_implementation;
     builder.add_entries(&ordered.entries);
     // Restore the target link type so the correct system runtime libraries
