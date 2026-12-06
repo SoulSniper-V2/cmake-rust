@@ -55,7 +55,10 @@ pub(super) fn write(
         .find(|value| value.as_str() == "Release")
         .map_or(default, String::as_str);
     let reference = |out: &mut String, level| {
-        let directory = relative_if_under(&ctx.interp.home_source, &project.to_string_lossy());
+        let directory = relative_if_under(
+            &ctx.interp.makefiles[super::project_root()].source_dir,
+            &project.to_string_lossy(),
+        );
         element(
             out,
             level,

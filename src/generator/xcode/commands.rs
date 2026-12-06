@@ -94,7 +94,7 @@ pub(super) fn install_phase(graph: &mut Graph, ctx: &GenCtx) -> io::Result<Index
     } else {
         "-DBUILD_TYPE=$CONFIGURATION$EFFECTIVE_PLATFORM_NAME"
     };
-    let cwd = flags::shell(&ctx.interp.home_binary);
+    let cwd = flags::shell(&ctx.interp.makefiles[super::project_root()].binary_dir);
     let mut script = String::from("set -e\n");
     for cfg in &ctx.configs {
         let command = cmake.map_or_else(

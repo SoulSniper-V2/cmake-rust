@@ -1424,7 +1424,7 @@ impl<'a> MakefileGenerator<'a> {
         // cmComputeLinkDepends::EntriesProcessing: the first link-information
         // computation for a target whose policy is WARN emits the CMP0156
         // developer warning, in target generation order.
-        super::link::information::entries_processing_warnings(&self.ctx, target);
+        super::link::information::entries_processing_warnings(self.ctx, target);
         let mut compiler_depends =
             depend_toggle || flags::link_dependency_file(self.ctx, target, &language).is_some();
         let _ = &mut compiler_depends;

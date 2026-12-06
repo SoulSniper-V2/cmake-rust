@@ -168,6 +168,10 @@ impl Graph {
         self.objects[index].id = id;
     }
 
+    pub(super) fn remove_attribute(&mut self, index: Index, name: &str) {
+        self.objects[index].attributes.remove(name);
+    }
+
     pub(super) fn get(&self, index: Index, name: &str) -> Option<&Value> {
         self.objects[index].attributes.get(name)
     }

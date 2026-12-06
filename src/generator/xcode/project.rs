@@ -746,6 +746,57 @@ fn add_link_build_phase(
     Ok(())
 }
 
+/// `cmGlobalGenerator::IsExcluded(root, target)`.
+fn is_excluded(ctx: &GenCtx, root: usize, target: &Target) -> bool {
+    if !super::super::ninja::is_in_build_system(target) {
+        return true;
+    }
+    if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
+        // Expand the property value per configuration.
+        let (mut true_count, mut false_count) = (0, 0);
+        for config in &ctx.configs {
+            let evaluated = ctx.for_config(config).for_directory(root).genex_with_dag(
+                value,
+                target,
+                target,
+                "EXCLUDE_FROM_ALL",
+                None,
+            );
+            if crate::util::is_on(&evaluated) {
+                true_count += 1;
+            } else {
+                false_count += 1;
+            }
+        }
+        if true_count > 0 && false_count > 0 {
+            ctx.error(
+                ctx.dir_backtrace(root),
+                format!(
+                    "The EXCLUDE_FROM_ALL property of target \"{}\" varies by configuration. This is not supported by the \"Xcode\" generator.",
+                    target.name
+                ),
+            );
+        }
+        return true_count > 0;
+    }
+    // The target is included in its directory; check the directory.
+    let mut at = Some(target.makefile);
+    while let Some(dir) = at {
+        if dir == root {
+            return false;
+        }
+        if ctx.interp.makefiles[dir]
+            .props
+            .get("EXCLUDE_FROM_ALL")
+            .is_some_and(crate::util::is_on)
+        {
+            return true;
+        }
+        at = ctx.interp.makefiles[dir].parent;
+    }
+    false
+}
+
 /// `GetTargetLinkFlagsVar`.
 fn link_flags_var(target: &Target) -> &'static str {
     if matches!(
@@ -1076,13 +1127,21 @@ fn file_sources(
     target: &Target,
     phases: &mut Vec<Index>,
 ) -> io::Result<(Index, Vec<Index>)> {
-    let root = &ctx.interp.home_source;
+    // RelativeToSource: the current root generator's source directory.
+    let root = &ctx.interp.makefiles[super::project_root()].source_dir;
     let source_dir = &ctx.interp.makefiles[target.makefile].source_dir;
     let cmakelists = ctx.interp.project_list_file(source_dir);
     let list_ref = file_ref(graph, root, &cmakelists, "sourcecode.text")?;
     let mut source_groups: BTreeMap<&str, Vec<Index>> = BTreeMap::new();
     let mut found = BTreeSet::new();
     let pch_skip = pch_skip_language_sets(ctx, target);
+    let enabled_langs = expand_list(
+        ctx.interp
+            .global_props
+            .get("ENABLED_LANGUAGES")
+            .unwrap_or_default(),
+        false,
+    );
     let mut objects = Vec::new();
     let mut external_objects = Vec::new();
     let mut headers = Vec::new();
@@ -1100,17 +1159,18 @@ fn file_sources(
         {
             continue;
         }
-        let (source_group, file_type) = match (source.kind, source.language.as_str()) {
-            (gt::SourceKind::Header, _) => ("Header Files", "sourcecode.c.h"),
-            (gt::SourceKind::ObjectSource, "C") => ("Source Files", "sourcecode.c.c"),
-            (gt::SourceKind::ObjectSource, "CXX") => ("Source Files", "sourcecode.cpp.cpp"),
-            (gt::SourceKind::ObjectSource, "OBJC") => ("Source Files", "sourcecode.c.objc"),
-            (gt::SourceKind::ObjectSource, "OBJCXX") => ("Source Files", "sourcecode.cpp.objcpp"),
-            (gt::SourceKind::ObjectSource, "Swift") => ("Source Files", "sourcecode.swift"),
-            (gt::SourceKind::ExternalObject, _) => ("Object Files", "compiled.mach-o.objfile"),
-            _ => ("", "text"),
+        let source_group = match source.kind {
+            gt::SourceKind::Header => "Header Files",
+            gt::SourceKind::ObjectSource => "Source Files",
+            gt::SourceKind::ExternalObject => "Object Files",
+            _ => "",
         };
-        let file = file_ref(graph, root, &source.path, file_type)?;
+        let (file_type, last_known) = source_file_type(ctx, target, source, &enabled_langs);
+        let file = file_ref(graph, root, &source.path, &file_type)?;
+        if last_known {
+            graph.remove_attribute(file, "explicitFileType");
+            graph.set(file, "lastKnownFileType", file_type.clone().into());
+        }
         source_groups.entry(source_group).or_default().push(file);
         let package = osx_bundle::target_source_file_flags(ctx, target, &source.path, None);
         let is_bundle = target.is_bundle_on_apple();
@@ -1213,7 +1273,8 @@ fn add_target(
     name: &str,
     source_commands: &[commands::SourceCommand<'_>],
 ) -> io::Result<GeneratedTarget> {
-    let tree = &ctx.interp.home_binary;
+    // Global targets live in the project's root directory.
+    let tree = &ctx.interp.makefiles[super::project_root()].binary_dir;
     let dir = target.map_or(tree.as_str(), |target| {
         ctx.interp.makefiles[target.makefile].binary_dir.as_str()
     });
@@ -1277,8 +1338,9 @@ fn add_target(
         let rules = group(graph, Some("CMake Rules"), Vec::new())?;
         let list = file_ref(
             graph,
-            &ctx.interp.home_source,
-            &ctx.interp.project_list_file(&ctx.interp.home_source),
+            &ctx.interp.makefiles[super::project_root()].source_dir,
+            &ctx.interp
+                .project_list_file(&ctx.interp.makefiles[super::project_root()].source_dir),
             "sourcecode.text",
         )?;
         Some(group(graph, Some(name), vec![rules, list])?)
@@ -1437,13 +1499,12 @@ fn makefile_path(path: &str) -> String {
     result
 }
 
-fn regeneration(ctx: &GenCtx) -> io::Result<()> {
+/// `CreateReRunCMakeFile(root, gens)`.
+fn regeneration(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Result<()> {
     let root = &ctx.interp.home_binary;
-    let files = ctx
-        .interp
-        .makefiles
+    let files = dirs
         .iter()
-        .flat_map(|mf| &mf.list_files)
+        .flat_map(|&dir| &ctx.interp.makefiles[dir].list_files)
         .cloned()
         .chain(expand_list(
             ctx.interp
@@ -1497,7 +1558,8 @@ fn regeneration(ctx: &GenCtx) -> io::Result<()> {
         text.push_str(" --link-no-warning-as-error");
     }
     text.push('\n');
-    let path = Path::new(root).join("CMakeScripts/ReRunCMake.make");
+    let path = Path::new(&ctx.interp.makefiles[project_root].binary_dir)
+        .join("CMakeScripts/ReRunCMake.make");
     crate::fsutil::write_if_different(&path, &text)
 }
 
@@ -1554,11 +1616,65 @@ fn supported(ctx: &GenCtx, target: &Target) -> bool {
     }
 }
 
+/// `cmGlobalXCodeGenerator::Generate`: one project per `ProjectMap` entry.
 pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
-    let source = &ctx.interp.home_source;
-    let directory = &ctx.interp.home_binary;
-    let name = ctx.interp.get_safe("CMAKE_PROJECT_NAME");
-    let targets = targets(ctx);
+    let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    // cmGlobalGenerator::FillProjectMap.
+    for dir in 0..ctx.interp.makefiles.len() {
+        let mut name = None;
+        let mut current = Some(dir);
+        while let Some(index) = current {
+            let level = directory_project_name(ctx, index);
+            if name.as_ref() != Some(&level) {
+                map.entry(level.clone()).or_default().push(dir);
+                name = Some(level);
+            }
+            current = ctx.interp.makefiles[index].parent;
+        }
+    }
+    for dirs in map.values() {
+        let root = dirs[0];
+        if ctx.interp.makefiles[root].parent.is_some()
+            && is_on_opt(
+                ctx.var(root, "CMAKE_XCODE_GENERATE_TOP_LEVEL_PROJECT_ONLY")
+                    .as_deref(),
+            )
+        {
+            continue;
+        }
+        super::set_project_root(root);
+        let result = generate_project(ctx, root, dirs);
+        super::set_project_root(0);
+        result?;
+    }
+    Ok(())
+}
+
+/// `cmStateSnapshot::GetProjectName`.
+fn directory_project_name(ctx: &GenCtx, dir: usize) -> String {
+    let mut current = Some(dir);
+    while let Some(index) = current {
+        if let Some(name) = ctx.interp.makefiles[index].props.get("PROJECT_NAME") {
+            return name.to_owned();
+        }
+        current = ctx.interp.makefiles[index].parent;
+    }
+    String::new()
+}
+
+/// `OutputXCodeProject(root, generators)`.
+fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Result<()> {
+    let source = &ctx.interp.makefiles[project_root].source_dir;
+    let directory = &ctx.interp.makefiles[project_root].binary_dir;
+    let mut name = directory_project_name(ctx, project_root);
+    let top = project_root == 0;
+    if top && name.is_empty() {
+        name = ctx.interp.get_safe("CMAKE_PROJECT_NAME");
+    }
+    let targets: Vec<&Target> = targets(ctx)
+        .into_iter()
+        .filter(|target| dirs.contains(&target.makefile))
+        .collect();
     if targets.iter().any(|target| !supported(ctx, target)) {
         return Ok(());
     }
@@ -1717,7 +1833,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         if regen {
             dependencies.push(add_dependency(&mut graph, root, nodes[ZERO], ZERO)?);
         }
-        if !is_on_opt(target.props.get("EXCLUDE_FROM_ALL")) {
+        if !is_excluded(ctx, project_root, target) {
             all_deps.push(add_dependency(
                 &mut graph,
                 root,
@@ -1774,7 +1890,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
     );
     if regen {
         all_deps.push(add_dependency(&mut graph, root, nodes[ZERO], ZERO)?);
-        regeneration(ctx)?;
+        regeneration(ctx, project_root, dirs)?;
     }
     graph.set(nodes[ALL], "dependencies", references(all_deps));
     if install {
@@ -1811,8 +1927,11 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
     crate::fsutil::write_if_different(&project.join("project.pbxproj"), &text)?;
     scheme::workspace(&project, generated_schemes)?;
 
+    if !top {
+        return Ok(());
+    }
     let mut dirs = String::new();
-    for target in targets {
+    for target in self::targets(ctx) {
         writeln!(dirs, "{}", gt::support_directory(ctx, target)).unwrap();
     }
     writeln!(dirs, "{directory}/CMakeFiles/{ALL}.dir").unwrap();
@@ -1885,6 +2004,86 @@ fn is_library_type(file_type: &str) -> bool {
             | "compiled.mach-o.executable"
             | "sourcecode.text-based-dylib-definition"
     )
+}
+
+/// `GetSourcecodeValueFromFileExtension`: (file type, keepLastKnownFileType).
+fn sourcecode_value(ext: &str, lang: &str, enabled_langs: &[String]) -> (&'static str, bool) {
+    let ext = ext.to_ascii_lowercase();
+    let enabled = |lang: &str| enabled_langs.iter().any(|enabled| enabled == lang);
+    match ext.as_str() {
+        "o" => return ("compiled.mach-o.objfile", true),
+        "xctest" => return ("wrapper.cfbundle", false),
+        "xib" => return ("file.xib", true),
+        "storyboard" => return ("file.storyboard", true),
+        "mm" if !enabled("OBJCXX") => return ("sourcecode.cpp.objcpp", false),
+        "m" if !enabled("OBJC") => return ("sourcecode.c.objc", false),
+        "swift" => return ("sourcecode.swift", false),
+        "plist" => return ("sourcecode.text.plist", false),
+        "h" => return ("sourcecode.c.h", false),
+        "hxx" | "hpp" | "txx" | "pch" | "hh" | "inl" => return ("sourcecode.cpp.h", false),
+        "png" | "gif" | "jpg" => return ("image", true),
+        "txt" => return ("sourcecode.text", false),
+        _ => {}
+    }
+    match lang {
+        "CXX" => return ("sourcecode.cpp.cpp", false),
+        "C" => return ("sourcecode.c.c", false),
+        "OBJCXX" => return ("sourcecode.cpp.objcpp", false),
+        "OBJC" => return ("sourcecode.c.objc", false),
+        "Fortran" => return ("sourcecode.fortran.f90", false),
+        "ASM" => return ("sourcecode.asm", false),
+        _ => {}
+    }
+    match ext.as_str() {
+        "metal" => ("sourcecode.metal", false),
+        "mig" => ("sourcecode.mig", false),
+        "tbd" => ("sourcecode.text-based-dylib-definition", false),
+        "a" => ("archive.ar", true),
+        "dylib" => ("compiled.mach-o.dylib", true),
+        "framework" => ("wrapper.framework", true),
+        "xcassets" => ("folder.assetcatalog", true),
+        "xcconfig" => ("text.xcconfig", true),
+        _ => ("default", false),
+    }
+}
+
+/// The file type `CreateXCodeFileReferenceFromPath` gives a source file:
+/// (type, whether it is a `lastKnownFileType`).
+fn source_file_type(
+    ctx: &GenCtx,
+    target: &Target,
+    source: &gt::SourceInfo,
+    enabled_langs: &[String],
+) -> (String, bool) {
+    if let Some(value) = gt::source_prop(
+        ctx,
+        target.makefile,
+        &source.path,
+        "XCODE_EXPLICIT_FILE_TYPE",
+    ) {
+        return (value, false);
+    }
+    if let Some(value) = gt::source_prop(
+        ctx,
+        target.makefile,
+        &source.path,
+        "XCODE_LAST_KNOWN_FILE_TYPE",
+    ) {
+        return (value, true);
+    }
+    let name = filename_name(&source.path);
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    if Path::new(&source.path).is_dir() {
+        let directory = match ext.to_ascii_lowercase().as_str() {
+            "framework" => "wrapper.framework",
+            "xcframework" => "wrapper.xcframework",
+            "xcassets" => "folder.assetcatalog",
+            _ => "folder",
+        };
+        return (directory.to_owned(), true);
+    }
+    let (value, last_known) = sourcecode_value(ext, &source.language, enabled_langs);
+    (value.to_owned(), last_known)
 }
 
 /// `GetSourcecodeValueFromFileExtension` without a source language, as used

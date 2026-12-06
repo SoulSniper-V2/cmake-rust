@@ -20,6 +20,20 @@ use super::ctx::GenCtx;
 
 pub(crate) use project::{generate, prepare_guids};
 
+thread_local! {
+    /// The `CurrentRootGenerator` of the project being written.
+    static PROJECT_ROOT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The directory index of `CurrentRootGenerator`.
+pub(super) fn project_root() -> usize {
+    PROJECT_ROOT.with(std::cell::Cell::get)
+}
+
+pub(super) fn set_project_root(root: usize) {
+    PROJECT_ROOT.with(|cell| cell.set(root));
+}
+
 pub(crate) const CONFIGURATION: &str = "$(CONFIGURATION)$(EFFECTIVE_PLATFORM_NAME)";
 const CURRENT_ARCH: &str = "$(CURRENT_ARCH)";
 

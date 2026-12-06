@@ -165,16 +165,16 @@ pub(in crate::generator) fn entries_processing_warnings(ctx: &GenCtx, head: &Tar
             )
     };
     match status("CMP0156") {
-        Some(PolicyStatus::New) => {
-            if status("CMP0179") == Some(PolicyStatus::Warn) && enabled("CMP0179") {
-                ctx.warning(
+        Some(PolicyStatus::New)
+            if status("CMP0179") == Some(PolicyStatus::Warn) && enabled("CMP0179") =>
+        {
+            ctx.warning(
                     head.backtrace.clone(),
                     format!(
                         "{}\nSince the policy is not set, static libraries de-duplication will keep the last occurrence of the static libraries.",
                         policy_warning(index_of("CMP0179").unwrap())
                     ),
                 );
-            }
         }
         Some(PolicyStatus::Warn) if enabled("CMP0156") => {
             ctx.warning(
