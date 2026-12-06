@@ -539,6 +539,48 @@ fn ordered_custom_commands<'a>(
         .collect()
 }
 
+/// The HEADERS file-set files of the directory's build-system targets
+/// (`eval_file_set_dirs`/`eval_file_set_files` as in the codemodel).
+fn header_file_set_files(ctx: &GenCtx, dir: usize) -> BTreeSet<String> {
+    let mut paths = BTreeSet::new();
+    for key in &ctx.interp.makefiles[dir].targets {
+        let Some(target) = ctx.interp.ext.targets.get(key) else {
+            continue;
+        };
+        if target.imported || !super::ninja::is_in_build_system(target) {
+            continue;
+        }
+        for set in target.file_sets.values() {
+            if set.kind != "HEADERS" {
+                continue;
+            }
+            let mut dirs = Vec::new();
+            for entry in &set.base_dirs {
+                for base in util::expand_list(&ctx.genex(&entry.0, Some(target), None), false) {
+                    if !base.is_empty() {
+                        dirs.push(base);
+                    }
+                }
+            }
+            for entry in &set.files {
+                for file in util::expand_list(&ctx.genex(&entry.0, Some(target), None), false) {
+                    if file.is_empty() {
+                        continue;
+                    }
+                    if util::is_full_path(&file) {
+                        paths.insert(file);
+                    } else {
+                        for base in &dirs {
+                            paths.insert(format!("{base}/{file}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    paths
+}
+
 /// cmMakefile's default source-group lookup, as used by
 /// `cmGhsMultiTargetGenerator::WriteSources`.
 fn find_source_group(ctx: &GenCtx, dir: usize, path: &str) -> String {
@@ -555,6 +597,16 @@ fn find_source_group(ctx: &GenCtx, dir: usize, path: &str) -> String {
                 return (*name).clone();
             }
         }
+    }
+    // AddFileSetEntries (cmGeneratorTarget_Sources.cxx): HEADERS file-set
+    // files no group lists explicitly were added to the directory's
+    // "Header Files" group while the targets' sources were computed.
+    if header_file_set_files(ctx, dir).contains(path) {
+        return "Header Files".to_owned();
+    }
+    if let Some(groups) = ctx.interp.ext.source_groups.get(&dir) {
+        let mut user: Vec<_> = groups.iter().collect();
+        user.sort_by_key(|(_, group)| group.seq);
         for (name, group) in user.iter().rev() {
             if let Some(regex) = &group.regex
                 && crate::cmregex::Regex::new(regex)
@@ -1096,7 +1148,8 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
     }
     write_sources(local, target, &config, kind, &mut out, &mut scripts)?;
     write(&target_project_path(local, target), &out)?;
-    super::visualstudio::generate::write_labels(ctx, target, &support_directory(local, target))?;
+    // WriteSummary(target) over the target directory's GetGeneratorConfigs.
+    super::visualstudio::generate::write_labels(local, target, &support_directory(local, target))?;
     for (path, data) in scripts {
         write(&path, &data)?;
     }
