@@ -1618,9 +1618,8 @@ fn create_global(interp: &mut Interp, dir: usize, info: &GlobalTargetInfo) -> Op
     command.working_directory = info.working_dir.clone();
     command.uses_terminal = info.uses_terminal;
     if let Some(target) = interp.ext.targets.get_mut(&key) {
-        if !command.command_lines.is_empty() {
-            target.custom_commands.push(command);
-        }
+        // AddPostBuildCommand even without command lines.
+        target.custom_commands.push(command);
         if !info.message.is_empty() {
             target.props.set("EchoString", info.message.clone());
         }
@@ -1702,14 +1701,9 @@ fn default_global_targets(interp: &mut Interp) -> Vec<GlobalTargetInfo> {
     // AddGlobalTarget_Install.
     let install_enabled = interp.ext.misc.contains_key("install-target-enabled");
     let skip_install_rules = util::is_on(&interp.get_safe("CMAKE_SKIP_INSTALL_RULES"));
-    if install_enabled && skip_install_rules {
-        let backtrace = interp.makefiles[0].backtrace.clone();
-        interp.issue_at(
-            crate::messages::MessageType::Warning,
-            "CMAKE_SKIP_INSTALL_RULES was enabled even though installation rules have been specified",
-            &backtrace,
-        );
-    } else if install_enabled {
+    // The CMAKE_SKIP_INSTALL_RULES warning is issued with the install
+    // generation (generator/install.rs) for every generator.
+    if install_enabled && !skip_install_rules {
         let components: std::collections::BTreeSet<String> = interp
             .ext
             .misc
