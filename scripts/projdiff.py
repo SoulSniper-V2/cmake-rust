@@ -262,17 +262,23 @@ def safe_child(root, relative):
     return root / path
 
 
-def touch_rebuild_path(path):
-    path.touch()
-    # WMake compares file times with one-second resolution.  Move into the
-    # next second so the touched input is unambiguously older than products
-    # remade by the immediately following build; otherwise oracle/candidate
-    # rebuild output depends on which side of a second boundary they happen
-    # to run.
+def wait_next_second():
     now = time.time()
     wait = int(now) + 1.02 - now
     if wait > 0:
         time.sleep(wait)
+
+
+def touch_rebuild_path(path, coarse_mtime=False):
+    if coarse_mtime:
+        # WMake compares file times with one-second resolution.  Advance past
+        # the current second before touching so the touched input is strictly
+        # newer than prior build products, and advance again afterwards so
+        # products remade by the next build are strictly newer than the input.
+        wait_next_second()
+    path.touch()
+    if coarse_mtime:
+        wait_next_second()
 
 
 def run_rebuild_scenarios(result, case, generator, build, env, work, src):
@@ -280,6 +286,7 @@ def run_rebuild_scenarios(result, case, generator, build, env, work, src):
     # the rebuild command list (plus the shell's own tracing/output).
     proc = run_build(generator, build, env, work, verbose=True)
     record_build(result, "rebuild.initial-noop", proc, build)
+    coarse_mtime = generator == "Watcom WMake"
     target, config = "", ""
     step = 0
     for raw in (case / "rebuild.txt").read_text().splitlines():
@@ -296,11 +303,11 @@ def run_rebuild_scenarios(result, case, generator, build, env, work, src):
             continue
         step += 1
         if op == "touch":
-            touch_rebuild_path(safe_child(src, argument))
+            touch_rebuild_path(safe_child(src, argument), coarse_mtime)
         elif op == "touch-src":
-            touch_rebuild_path(safe_child(src, argument))
+            touch_rebuild_path(safe_child(src, argument), coarse_mtime)
         elif op == "touch-build":
-            touch_rebuild_path(safe_child(build, argument))
+            touch_rebuild_path(safe_child(build, argument), coarse_mtime)
         elif op == "rm-build":
             safe_child(build, argument).unlink()
         elif op != "build":
