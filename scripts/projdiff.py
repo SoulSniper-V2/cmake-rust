@@ -213,15 +213,6 @@ def produced_files(build):
 
 
 def build_invocation(generator, build, target="", config="", verbose=False):
-    if generator == "Green Hills MULTI":
-        toolset = ROOT / "tests/toolchains/ghs-fake"
-        args.extend([
-            "-T", "comp_202415",
-            f"-DGHS_TOOLSET_ROOT={toolset}",
-            f"-DGHS_OS_ROOT={toolset}",
-            f"-DCMAKE_C_COMPILER={toolset}/comp_202415/ccarm",
-            f"-DCMAKE_CXX_COMPILER={toolset}/comp_202415/cxarm",
-        ])
     if generator == "Watcom WMake":
         # WMake has neither GNU make's -C directory selection nor parallel
         # jobs.  It is invoked in the build directory by run_build below.
@@ -335,6 +326,15 @@ def run_side(binary, case, work):
     generator_file = case / "generator.txt"
     cli_generator = getattr(run_side, "generator", None)
     generator = generator_file.read_text().strip() if generator_file.exists() else (cli_generator or "Ninja")
+    if generator == "Green Hills MULTI":
+        toolset = ROOT / "tests/toolchains/ghs-fake"
+        args.extend([
+            "-T", "comp_202415",
+            f"-DGHS_TOOLSET_ROOT={toolset}",
+            f"-DGHS_OS_ROOT={toolset}",
+            f"-DCMAKE_C_COMPILER={toolset}/comp_202415/ccarm",
+            f"-DCMAKE_CXX_COMPILER={toolset}/comp_202415/cxarm",
+        ])
     if generator == "Watcom WMake":
         wmake = OPENWATCOM / "binl64" / ("wmake.exe" if os.name == "nt" else "wmake")
         if not wmake.is_file():

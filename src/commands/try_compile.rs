@@ -2433,7 +2433,11 @@ fn try_compile_code(
                         tc.output_file, tc.find_error_message
                     );
                     if args.copy_file_error.is_none() {
-                        fatal(interp, error);
+                        // cmCoreTryCompile reports through IssueMessage but
+                        // does not make the try_compile command itself fail;
+                        // generation is incomplete while the outer list file
+                        // continues executing.
+                        interp.issue(MessageType::FatalError, &error);
                         return None;
                     }
                     copy_file_error_message = error;

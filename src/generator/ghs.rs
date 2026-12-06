@@ -37,7 +37,6 @@ impl GpjType {
             Self::Library => "[Library]",
             Self::Project => "[Project]",
             Self::Program => "[Program]",
-            Self::Reference => "[Reference]",
             Self::Subproject => "[Subproject]",
             Self::CustomTarget => "[Custom Target]",
         }
@@ -214,6 +213,38 @@ fn gpj_target_type(ctx: &GenCtx, target: &Target, config: &str) -> Option<GpjTyp
         }
         _ => None,
     }
+}
+
+fn output_dir_has_upstream_trailing_slash(ctx: &GenCtx, target: &Target, config: &str) -> bool {
+    // cmGeneratorTarget::ComputeOutputDir starts with "." only for the
+    // default directory.  kwsys CollapseFullPath(".", binary) preserves the
+    // resulting trailing slash; a user-specified directory such as
+    // "name_$<CONFIG>" does not acquire one.
+    let artifact = match target.kind {
+        TargetKind::Executable => "RUNTIME",
+        TargetKind::StaticLibrary | TargetKind::SharedLibrary | TargetKind::ModuleLibrary => {
+            "ARCHIVE"
+        }
+        _ => "OBJECT",
+    };
+    let property = format!("{artifact}_OUTPUT_DIRECTORY");
+    let config_property = format!("{property}_{}", config.to_ascii_uppercase());
+    let value = target
+        .props
+        .get(&config_property)
+        .or_else(|| target.props.get(&property));
+    if let Some(value) = value {
+        let evaluated = ctx.genex(value, Some(target), None);
+        return evaluated.ends_with('/') || evaluated == ".";
+    }
+    let legacy = match target.kind {
+        TargetKind::Executable => "EXECUTABLE_OUTPUT_PATH",
+        TargetKind::StaticLibrary | TargetKind::SharedLibrary | TargetKind::ModuleLibrary => {
+            "LIBRARY_OUTPUT_PATH"
+        }
+        _ => "",
+    };
+    ctx.var_safe(target.makefile, legacy).is_empty()
 }
 
 fn real_name(ctx: &GenCtx, target: &Target, config: &str, _kind: GpjType) -> String {
@@ -941,15 +972,25 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
     let dir_ctx = ctx.for_directory(target.makefile);
     let local = dir_ctx.as_ref();
     let config = local.config.clone();
+    if target.kind == TargetKind::SharedLibrary {
+        // cmGhsMultiTargetGenerator::Generate reports unsupported target
+        // types with cmSystemTools::Message and writes no project file.
+        eprintln!(
+            "add_library(<name> SHARED ...) not supported: {}",
+            target.name
+        );
+        return Ok(());
+    }
+    if target.kind == TargetKind::ModuleLibrary {
+        eprintln!(
+            "add_library(<name> MODULE ...) not supported: {}",
+            target.name
+        );
+        return Ok(());
+    }
     let Some(kind) = gpj_target_type(local, target, &config) else {
         return Ok(());
     };
-    if matches!(
-        target.kind,
-        TargetKind::SharedLibrary | TargetKind::ModuleLibrary
-    ) {
-        return Ok(());
-    }
     let language = if kind == GpjType::CustomTarget {
         String::new()
     } else {
@@ -963,8 +1004,12 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
         let real = real_name(local, target, &config, kind);
         if kind != GpjType::Subproject {
             let bin = target::directory(local, target, &config, ArtifactType::Runtime);
-            let rel = relative_path(&support_directory(local, target), &bin);
-            let _ = writeln!(out, "    :binDirRelative=\"{rel}/\"");
+            let mut rel = relative_path(&support_directory(local, target), &bin);
+            if !rel.ends_with('/') && output_dir_has_upstream_trailing_slash(local, target, &config)
+            {
+                rel.push('/');
+            }
+            let _ = writeln!(out, "    :binDirRelative=\"{rel}\"");
             let _ = writeln!(out, "    -o \"{real}\"");
         }
         out.push_str("    :outputDirRelative=\".\"\n");
