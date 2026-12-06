@@ -396,6 +396,10 @@ fn pch_add_source(
         "0".into(),
         false,
     ));
+    // The Xcode generator compiles the prefix header itself.
+    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        return false;
+    }
     if !target.props.contains("PRECOMPILE_HEADERS_REUSE_FROM") {
         changes.add_sources.push((pch_source, true));
     }
