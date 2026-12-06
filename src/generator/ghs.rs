@@ -832,7 +832,23 @@ fn write_sources(
         }
         if group != "CMake Rules" {
             for source in &grouped[&group] {
-                let compile = tag != GpjType::CustomTarget || source.language.is_empty();
+                // Custom target sources with a language and sources that
+                // carry a custom command (main dependencies) are commented.
+                let carries_command = crate::commands::target::find_known_source(
+                    ctx.interp,
+                    target.makefile,
+                    &source.path,
+                )
+                .and_then(|index| {
+                    ctx.interp
+                        .ext
+                        .sources
+                        .get(&target.makefile)
+                        .and_then(|sources| sources.get(index))
+                })
+                .is_some_and(|source| source.custom_command.is_some());
+                let compile = (tag != GpjType::CustomTarget || source.language.is_empty())
+                    && !carries_command;
                 if !compile {
                     output.push_str("{comment} ");
                 }
