@@ -4638,12 +4638,18 @@ impl<'a> NinjaGenerator<'a> {
                 visible_type_name(target)
             );
             rule.description = "Creating text-based stubs $out".into();
-            let mut command = self
+            let template = self
                 .ctx
                 .var_safe(target.makefile, "CMAKE_CREATE_TEXT_STUBS");
-            // vars.Target = "$in"; SetTargetImpLib("$out").
-            command = command.replace("<TARGET>", "$in");
-            command = command.replace("<TARGET_IMPLIB>", "$out");
+            let command = flags::expand_rule(
+                &self.ctx,
+                target,
+                &template,
+                &[
+                    ("TARGET", "$in".to_owned()),
+                    ("TARGET_IMPLIB", "$out".to_owned()),
+                ],
+            );
             rule.command = self.build_command_line(&[command]);
             self.add_rule(&rule);
             if names.import_output != names.import_real && !target.is_framework_on_apple() {

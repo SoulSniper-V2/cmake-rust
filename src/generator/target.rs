@@ -476,7 +476,12 @@ pub fn full_name_components(
         suffix.clear();
     }
     let mut base = output_name(ctx, target, config, artifact);
-    base.push_str(postfix(ctx, target, config));
+    let config_postfix = postfix(ctx, target, config);
+    if target.is_framework_on_apple() && ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        suffix.insert_str(0, config_postfix);
+    } else {
+        base.push_str(config_postfix);
+    }
     if target.kind == TargetKind::SharedLibrary
         && !import
         && let Some(version) = target.props.get("SOVERSION")
@@ -726,18 +731,25 @@ fn output_directory(
                 };
                 ctx.var_safe(target.makefile, legacy)
             };
+            let uses_default_output_dir = out.is_empty();
             let mut out =
                 collapse_full_path(&out, &ctx.interp.makefiles[target.makefile].binary_dir);
             if append_config {
                 append_directory_for_config(ctx, "/", config, &mut out);
+                if uses_default_output_dir
+                    && !config.is_empty()
+                    && ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+                    && super::xcode::use_effective_platform_name(ctx, target.makefile)
+                {
+                    out.push_str("${EFFECTIVE_PLATFORM_NAME}");
+                }
             }
             out
         },
     )
 }
 
-/// `cmGlobalGenerator::AppendDirectoryForConfig`: only the multi-config
-/// Ninja generator appends `<prefix><config>`.
+/// `cmGlobalGenerator::AppendDirectoryForConfig` for multi-config generators.
 pub fn append_directory_for_config(ctx: &GenCtx, prefix: &str, config: &str, dir: &mut String) {
     if !config.is_empty() && ctx.multi_config {
         dir.push_str(prefix);
@@ -889,6 +901,9 @@ pub fn target_compile_pdb(ctx: &GenCtx, target: &Target, config: &str) -> String
 /// configuration's intermediate directory: "." for a single configuration,
 /// and `${CONFIGURATION}`, which `ExpandCFGIntDir` replaces, otherwise.
 pub fn object_directory(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        return super::xcode::object_directory(ctx, target, Some(config));
+    }
     if ctx.multi_config && !config.is_empty() {
         return format!("{}/{config}/", support_directory(ctx, target));
     }
@@ -1010,8 +1025,11 @@ pub fn swift_importable(target: &Target) -> bool {
 /// cross-config object locations otherwise expand to the same directory as
 /// [`object_directory`].
 pub fn object_directory_for_buildsystem(ctx: &GenCtx, target: &Target, config: &str) -> String {
-    if super::visualstudio::is_visual_studio(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
+    let generator = ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("");
+    if super::visualstudio::is_visual_studio(generator) {
         format!("{}/$(Configuration)/", support_directory(ctx, target))
+    } else if generator == "Xcode" {
+        super::xcode::object_directory(ctx, target, None)
     } else {
         object_directory(ctx, target, config)
     }
@@ -1455,7 +1473,21 @@ pub(crate) fn imported_full_path(
         };
     }
     let result = if let Some(path) = result.filter(|value| !value.is_empty()) {
-        path.to_owned()
+        if artifact == ArtifactType::Runtime && target_uses_xcframework(target, path) {
+            match crate::apple::xcframework_library(
+                path,
+                &ctx.var_safe(target.makefile, "CMAKE_SYSTEM_NAME"),
+                &ctx.var_safe(target.makefile, "CMAKE_OSX_SYSROOT"),
+            ) {
+                Ok(library) => library.path,
+                Err(message) => {
+                    ctx.error(target.backtrace.clone(), message);
+                    String::new()
+                }
+            }
+        } else {
+            path.to_owned()
+        }
     } else {
         if target.kind != TargetKind::InterfaceLibrary {
             let property = match (target.kind, artifact) {
@@ -1490,6 +1522,15 @@ pub(crate) fn imported_full_path(
     };
     ctx.memo.borrow_mut().insert(key, result.clone());
     result
+}
+
+pub(crate) fn target_uses_xcframework(target: &Target, path: &str) -> bool {
+    target.platform.apple
+        && matches!(
+            target.kind,
+            TargetKind::StaticLibrary | TargetKind::SharedLibrary | TargetKind::UnknownLibrary
+        )
+        && crate::apple::is_path_to_xcframework(path)
 }
 
 /// `cmLocalGenerator::FindGeneratorTargetToUse`: a target as seen from a
@@ -2011,6 +2052,9 @@ fn object_file_name(
     language: &str,
     property: &impl Fn(&str, &str) -> Option<String>,
 ) -> String {
+    if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        return format!("{}.o", crate::util::filename_without_last_extension(path));
+    }
     let mut name = object_stem(ctx, target, path);
     let pch = property(path, "PCH_EXTENSION");
     if property(path, "UNITY_SOURCE_FILE").is_some() || pch.is_some() || name.contains("cmake_pch")

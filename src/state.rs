@@ -504,6 +504,8 @@ pub struct Ext {
     /// `cmLocalGenerator::OutputToSource`, per directory, filled at generate
     /// time by `run_generator_actions`.
     pub output_to_source: BTreeMap<usize, HashMap<String, OutputSource>>,
+    /// Xcode's cmGeneratorTarget::SourceDepends, by target key and source path.
+    pub source_dependencies: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     pub scoped_targets: HashMap<(usize, String), String>,
     /// Keys of directory-scoped targets by target name, in registration
     /// order (index for global lookups of promoted imported targets).

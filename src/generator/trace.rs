@@ -19,6 +19,7 @@ struct Traced {
     sources: Vec<String>,
     utilities: Vec<BacktracedUtility>,
     codegen: BTreeSet<String>,
+    source_dependencies: BTreeMap<String, Vec<String>>,
 }
 
 /// `cmSourcesWithOutput`.
@@ -116,6 +117,12 @@ fn apply(interp: &mut Interp, key: &str, traced: Traced) {
         }
     }
     target.codegen_dependencies.extend(traced.codegen);
+    if !traced.source_dependencies.is_empty() {
+        interp
+            .ext
+            .source_dependencies
+            .insert(key.to_owned(), traced.source_dependencies);
+    }
 }
 
 struct Tracer<'c, 'a> {
@@ -124,6 +131,8 @@ struct Tracer<'c, 'a> {
     queue: VecDeque<String>,
     queued: HashSet<String>,
     name_map: BTreeMap<String, SourcesWithOutput>,
+    record_source_edges: bool,
+    current_source: Option<String>,
     traced: Traced,
 }
 
@@ -136,6 +145,8 @@ impl<'c, 'a> Tracer<'c, 'a> {
             queue: VecDeque::new(),
             queued: HashSet::new(),
             name_map: BTreeMap::new(),
+            record_source_edges: ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode"),
+            current_source: None,
             traced: Traced::default(),
         };
         // Queue all the source files already specified for the target.
@@ -195,6 +206,7 @@ impl<'c, 'a> Tracer<'c, 'a> {
     fn run(mut self) -> Traced {
         let interp = self.ctx.interp;
         while let Some(path) = self.queue.pop_front() {
+            self.current_source = self.record_source_edges.then(|| path.clone());
             let source = crate::commands::target::find_known_source(interp, self.dir, &path)
                 .map(|index| &interp.ext.sources[&self.dir][index]);
             // Queue dependencies added explicitly by the user.
@@ -262,6 +274,13 @@ impl<'c, 'a> Tracer<'c, 'a> {
         if let Some(source) = sources.source
             && !sources.source_is_byproduct
         {
+            if let Some(current) = &self.current_source {
+                self.traced
+                    .source_dependencies
+                    .entry(current.clone())
+                    .or_default()
+                    .push(source.clone());
+            }
             self.queue_source(source);
         }
     }

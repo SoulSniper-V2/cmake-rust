@@ -1,7 +1,9 @@
 //! Support code for `string()`: TIMESTAMP (`cmTimestamp`), RANDOM
-//! (`HandleRandomCommand` + glibc `rand()`), UUID (`cmUuid`), GENEX_STRIP
+//! (`HandleRandomCommand` + host `rand()`), UUID (`cmUuid`), GENEX_STRIP
 //! (`cmGeneratorExpression::Preprocess`), and HASH (`cmCryptoHash`).
 
+#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_os = "macos"))]
 use std::cell::RefCell;
 use std::ffi::CString;
 use std::io::Write;
@@ -195,17 +197,17 @@ pub fn handle_timestamp(interp: &mut Interp, args: &[String]) -> CmdResult {
 }
 
 // ---------------------------------------------------------------------
-// RANDOM (`HandleRandomCommand` + glibc rand())
+// RANDOM (`HandleRandomCommand` + host rand())
 
 /// glibc `random()` TYPE_3 generator (what `rand()`/`srand()` use).
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 struct GlibcRand {
     state: [u32; 31],
     fptr: usize,
     rptr: usize,
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 impl GlibcRand {
     fn new(seed: u32) -> GlibcRand {
         let mut state = [0u32; 31];
@@ -222,7 +224,7 @@ impl GlibcRand {
             }
             *slot = word as u32;
         }
-        let mut rand = GlibcRand {
+        let mut rand = Self {
             state,
             fptr: 3,
             rptr: 0,
@@ -274,14 +276,38 @@ impl MsvcRand {
 type CRand = MsvcRand;
 #[cfg(windows)]
 const RAND_MAX: f64 = 32_767.0;
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 type CRand = GlibcRand;
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "macos")))]
 const RAND_MAX: f64 = 2_147_483_647.0;
 
+#[cfg(not(target_os = "macos"))]
 thread_local! {
     /// The `static bool seeded` + global `rand()` state.
     static RAND_STATE: RefCell<Option<CRand>> = const { RefCell::new(None) };
+}
+
+#[cfg(target_os = "macos")]
+const RAND_MAX: f64 = libc::RAND_MAX as f64;
+
+#[cfg(target_os = "macos")]
+static RAND_STATE: std::sync::Mutex<Option<CRand>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+struct CRand;
+
+#[cfg(target_os = "macos")]
+impl CRand {
+    fn new(seed: u32) -> Self {
+        // The caller holds RAND_STATE across seeding and sampling.
+        unsafe { libc::srand(seed) };
+        Self
+    }
+
+    fn next(&mut self) -> u32 {
+        // The caller holds RAND_STATE, and rand returns a nonnegative value.
+        unsafe { libc::rand() as u32 }
+    }
 }
 
 fn random_seed() -> u32 {
@@ -343,9 +369,7 @@ pub fn handle_random(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     let variable_name = args.last().unwrap();
 
-    let mut result = String::new();
-    RAND_STATE.with(|state| {
-        let mut slot = state.borrow_mut();
+    let generate = |slot: &mut Option<CRand>| {
         if slot.is_none() || force_seed {
             *slot = Some(CRand::new(if force_seed { seed } else { random_seed() }));
         }
@@ -355,8 +379,12 @@ pub fn handle_random(interp: &mut Interp, args: &[String]) -> CmdResult {
             let idx = (sizeof_alphabet * f64::from(rand.next()) / (RAND_MAX + 1.0)) as usize;
             bytes.push(alphabet[idx]);
         }
-        result = crate::bytes::decode(&bytes);
-    });
+        crate::bytes::decode(&bytes)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = RAND_STATE.with(|state| generate(&mut state.borrow_mut()));
+    #[cfg(target_os = "macos")]
+    let result = generate(&mut RAND_STATE.lock().unwrap());
 
     interp.set_def(variable_name.clone(), result);
     Ok(())

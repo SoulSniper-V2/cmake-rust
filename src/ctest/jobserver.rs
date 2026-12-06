@@ -130,9 +130,8 @@ impl Jobserver {
                 return true;
             }
             if count < 0 {
-                // SAFETY: reading the thread-local errno is safe.
-                let error = unsafe { *libc::__errno_location() };
-                if error == libc::EINTR {
+                let error = std::io::Error::last_os_error().raw_os_error();
+                if error == Some(libc::EINTR) {
                     continue;
                 }
             }
@@ -165,12 +164,11 @@ impl Jobserver {
                 continue;
             }
             if count < 0 {
-                // SAFETY: reading the thread-local errno is safe.
-                let error = unsafe { *libc::__errno_location() };
-                if error == libc::EINTR {
+                let error = std::io::Error::last_os_error().raw_os_error();
+                if error == Some(libc::EINTR) {
                     continue;
                 }
-                if error == libc::EAGAIN || error == libc::EWOULDBLOCK {
+                if error == Some(libc::EAGAIN) || error == Some(libc::EWOULDBLOCK) {
                     break;
                 }
                 self.pending_writes = 0;

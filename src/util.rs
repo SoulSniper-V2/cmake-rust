@@ -107,9 +107,13 @@ unsafe extern "C" {
 }
 
 fn errno_location() -> *mut libc::c_int {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     unsafe {
         libc::__errno_location()
+    }
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libc::__error()
     }
     #[cfg(windows)]
     unsafe {

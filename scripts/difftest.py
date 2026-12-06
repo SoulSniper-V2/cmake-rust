@@ -23,12 +23,13 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+VALIDATION = Path(os.environ.get("CMAKE_RUST_VALIDATION", "/tmp/cmake-rust-validation.hSLgEZHR"))
+DATA_CHECKOUT = Path(os.environ.get("CMAKE_RUST_DATA_ROOT", VALIDATION / "kitware")).absolute()
 ORACLE = Path(
-    os.environ.get("CMAKE_RUST_ORACLE", "/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
+    os.environ.get("CMAKE_RUST_ORACLE", VALIDATION / "kitware-reference/bin/cmake")
 )
-DATA_ROOT = os.path.realpath(
-    os.environ.get("CMAKE_RUST_DATA_ROOT", "/tmp/cmake-rust-validation.hSLgEZHR/kitware")
-)
+DATA_ROOT = os.path.realpath(DATA_CHECKOUT)
+DATA_ROOT_ALIASES = tuple(dict.fromkeys((DATA_ROOT, str(DATA_CHECKOUT))))
 TEST_PATH = os.environ.get("CMAKE_RUST_TEST_PATH", "/usr/bin:/bin")
 
 
@@ -63,7 +64,7 @@ def run(binary, script, args, env_extra):
             # Each path in its native and forward-slash spellings, longest
             # first (CMake reports Windows paths with '/').
             paths = ((work, b"<WORK>"), (binary.parent.parent, b"<PREFIX>"),
-                     (Path(DATA_ROOT), b"<ROOT>"))
+                     *((Path(root), b"<ROOT>") for root in DATA_ROOT_ALIASES))
             for path, token in sorted(paths, key=lambda item: -len(os.fsencode(item[0]))):
                 native = os.fsencode(path)
                 for spelling in (native, native.replace(b"\\", b"/")):

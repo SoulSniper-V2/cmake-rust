@@ -39,7 +39,7 @@ CMakeFiles/Export/ (install-tree export files), and extra generator project
 files (*.cbp, *.workspace, *.project, .project, .cproject, .kateproject*,
 *.sublime-project, .settings/*).
 
-Usage: scripts/projdiff.py [--candidate PATH] [--generator NAME] [-j N] [-v] [--keep DIR] [cases...]
+Usage: scripts/projdiff.py [--candidate PATH] [--oracle PATH] [--generator NAME] [-j N] [-v] [--keep DIR] [cases...]
 """
 import argparse
 import json
@@ -53,10 +53,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-ORACLE = Path("/tmp/cmake-rust-validation.hSLgEZHR/kitware-reference/bin/cmake")
-ORACLE_CTEST = ORACLE.parent / "ctest"
-DATA_ROOT = os.path.realpath("/tmp/cmake-rust-validation.hSLgEZHR/kitware")
+sys.dont_write_bytecode = True
+from difftest import DATA_ROOT, DATA_ROOT_ALIASES, ORACLE, ROOT, TEST_PATH
 OPENWATCOM = Path("/tmp/cmake-rust-validation.hSLgEZHR/toolchains/openwatcom")
 VOLATILE_CACHE = re.compile(
     r"^(CMAKE_COMMAND|CMAKE_CTEST_COMMAND|CMAKE_CPACK_COMMAND|CMAKE_ROOT|CMAKE_CACHEFILE_DIR"
@@ -72,12 +70,13 @@ SYNTH_NAME = re.compile(r"(?:@|\.40)synth_[0-9a-f]{12}")
 FAMILY_NAME = re.compile(r'("family-name" : "[^"@]*@)[0-9a-f]{12}"')
 
 
-def normalize(text, work, binary):
+def normalize(text, work, binary, oracle):
     text = text.replace(str(work), "<WORK>")
     text = text.replace(str(binary.parent.parent), "<PREFIX>")
-    text = text.replace(DATA_ROOT, "<ROOT>")
+    for root in sorted(DATA_ROOT_ALIASES, key=len, reverse=True):
+        text = text.replace(root, "<ROOT>")
     text = text.replace(str(OPENWATCOM), "<OPENWATCOM>")
-    text = text.replace(str(ORACLE.parent.parent), "<PREFIX>")
+    text = text.replace(str(oracle.parent.parent), "<PREFIX>")
     # CMP0116 internal depfile names hash the absolute depfile path, which
     # differs between the two work directories.
     text = re.sub(r"CMakeFiles/d/[0-9a-f]{64}\.d", "CMakeFiles/d/<SHA256>.d", text)
@@ -151,6 +150,7 @@ def gather(build_dir):
                      "cmake.check_cache", "cmake_directory_clean.cmake", "CMakeDirectoryInformation.cmake")
                 or (name.startswith("AutoRcc_") and name.endswith("_Info.json"))
                 or name.endswith((".mk", ".cps", "_build_database.json.in"))
+                or name == "project.pbxproj" or name.endswith((".xcscheme", ".xcworkspacedata", ".xcsettings"))
                 or rel.startswith("CMakeFiles/Export/")
                 # Extra generator outputs (CodeBlocks, CodeLite, Eclipse CDT4,
                 # Kate, Sublime Text 2).
@@ -220,6 +220,11 @@ def build_invocation(generator, build, target="", config="", verbose=False):
             command.append("VERBOSE=1")
         if target:
             command.append(target)
+    elif generator == "Xcode":
+        command = ["xcodebuild", "-configuration", config or "Debug",
+                   "-jobs", "1" if verbose else "4"]
+        if target:
+            command += ["-target", target]
     elif generator in ("Unix Makefiles", "MinGW Makefiles"):
         command = ["make", "-C", str(build)]
         if verbose:
@@ -242,7 +247,7 @@ def build_invocation(generator, build, target="", config="", verbose=False):
 
 
 def run_build(generator, build, env, work, target="", config="", verbose=False):
-    cwd = build if generator == "Watcom WMake" else work
+    cwd = build if generator in ("Watcom WMake", "Xcode") else work
     return subprocess.run(build_invocation(generator, build, target, config, verbose),
                           cwd=cwd, env=env, capture_output=True, timeout=1800)
 
@@ -297,7 +302,7 @@ def run_rebuild_scenarios(result, case, generator, build, env, work, src):
     record_build(result, "rebuild.final-noop", proc, build)
 
 
-def run_side(binary, case, work):
+def run_side(binary, case, work, oracle):
     src = work / "src"
     shutil.copytree(case, src, symlinks=True)
     build = work / "build"
@@ -305,7 +310,7 @@ def run_side(binary, case, work):
     args_file = case / "args.txt"
     if args_file.exists():
         args = [line for line in args_file.read_text().splitlines() if line.strip()]
-    path = "/usr/bin:/bin"
+    path = TEST_PATH
     if (case / "requires-swift.txt").exists() and getattr(run_side, "swift_compiler", None):
         path = f"{Path(getattr(run_side, 'swift_compiler')).parent}:{path}"
     env = {
@@ -397,13 +402,14 @@ def run_side(binary, case, work):
                         or path.suffix in (".ddi", ".modmap") or scan_dep):
                     result[f"file:{path.relative_to(build)}"] = path.read_text()
     if (case / "ctest.txt").exists() and proc.returncode == 0:
-        ctest_args = [line for line in (case / "ctest.txt").read_text().splitlines() if line.strip()]
-        t = subprocess.run([str(ORACLE_CTEST), "--test-dir", str(build), *ctest_args], cwd=work, env=env,
+        ctest_args = ["-C", "Debug"] if generator == "Xcode" else []
+        ctest_args.extend(line for line in (case / "ctest.txt").read_text().splitlines() if line.strip())
+        t = subprocess.run([str(oracle.parent / "ctest"), "--test-dir", str(build), *ctest_args], cwd=work, env=env,
                            capture_output=True, timeout=1800)
         summary = [line for line in t.stdout.decode(errors="replace").splitlines()
                    if "tests passed" in line or "Passed" in line or "Failed" in line]
         result["ctest"] = re.sub(r"\s+[\d.]+ sec", "", "\n".join(summary))
-    return {SYNTH_NAME.sub(lambda m: m.group(0)[:-12] + "<HASH>", key): normalize(value, work, binary)
+    return {SYNTH_NAME.sub(lambda m: m.group(0)[:-12] + "<HASH>", key): normalize(value, work, binary, oracle)
             for key, value in result.items()}
 
 
@@ -412,19 +418,21 @@ def main():
     parser.add_argument("--candidate", type=Path, default=ROOT / "target/release/cmake")
     parser.add_argument("--swift-compiler", type=Path,
                         help="swiftc used by requires-swift.txt cases (default: search PATH)")
+    parser.add_argument("--oracle", type=Path, default=ORACLE)
     parser.add_argument("--generator", default=None,
                         help="generator for cases without generator.txt (default: Ninja)")
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("-v", action="store_true")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
+    oracle = args.oracle.absolute()
     # Stage the candidate as <prefix>/bin/cmake (with the oracle's ctest and
     # cpack beside it) so tool paths normalize identically on both sides.
     stage = Path(tempfile.mkdtemp(prefix="projdiff.stage.")) / "bin"
     stage.mkdir(parents=True)
     shutil.copy2(args.candidate.resolve(), stage / "cmake")
     for tool in ("ctest", "cpack"):
-        (stage / tool).symlink_to(ORACLE.parent / tool)
+        (stage / tool).symlink_to(oracle.parent / tool)
     share = stage.parent / "share" / "cmake-4.1"
     share.mkdir(parents=True)
     for sub in ("Modules", "Templates"):
@@ -460,8 +468,8 @@ def main():
         # over compiler output (try_compile/try_run_output_variable).
         with tempfile.TemporaryDirectory(prefix="projdiff-o-") as a, tempfile.TemporaryDirectory(prefix="projdiff-c-") as b:
             wa, wb = Path(a).resolve(), Path(b).resolve()
-            expected = run_side(ORACLE, case, wa)
-            actual = run_side(args.candidate.resolve(), case, wb)
+            expected = run_side(oracle, case, wa, oracle)
+            actual = run_side(args.candidate.resolve(), case, wb, oracle)
             # Normalize work dirs to the same placeholder already.
             return case, expected, actual
 

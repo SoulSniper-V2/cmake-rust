@@ -4,7 +4,7 @@
 //! `cmCurlFixFileURL`, `cm_curl_easy_init`).
 //!
 //! Like CMake, the transfers run on libcurl. Kitware links a vendored curl;
-//! this port loads the system libcurl (`libcurl.so.4`) at the first transfer,
+//! this port loads the system libcurl at the first transfer,
 //! so cmake-rust has no hard dependency on it. If it cannot be loaded, the
 //! command fails with an explicit error instead of reporting a transfer
 //! outcome that never happened. CURLcode values are ABI-stable, and status
@@ -82,6 +82,13 @@ const CURLINFO_SSL_DATA_OUT: c_int = 6;
 const TLS_VERIFY_DEFAULT: bool = true;
 const TLS_VERSION_DEFAULT: &str = "1.2";
 
+#[cfg(target_os = "macos")]
+const LIBCURL_NAMES: [&CStr; 2] = [c"/usr/lib/libcurl.4.dylib", c"/usr/lib/libcurl.dylib"];
+#[cfg(all(unix, not(target_os = "macos")))]
+const LIBCURL_NAMES: [&CStr; 2] = [c"libcurl.so.4", c"libcurl.so"];
+#[cfg(windows)]
+const LIBCURL_NAMES: [&CStr; 3] = [c"libcurl.dll", c"libcurl-x64.dll", c"curl.dll"];
+
 /// The leading fields of `curl_version_info_data`.
 #[repr(C)]
 struct VersionInfo {
@@ -114,11 +121,7 @@ fn curl() -> Result<&'static Curl, String> {
 }
 
 fn load_curl() -> Result<Curl, String> {
-    #[cfg(unix)]
-    let names: [&CStr; 2] = [c"libcurl.so.4", c"libcurl.so"];
-    #[cfg(windows)]
-    let names: [&CStr; 3] = [c"libcurl.dll", c"libcurl-x64.dll", c"curl.dll"];
-    let library = crate::dylib::load(&names)?;
+    let library = crate::dylib::load(&LIBCURL_NAMES)?;
     macro_rules! sym {
         ($name:literal) => {{
             let cname =
@@ -539,8 +542,9 @@ fn c_str_of(bytes: &[u8]) -> String {
 
 fn load(action: &str) -> Result<&'static Curl, crate::interp::CmdErr> {
     curl().or_else(|reason| {
+        let name = LIBCURL_NAMES[0].to_string_lossy();
         err(format!(
-            "{action} requires libcurl, which could not be loaded (libcurl.so.4): {reason}"
+            "{action} requires libcurl, which could not be loaded ({name}): {reason}"
         ))
     })
 }

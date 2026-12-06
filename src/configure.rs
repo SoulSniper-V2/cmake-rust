@@ -1000,6 +1000,8 @@ fn actual_configure(
                 // detected.  Ninja remains the Linux default in cmake-rust.
                 let default = if cfg!(windows) {
                     crate::generator::visualstudio::default_windows_generator()
+                } else if cfg!(target_os = "macos") {
+                    "Unix Makefiles"
                 } else {
                     "Ninja"
                 };
@@ -1020,7 +1022,9 @@ fn actual_configure(
         // Windows Makefile flavors are registered only on Windows.
         matches!(generator.as_str(), "Unix Makefiles" | "Watcom WMake")
     };
-    if generator != "Ninja"
+    let xcode = cfg!(target_os = "macos") && generator == "Xcode";
+    if !xcode
+        && generator != "Ninja"
         && generator != "Ninja Multi-Config"
         && !makefile_supported
         && !visual_studio_supported
@@ -1056,7 +1060,7 @@ fn actual_configure(
             );
         }
     }
-    interp.ext.multi_config = generator == "Ninja Multi-Config" || visual_studio_supported;
+    interp.ext.multi_config = xcode || generator == "Ninja Multi-Config" || visual_studio_supported;
     interp.ext.no_progress = options.no_progress;
     // cmake::ActualConfigure compares the generator's full name with the
     // cached CMAKE_GENERATOR/CMAKE_EXTRA_GENERATOR pair.
@@ -1186,6 +1190,9 @@ fn actual_configure(
         interp.issue_at(MessageType::DeprecationWarning, &message, &[]);
     }
     let start = Instant::now();
+    if xcode && !crate::generator::xcode::setup(interp) {
+        return -1;
+    }
     configure_root(interp, &source_list);
     check_reserved_global_targets(interp);
     if let Some(api) = file_api {
@@ -1516,7 +1523,19 @@ pub fn try_compile_project(
     let mut output = format!("Change Dir: '{bindir}'\n");
     let make = inner.get_safe("CMAKE_MAKE_PROGRAM");
     let generator = inner.get_safe("CMAKE_GENERATOR");
-    let command = if crate::generator::visualstudio::is_visual_studio(&generator) {
+    let command = if generator == "Xcode" {
+        crate::generator::xcode::commands(crate::generator::xcode::BuildRequest {
+            directory: std::path::Path::new(bindir),
+            project: &inner.get_safe("CMAKE_PROJECT_NAME"),
+            make_program: &make,
+            config: &outer.get_safe("CMAKE_TRY_COMPILE_CONFIGURATION"),
+            targets: &[target_name.to_owned()],
+            jobs: None,
+            native: &[],
+            sysroot: &inner.get_safe("CMAKE_OSX_SYSROOT"),
+        })
+        .remove(0)
+    } else if crate::generator::visualstudio::is_visual_studio(&generator) {
         // cmGlobalVisualStudio10Generator::GenerateBuildCommand.  TryCompile
         // passes cmake::NO_BUILD_PARALLEL_LEVEL, so there is no /m flag, and
         // verbose=true, so MSBuild uses normal verbosity.
@@ -1645,27 +1664,21 @@ pub fn try_compile_project(
 /// Runs a command with stdout and stderr merged in order
 /// (`cmSystemTools::RunSingleCommand` with both outputs to one buffer).
 pub fn run_merged(command: &[String], cwd: &str) -> std::io::Result<(i32, String)> {
-    let (reader, writer) = os_pipe()?;
-    let writer_dup = writer.try_clone()?;
-    let (stdout, stderr) = (writer, writer_dup);
+    use std::io::Read;
+    let (mut reader, writer) = std::io::pipe()?;
+    let stderr = writer.try_clone()?;
     let mut child = std::process::Command::new(crate::bytes::encode_os(&command[0]))
         .args(command[1..].iter().map(|arg| crate::bytes::encode_os(arg)))
         .current_dir(crate::bytes::path(cwd))
         .stdin(std::process::Stdio::null())
-        .stdout(stdout)
+        .stdout(writer)
         .stderr(stderr)
         .spawn()?;
-    let mut file = reader;
     let mut buffer = Vec::new();
-    use std::io::Read;
-    file.read_to_end(&mut buffer)?;
+    reader.read_to_end(&mut buffer)?;
     let status = child.wait()?;
     let code = status.code().unwrap_or(1);
     Ok((code, crate::bytes::decode(&buffer)))
-}
-
-fn os_pipe() -> std::io::Result<(std::io::PipeReader, std::io::PipeWriter)> {
-    std::io::pipe()
 }
 
 /// `cmGlobalGenerator::ReserveGlobalTargetCodegen`: CMP0171 as set at the

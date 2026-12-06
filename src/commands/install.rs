@@ -1247,6 +1247,15 @@ fn targets(interp: &mut Interp, args: &[String]) -> CmdResult {
                     // Objects use OBJECT properties.
                     let object_args = group("OBJECTS");
                     if !object_args.destination.is_empty() {
+                        if interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+                            && !crate::generator::xcode::object_install_location_known(
+                                interp, target,
+                            )
+                        {
+                            return err(format!(
+                                "TARGETS given OBJECT library \"{name}\" whose objects may not be installed under Xcode with multiple architectures."
+                            ));
+                        }
                         object = Some((
                             target_opts(object_args.clone()),
                             action(Namelink::None, Namelink::None, false),

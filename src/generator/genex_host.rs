@@ -535,6 +535,16 @@ impl GenexHost for CtxHost<'_, '_> {
         }
     }
 
+    fn known_object_location(&self, name: &str) -> Result<(), String> {
+        if self.ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+            && let Some(target) = self.find(name)
+            && super::xcode::object_arch(self.ctx, target).contains('$')
+        {
+            return Err(" under Xcode with multiple architectures".to_owned());
+        }
+        Ok(())
+    }
+
     fn variable(&self, name: &str) -> Option<String> {
         self.ctx.var(self.dir, name)
     }

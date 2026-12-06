@@ -986,7 +986,25 @@ pub fn read_target_property(interp: &mut Interp, name: &str, prop: &str) -> Opti
             ));
             return None;
         }
-        if imported_location(target, config).is_none() {
+        if let Some(path) = imported_location(target, config) {
+            if crate::generator::target::target_uses_xcframework(target, path) {
+                return match crate::apple::xcframework_library(
+                    path,
+                    &interp.get_safe("CMAKE_SYSTEM_NAME"),
+                    &interp.get_safe("CMAKE_OSX_SYSROOT"),
+                ) {
+                    Ok(library) => Some(library.path),
+                    Err(message) => {
+                        interp.issue_at(
+                            MessageType::FatalError,
+                            &message,
+                            &target.backtrace.clone(),
+                        );
+                        Some(String::new())
+                    }
+                };
+            }
+        } else {
             let status = target
                 .policies
                 .get(policy::index_of("CMP0111").unwrap())

@@ -10,7 +10,8 @@ use super::dependencies::{self, Entry, Kind};
 use super::directories::{OrderDirectories, Reporter, elf_soname};
 use super::*;
 use crate::apple::{
-    FrameworkFormat, is_path_to_framework, is_path_to_xcframework, split_framework_path,
+    FrameworkFormat, XcFrameworkLibrary, is_path_to_framework, is_path_to_xcframework,
+    split_framework_path,
 };
 use crate::cmregex::Regex;
 use crate::commands::install::unix_slashes;
@@ -24,6 +25,8 @@ pub(in crate::generator) struct LinkInformation {
     pub depends: Vec<String>,
     /// `GetFrameworkPaths`.
     pub framework_paths: Vec<String>,
+    /// `GetXcFrameworkHeaderPaths`.
+    pub xcframework_header_paths: Vec<String>,
     /// `GetSharedLibrariesLinked`: target keys.
     pub shared_libraries_linked: Vec<String>,
     /// `GetRuntimeDLLs`: target keys.
@@ -871,6 +874,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
                 items: Vec::new(),
                 depends: Vec::new(),
                 framework_paths: Vec::new(),
+                xcframework_header_paths: Vec::new(),
                 shared_libraries_linked: Vec::new(),
                 runtime_dlls: Vec::new(),
                 linker_search_path,
@@ -1116,8 +1120,10 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
             }
         }
         let xcframework = imported_xcframework_path(target, query.config);
-        if !xcframework.is_empty() {
-            self.parse_xcframework(&xcframework, &entry.item.backtrace);
+        if !xcframework.is_empty()
+            && let Some(library) = self.select_xcframework(&xcframework, &entry.item.backtrace)
+        {
+            self.info.xcframework_header_paths.extend(library.headers);
         }
     }
 
@@ -1130,7 +1136,7 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         if item.feature.ends_with("FRAMEWORK") || (default && is_path_to_framework(name) && apple) {
             self.add_framework(entry);
         } else if default && is_path_to_xcframework(name) && apple {
-            self.parse_xcframework(name, &item.backtrace);
+            self.add_xcframework(entry);
         } else if crate::util::is_full_path(name) {
             if Path::new(name).is_dir() {
                 self.query.ctx.message(
@@ -1422,15 +1428,40 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
         }
     }
 
-    /// `cmParseXcFrameworkPlist` runs `/usr/bin/plutil`, which only macOS
-    /// hosts have.
-    fn parse_xcframework(&mut self, path: &str, backtrace: &[Frame]) {
-        let text = if Path::new("/usr/bin/plutil").exists() {
-            format!("Linking to the XCFramework\n  {path}\nis not supported by cmake-rust.")
-        } else {
-            format!("Unable to parse plist file:\n  {path}/Info.plist")
+    fn select_xcframework(&self, path: &str, backtrace: &[Frame]) -> Option<XcFrameworkLibrary> {
+        match crate::apple::xcframework_library(
+            path,
+            &self.var("CMAKE_SYSTEM_NAME"),
+            &self.var("CMAKE_OSX_SYSROOT"),
+        ) {
+            Ok(library) => Some(library),
+            Err(message) => {
+                self.query.ctx.error(backtrace.to_vec(), message);
+                None
+            }
+        }
+    }
+
+    /// `AddXcFrameworkItem` for generators that link the selected slice.
+    fn add_xcframework(&mut self, entry: &Entry<'i>) {
+        let Some(library) = self.select_xcframework(&entry.item.text, &entry.item.backtrace) else {
+            return;
         };
-        self.query.ctx.error(backtrace.to_vec(), text);
+        let mut item = Item::new(library.path, None, DEFAULT);
+        item.backtrace = entry.item.backtrace.clone();
+        let entry = Entry {
+            item,
+            kind: entry.kind,
+        };
+        let path = &entry.item.text;
+        if is_path_to_framework(path) && self.head.platform.apple {
+            self.add_framework(&entry);
+        } else {
+            self.info.depends.push(path.to_string());
+            self.add_full(&entry);
+            self.add_file_runtime(path);
+            self.info.xcframework_header_paths.extend(library.headers);
+        }
     }
 
     /// `AddSharedLibNoSOName`: ask the linker to locate the item because
@@ -1481,9 +1512,11 @@ impl<'a, 'q, 'i> Builder<'a, 'q, 'i> {
 
     /// `AddLibraryRuntimeInfo(fullPath)`.
     fn add_file_runtime(&mut self, path: &str) {
-        // GuessLibraryInstallName needs a Mach-O parser, which CMake has
-        // only on macOS hosts.
-        if self.has_install_name {
+        if self.has_install_name
+            && (!cfg!(target_os = "macos")
+                || !super::super::install_name::guess_install_name(path)
+                    .is_some_and(|name| name.contains("@rpath")))
+        {
             return;
         }
         let file = filename_name(path);
@@ -1942,7 +1975,7 @@ fn imported_xcframework_path(target: &Target, config: &str) -> String {
                     .or_else(|| target.props.get("IMPORTED_LOCATION"))
             })
         })
-        .filter(|path| is_path_to_xcframework(path))
+        .filter(|path| target::target_uses_xcframework(target, path))
         .unwrap_or_default()
         .to_owned()
 }

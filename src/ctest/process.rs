@@ -5,8 +5,10 @@ use std::io::{self, Read};
 use std::os::fd::AsRawFd;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
+#[cfg(target_os = "linux")]
+use std::os::unix::process::CommandExt;
 #[cfg(unix)]
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 #[cfg(windows)]
@@ -348,7 +350,7 @@ pub(super) fn property_errors(test: &Test) -> String {
     test.property_errors.join("\n")
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 pub(super) fn processors_available() -> BTreeSet<usize> {
     // SAFETY: the mask is initialized before use and sched_getaffinity writes
     // at most size_of::<cpu_set_t>() bytes into it.
@@ -380,6 +382,13 @@ pub(super) fn processors_available() -> BTreeSet<usize> {
     (0..usize::BITS as usize)
         .filter(|cpu| process_mask & (1usize << cpu) != 0)
         .collect()
+}
+
+/// `cmAffinity::GetProcessorsAvailable` returns an empty set when
+/// CM_HAVE_CPU_AFFINITY is undefined, including on macOS.
+#[cfg(not(any(target_os = "linux", windows)))]
+pub(super) fn processors_available() -> BTreeSet<usize> {
+    BTreeSet::new()
 }
 
 fn environment_measurement(test: &Test, resource_env: &BTreeMap<String, String>) -> String {
@@ -891,7 +900,9 @@ impl Invocation {
             }
         }
         let mut command = Command::new(&self.exe);
-        #[cfg(unix)]
+        #[cfg(not(any(target_os = "linux", windows)))]
+        debug_assert!(self.affinity.is_empty());
+        #[cfg(target_os = "linux")]
         if !self.affinity.is_empty() {
             let affinity = self.affinity.clone();
             // SAFETY: this runs in the single-threaded child after fork and

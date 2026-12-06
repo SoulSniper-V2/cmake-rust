@@ -2,7 +2,7 @@
 //! running on libarchive, the same library upstream CMake links.
 //!
 //! Like file(DOWNLOAD)'s libcurl loader, the library is dlopen'ed at first
-//! use (`libarchive.so.13`), so cmake-rust has no hard dependency on it. If
+//! use, so cmake-rust has no hard dependency on it. If
 //! it cannot be loaded, archive commands fail with an explicit error.
 
 use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
@@ -141,7 +141,9 @@ fn la() -> Result<&'static La, String> {
 }
 
 fn load() -> Result<La, String> {
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    let names: [&CStr; 2] = [c"/usr/lib/libarchive.2.dylib", c"/usr/lib/libarchive.dylib"];
+    #[cfg(all(unix, not(target_os = "macos")))]
     let names: [&CStr; 2] = [c"libarchive.so.13", c"libarchive.so"];
     #[cfg(windows)]
     let names: [&CStr; 2] = [c"archive.dll", c"libarchive.dll"];

@@ -24,6 +24,11 @@ pub struct LangState {
     pub ninja_version: Option<String>,
     /// `cmGlobalNMakeMakefileGenerator::NMakeVersion`.
     pub nmake_version: Option<String>,
+    /// Xcode version string and the generator's major * 10 + minor comparison.
+    pub xcode_version: Option<(String, u32)>,
+    /// Xcode's compiler default and the architecture used for object paths.
+    pub xcode_object_arch_default: Option<String>,
+    pub xcode_object_arch: Option<String>,
     /// Configured-files path when in a try_compile (outer CMakeFiles/<ver>).
     pub configured_files_path: Option<String>,
 }
@@ -127,8 +132,14 @@ fn set_language_enabled_maps(interp: &mut Interp, lang: &str) {
 /// `cmGlobalNinjaGenerator::FindMakeProgram`.
 fn find_make_program(interp: &mut Interp) -> bool {
     let current = interp.get_def("CMAKE_MAKE_PROGRAM").map(str::to_owned);
-    let flavor =
-        crate::generator::make_flavor::flavor(interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja"));
+    let generator = interp.get_def("CMAKE_GENERATOR").unwrap_or("Ninja");
+    if generator == "Xcode" {
+        if current.as_deref().is_none_or(util::is_off) {
+            interp.set_def("CMAKE_MAKE_PROGRAM", crate::generator::xcode::build_tool());
+        }
+        return true;
+    }
+    let flavor = crate::generator::make_flavor::flavor(generator);
     if current.as_deref().is_none_or(util::is_off) {
         // The generator's FindMakeProgramFile.
         let module = flavor.map_or("CMakeNinjaFindMake.cmake", |f| f.find_make_program_file);
@@ -219,6 +230,9 @@ pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool
             resolve_language_compiler(interp, lang, optional);
         }
     }
+    if interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        crate::generator::xcode::update_object_arch(interp);
+    }
 }
 
 /// `cmGlobalGenerator::EnableLanguage`.
@@ -260,8 +274,21 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
     // for single-configuration generators and "${CONFIGURATION}" for
     // multi-configuration generators.
     let multi_config = interp.ext.multi_config;
+    let xcode = interp.get_def("CMAKE_GENERATOR") == Some("Xcode");
+    if xcode && let Some((version, _)) = interp.langs.xcode_version.clone() {
+        interp.set_def("XCODE", "1");
+        interp.set_def("XCODE_VERSION", version);
+        interp.set_def("CMAKE_GENERATOR_NO_COMPILER_ENV", "1");
+    }
     if multi_config {
-        interp.set_def("CMAKE_CFG_INTDIR", "${CONFIGURATION}");
+        interp.set_def(
+            "CMAKE_CFG_INTDIR",
+            if xcode {
+                crate::generator::xcode::CONFIGURATION
+            } else {
+                "${CONFIGURATION}"
+            },
+        );
         // cmGlobalNinjaGenerator::EnableLanguage ->
         // cmMakefile::InitCMAKE_CONFIGURATION_TYPES.
         if interp.get_def("CMAKE_CONFIGURATION_TYPES").is_none() {
@@ -270,9 +297,10 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             } else {
                 std::env::var("CMAKE_CONFIGURATION_TYPES").ok()
             };
-            let default_configs = if crate::generator::visualstudio::is_visual_studio(
-                interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
-            ) {
+            let default_configs = if xcode
+                || crate::generator::visualstudio::is_visual_studio(
+                    interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
+                ) {
                 // cmGlobalVisualStudio7Generator::EnableLanguage.
                 "Debug;Release;MinSizeRel;RelWithDebInfo"
             } else {
@@ -407,7 +435,11 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
                 return;
             }
             let toolset = interp.get_safe("CMAKE_GENERATOR_TOOLSET");
-            if !toolset.is_empty() {
+            if xcode {
+                if !crate::generator::xcode::set_toolset(interp) {
+                    return;
+                }
+            } else if !toolset.is_empty() {
                 let text = format!(
                     "Generator\n  {generator}\ndoes not support toolset specification, but toolset\n  {toolset}\nwas specified."
                 );

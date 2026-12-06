@@ -1,0 +1,1315 @@
+//! Project graph, build configurations and regeneration for Xcode.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::io;
+use std::path::Path;
+
+use super::super::{ctx::GenCtx, flags, install_name, link, osx_bundle, target as gt};
+use super::pbx::{Attributes, Graph, Index, Kind, Value, attributes, references};
+use super::{CONFIGURATION, architectures, commands, escape_path, scheme, target_temp_dir};
+use crate::cache::CacheType;
+use crate::interp::Interp;
+use crate::state::{CustomCommandKind, Target, TargetKind};
+use crate::util::{expand_list, filename_name, is_on_opt, relative_if_under};
+
+const ALL: &str = "ALL_BUILD";
+const ZERO: &str = "ZERO_CHECK";
+const INSTALL: &str = "install";
+
+fn install_enabled(ctx: &GenCtx) -> bool {
+    ctx.interp.ext.misc.contains_key("install-target-enabled")
+        && !is_on_opt(ctx.var(0, "CMAKE_SKIP_INSTALL_RULES").as_deref())
+}
+
+fn native(target: &Target) -> bool {
+    matches!(
+        target.kind,
+        TargetKind::Executable
+            | TargetKind::StaticLibrary
+            | TargetKind::SharedLibrary
+            | TargetKind::ModuleLibrary
+            | TargetKind::ObjectLibrary
+    )
+}
+
+fn targets<'a>(ctx: &GenCtx<'a>) -> Vec<&'a Target> {
+    ctx.targets_in_order()
+        .into_iter()
+        .filter(|target| {
+            !target.imported
+                && target.alias_of.is_none()
+                && (native(target) || target.kind == TargetKind::Utility)
+        })
+        .collect()
+}
+
+fn target_key(directory: &str, root: &str, name: &str, kind: Kind) -> String {
+    let path = format!("{directory}/{name}");
+    let path = if kind == Kind::NativeTarget {
+        relative_if_under(root, &path)
+    } else {
+        path
+    };
+    format!("{}:{name}:{path}", kind.name())
+}
+
+/// GetOrCreateId persists the generated name for each project and target.
+/// Other graph objects use their keyed IDs or fresh UUIDs when rendered.
+pub(crate) fn prepare_guids(interp: &mut Interp) -> io::Result<()> {
+    let ctx = GenCtx::new(interp);
+    let project = interp.get_safe("CMAKE_PROJECT_NAME");
+    let root = &interp.home_binary;
+    let mut entries = vec![(format!("PROJECT_{project}"), Kind::Project, String::new())];
+    for name in [ALL, ZERO, INSTALL] {
+        if name == ZERO && interp.is_on("CMAKE_SUPPRESS_REGENERATION") {
+            continue;
+        }
+        if name == INSTALL && !install_enabled(&ctx) {
+            continue;
+        }
+        entries.push((
+            name.to_owned(),
+            Kind::AggregateTarget,
+            target_key(root, root, name, Kind::AggregateTarget),
+        ));
+    }
+    for target in targets(&ctx) {
+        let kind = if native(target) {
+            Kind::NativeTarget
+        } else {
+            Kind::AggregateTarget
+        };
+        let directory = &interp.makefiles[target.makefile].binary_dir;
+        entries.push((
+            target.name.clone(),
+            kind,
+            target_key(directory, root, &target.name, kind),
+        ));
+    }
+    for (name, kind, key) in entries {
+        let entry = format!("{name}_GUID_CMAKE");
+        if interp.cache.value(&entry).is_none() {
+            let id = kind.id(&key)?;
+            interp.cache.add(
+                &entry,
+                Some(&id),
+                Some("Stored Xcode object GUID"),
+                CacheType::Internal,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn stored(graph: &mut Graph, ctx: &GenCtx, index: Index, name: &str) {
+    if let Some(id) = ctx.interp.cache.value(&format!("{name}_GUID_CMAKE")) {
+        graph.set_id(index, id.to_owned());
+    }
+}
+
+fn scalar_list(values: impl IntoIterator<Item = String>) -> Value {
+    Value::List(values.into_iter().map(Value::Text).collect())
+}
+
+fn group(graph: &mut Graph, name: Option<&str>, children: Vec<Index>) -> io::Result<Index> {
+    let mut attrs = attributes([
+        ("children", references(children)),
+        ("sourceTree", "<group>".into()),
+    ]);
+    if let Some(name) = name {
+        attrs.insert("name".to_owned(), name.into());
+    }
+    graph.add(Kind::Group, "", None, attrs)
+}
+
+fn file_ref(graph: &mut Graph, root: &str, path: &str, file_type: &str) -> io::Result<Index> {
+    graph.add(
+        Kind::FileReference,
+        "",
+        Some(path.to_owned()),
+        attributes([
+            ("explicitFileType", file_type.into()),
+            ("fileEncoding", "4".into()),
+            ("name", filename_name(path).into()),
+            ("path", relative_if_under(root, path).into()),
+            (
+                "sourceTree",
+                if Path::new(&relative_if_under(root, path)).is_absolute() {
+                    "<absolute>".into()
+                } else {
+                    "SOURCE_ROOT".into()
+                },
+            ),
+        ]),
+    )
+}
+
+fn base_phase(files: Vec<Index>) -> Attributes {
+    attributes([
+        ("buildActionMask", "2147483647".into()),
+        ("files", references(files)),
+        ("runOnlyForDeploymentPostprocessing", "0".into()),
+    ])
+}
+
+fn phase(graph: &mut Graph, kind: Kind, name: &str, files: Vec<Index>) -> io::Result<Index> {
+    graph.add(kind, "", Some(name.to_owned()), base_phase(files))
+}
+
+pub(super) fn shell_phase(
+    graph: &mut Graph,
+    key: &str,
+    name: Option<&str>,
+    script: String,
+    inputs: Vec<String>,
+    outputs: Vec<String>,
+    always_out_of_date: bool,
+) -> io::Result<Index> {
+    let mut attrs = base_phase(Vec::new());
+    attrs.extend(attributes([
+        ("inputPaths", scalar_list(inputs)),
+        ("outputPaths", scalar_list(outputs)),
+        ("shellPath", "/bin/sh".into()),
+        ("shellScript", script.into()),
+        ("showEnvVarsInLog", "0".into()),
+    ]));
+    if let Some(name) = name {
+        attrs.insert("name".to_owned(), name.into());
+    }
+    if always_out_of_date {
+        attrs.insert("alwaysOutOfDate".to_owned(), "1".into());
+    }
+    graph.add(Kind::ShellScript, key, name.map(str::to_owned), attrs)
+}
+
+fn add_configurations(
+    graph: &mut Graph,
+    ctx: &GenCtx,
+    kind: Kind,
+    name: &str,
+    mut settings: impl FnMut(&str) -> Attributes,
+) -> io::Result<Index> {
+    let mut configs = Vec::new();
+    for config in &ctx.configs {
+        configs.push(graph.add(
+            Kind::BuildConfiguration,
+            "",
+            Some(config.clone()),
+            attributes([
+                ("buildSettings", Value::Group(settings(config))),
+                ("name", config.clone().into()),
+            ]),
+        )?);
+    }
+    graph.add(
+        Kind::ConfigurationList,
+        "",
+        Some(format!(
+            "Build configuration list for {} \"{name}\"",
+            kind.name()
+        )),
+        attributes([
+            ("buildConfigurations", references(configs)),
+            ("defaultConfigurationIsVisible", "0".into()),
+            ("defaultConfigurationName", ctx.config.clone().into()),
+        ]),
+    )
+}
+
+fn apply_attributes<'a>(
+    ctx: &GenCtx,
+    attrs: &mut Attributes,
+    pairs: impl IntoIterator<Item = (&'a str, &'a str)>,
+    prefix: &str,
+    target: Option<&Target>,
+) {
+    for (name, value) in pairs {
+        let Some(attribute) = name.strip_prefix(prefix) else {
+            continue;
+        };
+        let attribute = if let Some((name, filter)) = attribute.split_once("[variant=") {
+            if filter.strip_suffix(']') != Some(ctx.config.as_str()) {
+                continue;
+            }
+            name
+        } else {
+            attribute
+        };
+        attrs.insert(attribute.to_owned(), ctx.genex(value, target, None).into());
+    }
+}
+
+fn project_settings(ctx: &GenCtx, config: &str) -> Attributes {
+    let ctx = ctx.for_config(config);
+    let bin = &ctx.interp.home_binary;
+    let mut attrs = attributes([("SYMROOT", format!("{bin}/build").into())]);
+    if let Some(sysroot) = ctx.var(0, "CMAKE_OSX_SYSROOT") {
+        attrs.insert("SDKROOT".to_owned(), sysroot.into());
+    }
+    let archs = architectures(&ctx, 0);
+    if archs.is_empty() {
+        attrs.insert("ONLY_ACTIVE_ARCH".to_owned(), "YES".into());
+        if ctx.var_safe(0, "CMAKE_SYSTEM_NAME") == "Darwin"
+            && crate::apple::Sdk::of(&ctx.var_safe(0, "CMAKE_OSX_SYSROOT"))
+                == crate::apple::Sdk::MacOs
+        {
+            attrs.insert("ARCHS".to_owned(), "$(NATIVE_ARCH_ACTUAL)".into());
+        }
+    } else {
+        attrs.insert("ARCHS".to_owned(), archs.join(" ").into());
+    }
+    if let Some(deployment) = ctx
+        .var(0, "CMAKE_OSX_DEPLOYMENT_TARGET")
+        .filter(|value| !value.is_empty())
+    {
+        use crate::apple::Sdk;
+        let key = match Sdk::of(&ctx.var_safe(0, "CMAKE_OSX_SYSROOT")) {
+            Sdk::IPhoneOs | Sdk::IPhoneSimulator => "IPHONEOS_DEPLOYMENT_TARGET",
+            Sdk::AppleTvOs | Sdk::AppleTvSimulator => "TVOS_DEPLOYMENT_TARGET",
+            Sdk::WatchOs | Sdk::WatchSimulator => "WATCHOS_DEPLOYMENT_TARGET",
+            Sdk::XrOs | Sdk::XrSimulator => "XROS_DEPLOYMENT_TARGET",
+            Sdk::MacOs => "MACOSX_DEPLOYMENT_TARGET",
+        };
+        attrs.insert(key.to_owned(), deployment.into());
+    }
+    if let Some(toolset) = ctx.var(0, "CMAKE_XCODE_PLATFORM_TOOLSET") {
+        attrs.insert("GCC_VERSION".to_owned(), toolset.into());
+    }
+    if ctx.interp.in_try_compile {
+        attrs.insert("CODE_SIGNING_ALLOWED".to_owned(), "NO".into());
+    }
+    if ctx.interp.langs.enabled.iter().any(|lang| lang == "Swift") {
+        let version = ctx
+            .var(0, "CMAKE_Swift_LANGUAGE_VERSION")
+            .unwrap_or_else(|| "4.0".to_owned());
+        attrs.insert("SWIFT_VERSION".to_owned(), version.into());
+    }
+    if !config.eq_ignore_ascii_case("Debug")
+        && ctx
+            .var_safe(0, "CMAKE_Swift_COMPILATION_MODE_DEFAULT")
+            .is_empty()
+    {
+        attrs.insert("SWIFT_COMPILATION_MODE".to_owned(), "wholemodule".into());
+    }
+    apply_attributes(
+        &ctx,
+        &mut attrs,
+        ctx.interp.dir_final_vars[0]
+            .iter()
+            .filter_map(|(key, value)| value.map(|value| (key, value))),
+        "CMAKE_XCODE_ATTRIBUTE_",
+        None,
+    );
+    attrs
+}
+
+fn inherited(value: String) -> Value {
+    scalar_list([value, "$(inherited)".to_owned()])
+}
+
+fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &str) -> Attributes {
+    let ctx = ctx.for_config(config);
+    let mut framework_dirs = Vec::new();
+    let mut defs = vec![format!("'CMAKE_INTDIR=\"{CONFIGURATION}\"'")];
+    let mut attrs = attributes([
+        ("ALWAYS_SEARCH_USER_PATHS", "NO".into()),
+        ("COMBINE_HIDPI_IMAGES", "YES".into()),
+        ("GCC_GENERATE_DEBUGGING_SYMBOLS", "YES".into()),
+        ("GCC_INLINES_ARE_PRIVATE_EXTERN", "NO".into()),
+        ("GCC_OPTIMIZATION_LEVEL", "0".into()),
+        ("GCC_SYMBOLS_PRIVATE_EXTERN", "NO".into()),
+        ("INSTALL_PATH", "".into()),
+        ("OTHER_LDFLAGS", inherited(String::new())),
+        ("OTHER_REZFLAGS", "".into()),
+        ("PRODUCT_NAME", name.into()),
+        ("SECTORDER_FLAGS", "".into()),
+        ("USE_HEADERMAP", "NO".into()),
+        ("WARNING_CFLAGS", scalar_list(["$(inherited)".to_owned()])),
+    ]);
+    let directory = target.map_or(0, |target| target.makefile);
+    let target_archs = target
+        .and_then(|target| {
+            target.props.get(&format!(
+                "OSX_ARCHITECTURES_{}",
+                config.to_ascii_uppercase()
+            ))
+        })
+        .or_else(|| target.and_then(|target| target.props.get("OSX_ARCHITECTURES")));
+    let archs = target_archs.map_or_else(
+        || architectures(&ctx, directory),
+        |value| expand_list(value, false),
+    );
+    if !archs.is_empty() {
+        attrs.insert("ARCHS".to_owned(), archs.join(" ").into());
+        attrs.insert("ONLY_ACTIVE_ARCH".to_owned(), "NO".into());
+    }
+    if let Some(target) = target.filter(|target| native(target)) {
+        let temp_dir = target_temp_dir(&ctx, target, CONFIGURATION);
+        let dir = if target.kind == TargetKind::ObjectLibrary {
+            temp_dir.clone()
+        } else {
+            gt::directory(&ctx, target, config, gt::ArtifactType::Runtime)
+        };
+        let names = gt::full_name_components(&ctx, target, config, gt::ArtifactType::Runtime);
+        attrs.extend(attributes([
+            ("CONFIGURATION_BUILD_DIR", dir.into()),
+            ("PRODUCT_NAME", names.base.clone().into()),
+            ("TARGET_TEMP_DIR", temp_dir.into()),
+        ]));
+        if target.kind != TargetKind::ObjectLibrary {
+            let prefix = if target.is_framework_on_apple() || target.is_cf_bundle_on_apple() {
+                ""
+            } else {
+                names.prefix.as_str()
+            };
+            attrs.extend(attributes([
+                ("EXECUTABLE_PREFIX", prefix.into()),
+                ("EXECUTABLE_SUFFIX", names.suffix.as_str().into()),
+            ]));
+        }
+        let language = gt::linker_language(&ctx, target, config);
+        let languages: BTreeSet<_> = gt::sources(&ctx, target, config)
+            .iter()
+            .filter(|source| source.kind == gt::SourceKind::ObjectSource)
+            .map(|source| source.language.clone())
+            .collect();
+        for lang in languages {
+            let compile = flags::compile_target_vars(&ctx, target, config, &lang);
+            let mut parts: Vec<_> = compile.flags.split_ascii_whitespace().collect();
+            if let Some((index, optimization)) =
+                parts.iter().enumerate().rev().find_map(|(index, value)| {
+                    value
+                        .strip_prefix("-O")
+                        .filter(|v| matches!(*v, "0" | "1" | "2" | "3" | "s" | "fast" | "z"))
+                        .map(|v| (index, v))
+                })
+            {
+                attrs.insert("GCC_OPTIMIZATION_LEVEL".to_owned(), optimization.into());
+                parts.remove(index);
+            }
+            let key = match lang.as_str() {
+                "CXX" | "OBJCXX" => "OTHER_CPLUSPLUSFLAGS",
+                "Swift" => "OTHER_SWIFT_FLAGS",
+                _ => "OTHER_CFLAGS",
+            };
+            let mut text = parts.join(" ");
+            if !compile.includes.is_empty() {
+                flags::append(&mut text, &compile.includes);
+            }
+            attrs.insert(key.to_owned(), inherited(text));
+            if lang == "Swift" {
+                swift_settings(&ctx, target, config, &mut attrs);
+                continue;
+            }
+            for (definition, _) in flags::compile_define_items(&ctx, target, config, &lang) {
+                let definition =
+                    crate::outconv::escape_for_shell(&definition, crate::outconv::FLAG_IS_UNIX);
+                if !defs.contains(&definition) {
+                    defs.push(definition);
+                }
+            }
+        }
+        let link_flags = flags::link_flag_vars(&ctx, target, config, &language);
+        let mut extra = link_flags.flags;
+        flags::append(&mut extra, &link_flags.link_flags);
+        if target.kind == TargetKind::SharedLibrary {
+            let library = gt::names(&ctx, target, config);
+            if !target.is_framework_on_apple() && library.real != library.output {
+                let product = library
+                    .real
+                    .strip_prefix(&names.prefix)
+                    .and_then(|name| name.strip_suffix(&names.suffix))
+                    .unwrap_or(&library.real);
+                attrs.insert("PRODUCT_NAME".to_owned(), product.into());
+            }
+            let mut directory = install_name::install_name_dir_for_build_tree(&ctx, target, config);
+            if library.real != library.shared_object || directory.is_empty() {
+                let name = format!("{directory}{}", library.shared_object);
+                flags::append(&mut extra, &format!("-install_name {}", escape_path(&name)));
+                directory.clear();
+            }
+            attrs.insert(
+                "INSTALL_PATH".to_owned(),
+                directory.strip_suffix('/').unwrap_or(&directory).into(),
+            );
+            for (attribute, property, fallback) in [
+                ("DYLIB_CURRENT_VERSION", "MACHO_CURRENT_VERSION", "VERSION"),
+                (
+                    "DYLIB_COMPATIBILITY_VERSION",
+                    "MACHO_COMPATIBILITY_VERSION",
+                    "SOVERSION",
+                ),
+            ] {
+                let (major, minor, patch) = gt::target_version_fallback(target, property, fallback);
+                let version = if (major, minor, patch) == (0, 0, 0) {
+                    String::new()
+                } else {
+                    format!("{major}.{minor}.{patch}")
+                };
+                attrs.insert(attribute.to_owned(), version.into());
+            }
+        }
+        let mut link_settings = vec![extra];
+        link_settings.extend(
+            gt::sources(&ctx, target, config)
+                .iter()
+                .filter(|source| source.object_library.is_some())
+                .map(|source| escape_path(&source.path)),
+        );
+        if matches!(
+            target.kind,
+            TargetKind::ObjectLibrary | TargetKind::StaticLibrary
+        ) {
+            attrs.remove("OTHER_LDFLAGS");
+            attrs.insert("OTHER_LIBTOOLFLAGS".to_owned(), scalar_list(link_settings));
+            if !target.is_framework_on_apple() {
+                attrs.insert("LIBRARY_STYLE".to_owned(), "STATIC".into());
+            }
+        } else {
+            let (libraries, dirs) = link::xcode_link_line(&ctx, target, config, &language);
+            framework_dirs = dirs;
+            let mut ld = String::new();
+            for text in [&libraries.link_path, &libraries.libraries] {
+                flags::append(&mut ld, text);
+            }
+            if !ld.is_empty() {
+                link_settings.push(ld);
+            }
+            link_settings.push("$(inherited)".to_owned());
+            attrs.insert("OTHER_LDFLAGS".to_owned(), scalar_list(link_settings));
+        }
+        if target.kind == TargetKind::SharedLibrary {
+            attrs.insert("LIBRARY_STYLE".to_owned(), "DYNAMIC".into());
+        }
+        if target.kind == TargetKind::ModuleLibrary {
+            attrs.insert("LIBRARY_STYLE".to_owned(), "BUNDLE".into());
+            if !target.is_cf_bundle_on_apple() {
+                attrs.insert("MACH_O_TYPE".to_owned(), "mh_bundle".into());
+                attrs.insert("GCC_DYNAMIC_NO_PIC".to_owned(), "NO".into());
+            }
+        }
+        if target.is_framework_on_apple() {
+            attrs.insert(
+                "FRAMEWORK_VERSION".to_owned(),
+                gt::framework_version(target).into(),
+            );
+            if target.kind == TargetKind::StaticLibrary {
+                attrs.insert("MACH_O_TYPE".to_owned(), "staticlib".into());
+            }
+        }
+        if target.is_bundle_on_apple() {
+            if let Some(extension) = target.props.get("BUNDLE_EXTENSION") {
+                attrs.insert("WRAPPER_EXTENSION".to_owned(), extension.into());
+            }
+            attrs.insert("INFOPLIST_FILE".to_owned(), plist_path(&ctx, target).into());
+        }
+    }
+    defs.push("$(inherited)".to_owned());
+    attrs.insert("GCC_PREPROCESSOR_DEFINITIONS".to_owned(), scalar_list(defs));
+    if let Some(target) = target {
+        apply_attributes(
+            &ctx,
+            &mut attrs,
+            target
+                .props
+                .iter()
+                .map(|(key, value)| (key.as_str(), value.as_str())),
+            "XCODE_ATTRIBUTE_",
+            Some(target),
+        );
+    }
+    if !framework_dirs.is_empty() {
+        let key = "FRAMEWORK_SEARCH_PATHS";
+        let mut paths = match attrs.remove(key) {
+            Some(Value::List(paths)) => paths,
+            Some(path) => vec![path],
+            None => Vec::new(),
+        };
+        paths.extend(framework_dirs.iter().map(|path| escape_path(path).into()));
+        paths.push("$(inherited)".into());
+        attrs.insert(key.to_owned(), Value::List(paths));
+    }
+    attrs
+}
+
+fn swift_settings(ctx: &GenCtx, target: &Target, config: &str, attrs: &mut Attributes) {
+    let conditions = flags::compile_define_items(ctx, target, config, "Swift")
+        .into_iter()
+        .map(|(definition, _)| match definition.split_once('=') {
+            Some((name, _)) => name.to_owned(),
+            None => definition,
+        });
+    attrs.insert(
+        "SWIFT_ACTIVE_COMPILATION_CONDITIONS".to_owned(),
+        scalar_list(conditions),
+    );
+    let default = ctx.var_safe(target.makefile, "CMAKE_Swift_COMPILATION_MODE_DEFAULT");
+    if !default.is_empty() {
+        let mode = target
+            .props
+            .get("Swift_COMPILATION_MODE")
+            .unwrap_or(&default);
+        match ctx.genex(mode, Some(target), Some("Swift")).as_str() {
+            "wholemodule" => {
+                attrs.insert("SWIFT_COMPILATION_MODE".to_owned(), "wholemodule".into());
+            }
+            "incremental" | "singlefile" => {}
+            _ => ctx.message(
+                crate::messages::MessageType::AuthorWarning,
+                ctx.dir_backtrace(target.makefile),
+                format!("Unknown Swift_COMPILATION_MODE on target '{}'", target.name),
+            ),
+        }
+    }
+}
+
+fn plist_path(ctx: &GenCtx, target: &Target) -> String {
+    format!(
+        "{}/CMakeFiles/{}.dir/Info.plist",
+        ctx.interp.makefiles[target.makefile].binary_dir, target.name
+    )
+}
+
+fn product_type(target: &Target) -> (&str, &str) {
+    let (product, file_type) = match target.kind {
+        TargetKind::Executable if is_on_opt(target.props.get("MACOSX_BUNDLE")) => {
+            ("application", "compiled.mach-o.executable")
+        }
+        TargetKind::StaticLibrary | TargetKind::SharedLibrary if target.is_framework_on_apple() => {
+            ("framework", "wrapper.framework")
+        }
+        TargetKind::ObjectLibrary | TargetKind::StaticLibrary => ("library.static", "archive.ar"),
+        TargetKind::SharedLibrary => ("library.dynamic", "compiled.mach-o.dylib"),
+        TargetKind::ModuleLibrary if target.is_xctest_on_apple() => {
+            ("bundle.unit-test", "wrapper.cfbundle")
+        }
+        TargetKind::ModuleLibrary if target.is_cf_bundle_on_apple() => {
+            ("bundle", "wrapper.plug-in")
+        }
+        _ => ("tool", "compiled.mach-o.executable"),
+    };
+    (
+        product,
+        target
+            .props
+            .get("XCODE_EXPLICIT_FILE_TYPE")
+            .unwrap_or(file_type),
+    )
+}
+
+struct GeneratedTarget {
+    node: Index,
+    group: Option<Index>,
+    product: Option<Index>,
+    product_name: String,
+}
+
+/// The setting group of cmGlobalXCodeGenerator::CreateXCodeSourceFile.
+fn source_settings(
+    ctx: &GenCtx,
+    target: &Target,
+    source: &gt::SourceInfo,
+    package: &osx_bundle::SourceFileFlags,
+) -> Attributes {
+    use osx_bundle::SourceFileType::{PrivateHeader, PublicHeader};
+    let mut settings = Attributes::new();
+    let mut compiler_flags = String::new();
+    let specific = ctx.for_config("NO-PER-CONFIG-SUPPORT-IN-XCODE");
+    let directory = target.makefile;
+    let target_key = ctx.target_key(target);
+    for name in [
+        "COMPILE_FLAGS",
+        "COMPILE_OPTIONS",
+        "COMPILE_DEFINITIONS",
+        "INCLUDE_DIRECTORIES",
+    ] {
+        let Some(value) = gt::source_prop(ctx, directory, &source.path, name) else {
+            continue;
+        };
+        let evaluated = specific.genex_eval(
+            &value,
+            directory,
+            Some(&target_key),
+            (!source.language.is_empty()).then_some(source.language.as_str()),
+            true,
+            &source.backtrace,
+        );
+        if evaluated.context_sensitive {
+            ctx.error(
+                ctx.dir_backtrace(directory),
+                format!("Xcode does not support per-config per-source {name}:\n  {value}\nspecified for source:\n  {}\n", source.path),
+            );
+            continue;
+        }
+        if name == "COMPILE_FLAGS" {
+            flags::append(&mut compiler_flags, &evaluated.value);
+            continue;
+        }
+        let prefix = match name {
+            "COMPILE_DEFINITIONS" => "-D".to_owned(),
+            "INCLUDE_DIRECTORIES" => ctx.var_safe(
+                directory,
+                &format!("CMAKE_INCLUDE_FLAG_{}", source.language),
+            ),
+            _ => String::new(),
+        };
+        for value in expand_list(&evaluated.value, false) {
+            let stripped = if name == "COMPILE_DEFINITIONS" {
+                value.strip_prefix("-D").unwrap_or(&value)
+            } else {
+                &value
+            };
+            flags::append(
+                &mut compiler_flags,
+                &format!("{prefix}{}", flags::shell(stripped)),
+            );
+        }
+    }
+    if is_on_opt(
+        gt::source_prop(ctx, directory, &source.path, "SKIP_PRECOMPILE_HEADERS").as_deref(),
+    ) {
+        flags::append(&mut compiler_flags, "-DCMAKE_SKIP_PRECOMPILE_HEADERS");
+    }
+    if !compiler_flags.is_empty() {
+        settings.insert("COMPILER_FLAGS".to_owned(), compiler_flags.into());
+    }
+    let mut attrs = Vec::new();
+    if target.is_framework_on_apple() {
+        match package.kind {
+            PrivateHeader => attrs.push("Private".to_owned()),
+            PublicHeader => attrs.push("Public".to_owned()),
+            _ => {}
+        }
+    }
+    attrs.extend(expand_list(
+        &gt::source_prop(ctx, directory, &source.path, "XCODE_FILE_ATTRIBUTES").unwrap_or_default(),
+        false,
+    ));
+    if !attrs.is_empty() {
+        settings.insert("ATTRIBUTES".to_owned(), scalar_list(attrs));
+    }
+    settings
+}
+
+fn file_sources(
+    graph: &mut Graph,
+    ctx: &GenCtx,
+    target: &Target,
+    phases: &mut Vec<Index>,
+) -> io::Result<(Index, Vec<Index>)> {
+    let root = &ctx.interp.home_source;
+    let source_dir = &ctx.interp.makefiles[target.makefile].source_dir;
+    let cmakelists = ctx.interp.project_list_file(source_dir);
+    let list_ref = file_ref(graph, root, &cmakelists, "sourcecode.text")?;
+    let mut source_groups: BTreeMap<&str, Vec<Index>> = BTreeMap::new();
+    let mut found = BTreeSet::new();
+    let mut objects = Vec::new();
+    let mut external_objects = Vec::new();
+    let mut headers = Vec::new();
+    let mut resources = Vec::new();
+    let mut mac_content = BTreeMap::<String, Vec<Index>>::new();
+    let mut deep_resources = BTreeMap::<String, Vec<Index>>::new();
+    use osx_bundle::SourceFileType::{
+        DeepResource, MacContent, PrivateHeader, PublicHeader, Resource,
+    };
+    for source in gt::sources(ctx, target, &ctx.config).iter() {
+        if !found.insert(&source.path)
+            || source.path == cmakelists
+            || source.object_library.is_some()
+            || source.kind == gt::SourceKind::CustomCommandOutput
+        {
+            continue;
+        }
+        let (source_group, file_type) = match (source.kind, source.language.as_str()) {
+            (gt::SourceKind::Header, _) => ("Header Files", "sourcecode.c.h"),
+            (gt::SourceKind::ObjectSource, "C") => ("Source Files", "sourcecode.c.c"),
+            (gt::SourceKind::ObjectSource, "CXX") => ("Source Files", "sourcecode.cpp.cpp"),
+            (gt::SourceKind::ObjectSource, "OBJC") => ("Source Files", "sourcecode.c.objc"),
+            (gt::SourceKind::ObjectSource, "OBJCXX") => ("Source Files", "sourcecode.cpp.objcpp"),
+            (gt::SourceKind::ObjectSource, "Swift") => ("Source Files", "sourcecode.swift"),
+            (gt::SourceKind::ExternalObject, _) => ("Object Files", "compiled.mach-o.objfile"),
+            _ => ("", "text"),
+        };
+        let file = file_ref(graph, root, &source.path, file_type)?;
+        source_groups.entry(source_group).or_default().push(file);
+        let package = osx_bundle::target_source_file_flags(ctx, target, &source.path, None);
+        let is_bundle = target.is_bundle_on_apple();
+        let build_files = match (package.kind, source.kind) {
+            (MacContent, _) if is_bundle => {
+                Some(mac_content.entry(package.mac_folder.clone()).or_default())
+            }
+            (DeepResource, _) if is_bundle => Some(
+                deep_resources
+                    .entry(package.mac_folder.clone())
+                    .or_default(),
+            ),
+            (PrivateHeader | PublicHeader, _) | (_, gt::SourceKind::Header)
+                if target.is_framework_on_apple() =>
+            {
+                Some(&mut headers)
+            }
+            (Resource, _) | (_, gt::SourceKind::Resource) if is_bundle => Some(&mut resources),
+            (_, gt::SourceKind::ObjectSource) => Some(&mut objects),
+            (_, gt::SourceKind::ExternalObject) => Some(&mut external_objects),
+            _ => None,
+        };
+        if let Some(files) = build_files {
+            let mut attrs = attributes([("fileRef", Value::Ref(file))]);
+            let settings = source_settings(ctx, target, source, &package);
+            if !settings.is_empty() {
+                attrs.insert("settings".to_owned(), Value::Group(settings));
+            }
+            files.push(graph.add(Kind::BuildFile, "", Some(source.path.clone()), attrs)?);
+        }
+    }
+    if !headers.is_empty() {
+        phases.push(phase(graph, Kind::Headers, "Headers", headers)?);
+    }
+    if !resources.is_empty() {
+        phases.push(phase(graph, Kind::Resources, "Resources", resources)?);
+    }
+    let embedded = crate::apple::Sdk::of(&ctx.var_safe(target.makefile, "CMAKE_OSX_SYSROOT"))
+        != crate::apple::Sdk::MacOs;
+    for (folder, files, spec) in mac_content
+        .into_iter()
+        .map(|(folder, files)| (folder, files, "6"))
+        .chain(
+            deep_resources
+                .into_iter()
+                .map(|(folder, files)| (folder, files, "7")),
+        )
+    {
+        let destination = if spec == "7" || embedded || target.is_framework_on_apple() {
+            folder
+        } else if folder == "MacOS" {
+            String::new()
+        } else {
+            format!("../{folder}")
+        };
+        let mut attrs = base_phase(files);
+        attrs.extend(attributes([
+            ("dstSubfolderSpec", spec.into()),
+            ("dstPath", destination.into()),
+        ]));
+        phases.push(graph.add(Kind::CopyFiles, "", Some("Copy files".to_owned()), attrs)?);
+    }
+    if !objects.is_empty() {
+        phases.push(phase(graph, Kind::Sources, "Sources", objects)?);
+    }
+    let mut children = Vec::new();
+    if let Some(files) = source_groups.remove("") {
+        children.extend(files);
+    }
+    for (name, files) in source_groups {
+        children.push(group(graph, Some(name), files)?);
+    }
+    children.push(list_ref);
+    Ok((
+        group(graph, Some(&target.name), children)?,
+        external_objects,
+    ))
+}
+
+fn add_target(
+    graph: &mut Graph,
+    ctx: &GenCtx,
+    target: Option<&Target>,
+    name: &str,
+    source_commands: &[commands::SourceCommand<'_>],
+) -> io::Result<GeneratedTarget> {
+    let tree = &ctx.interp.home_binary;
+    let dir = target.map_or(tree.as_str(), |target| {
+        ctx.interp.makefiles[target.makefile].binary_dir.as_str()
+    });
+    let mut phases = Vec::new();
+    let mut product = None;
+    let mut product_name = name.to_owned();
+    let source_group = if let Some(target) = target {
+        phases.extend(commands::target_phase(
+            graph,
+            ctx,
+            target,
+            CustomCommandKind::PreBuild,
+        )?);
+        phases.extend(commands::source_phases(
+            graph,
+            ctx,
+            target,
+            source_commands,
+        )?);
+        let (group, external_objects) = file_sources(graph, ctx, target, &mut phases)?;
+        phases.extend(commands::target_phase(
+            graph,
+            ctx,
+            target,
+            CustomCommandKind::PreLink,
+        )?);
+        if native(target) {
+            phases.push(phase(
+                graph,
+                Kind::Frameworks,
+                "Frameworks",
+                external_objects,
+            )?);
+        }
+        phases.extend(commands::target_phase(
+            graph,
+            ctx,
+            target,
+            CustomCommandKind::PostBuild,
+        )?);
+        Some(group)
+    } else if name == ALL {
+        let rules = group(graph, Some("CMake Rules"), Vec::new())?;
+        let list = file_ref(
+            graph,
+            &ctx.interp.home_source,
+            &ctx.interp.project_list_file(&ctx.interp.home_source),
+            "sourcecode.text",
+        )?;
+        Some(group(graph, Some(name), vec![rules, list])?)
+    } else {
+        None
+    };
+    let kind = if target.is_some_and(native) {
+        Kind::NativeTarget
+    } else {
+        Kind::AggregateTarget
+    };
+    if kind == Kind::AggregateTarget {
+        shell_phase(
+            graph,
+            name,
+            None,
+            "# shell script goes here\nexit 0".to_owned(),
+            Vec::new(),
+            Vec::new(),
+            false,
+        )?;
+    }
+    if target.is_none() && name == INSTALL {
+        phases.push(commands::install_phase(graph, ctx)?);
+    } else if target.is_none() {
+        let output = format!("{tree}/CMakeFiles/{name}");
+        let title = format!("Generate CMakeFiles/{name}");
+        let command = if name == ALL {
+            "echo Build\\ all\\ projects".to_owned()
+        } else {
+            format!(
+                "make -f {}",
+                flags::shell(&format!("{tree}/CMakeScripts/ReRunCMake.make"))
+            )
+        };
+        let mut script = String::from("set -e\n");
+        for config in &ctx.configs {
+            writeln!(
+                script,
+                "if test \"$CONFIGURATION\" = \"{config}\"; then :\n  cd {}\n  {command}\nfi",
+                flags::shell(tree)
+            )
+            .unwrap();
+        }
+        phases.push(shell_phase(
+            graph,
+            &output,
+            Some(&title),
+            script,
+            Vec::new(),
+            vec![output.clone()],
+            true,
+        )?);
+    }
+    let mut attrs = attributes([
+        ("buildPhases", references(phases)),
+        ("dependencies", references([])),
+        ("name", name.into()),
+        ("productName", name.into()),
+    ]);
+    if let Some(target) = target.filter(|target| native(target)) {
+        let (product_type, file_type) = product_type(target);
+        let kind = target.props.get("XCODE_PRODUCT_TYPE").map_or_else(
+            || format!("com.apple.product-type.{product_type}"),
+            str::to_owned,
+        );
+        product_name = if target.kind == TargetKind::ObjectLibrary {
+            format!("lib{name}.a")
+        } else {
+            gt::full_name(ctx, target, &ctx.config, gt::ArtifactType::Runtime)
+        };
+        let file = graph.add(
+            Kind::FileReference,
+            "",
+            Some(name.to_owned()),
+            attributes([
+                ("explicitFileType", file_type.into()),
+                ("path", product_name.clone().into()),
+                ("sourceTree", "BUILT_PRODUCTS_DIR".into()),
+            ]),
+        )?;
+        product = Some(file);
+        attrs.extend(attributes([
+            ("buildRules", references([])),
+            ("productReference", Value::Ref(file)),
+            ("productType", kind.into()),
+        ]));
+        let plist = plist_path(ctx, target);
+        if target.is_framework_on_apple() {
+            osx_bundle::generate_framework_info_plist(ctx, target, "$(EXECUTABLE_NAME)", &plist);
+        } else if target.is_app_bundle_on_apple() || target.is_cf_bundle_on_apple() {
+            osx_bundle::generate_apple_info_plist(ctx, target, "$(EXECUTABLE_NAME)", &plist);
+        }
+    }
+    let config = add_configurations(graph, ctx, kind, name, |config| {
+        target_settings(ctx, target, name, config)
+    })?;
+    attrs.insert("buildConfigurationList".to_owned(), Value::Ref(config));
+    let node = graph.add(
+        kind,
+        &target_key(dir, tree, name, kind),
+        Some(name.to_owned()),
+        attrs,
+    )?;
+    stored(graph, ctx, node, name);
+    Ok(GeneratedTarget {
+        node,
+        group: source_group,
+        product,
+        product_name,
+    })
+}
+
+fn add_dependency(
+    graph: &mut Graph,
+    root: Index,
+    dependee: Index,
+    name: &str,
+) -> io::Result<Index> {
+    let proxy = graph.add(
+        Kind::ContainerItemProxy,
+        "",
+        Some("PBXContainerItemProxy".to_owned()),
+        attributes([
+            ("containerPortal", Value::Ref(root)),
+            ("proxyType", "1".into()),
+            ("remoteGlobalIDString", Value::Ref(dependee)),
+            ("remoteInfo", name.into()),
+        ]),
+    )?;
+    graph.add(
+        Kind::TargetDependency,
+        "",
+        Some("PBXTargetDependency".to_owned()),
+        attributes([
+            ("target", Value::Ref(dependee)),
+            ("targetProxy", Value::Ref(proxy)),
+        ]),
+    )
+}
+
+fn makefile_path(path: &str) -> String {
+    let mut result = String::new();
+    for character in path.chars() {
+        if matches!(character, '\\' | ' ' | '#') {
+            result.push('\\');
+        }
+        result.push(character);
+    }
+    result
+}
+
+fn regeneration(ctx: &GenCtx) -> io::Result<()> {
+    let root = &ctx.interp.home_binary;
+    let files = ctx
+        .interp
+        .makefiles
+        .iter()
+        .flat_map(|mf| &mf.list_files)
+        .cloned()
+        .chain(expand_list(
+            ctx.interp
+                .ext
+                .misc
+                .get("cmake-depend-files")
+                .map_or("", String::as_str),
+            false,
+        ))
+        .chain(
+            ctx.cmake_depend_files
+                .borrow()
+                .iter()
+                .map(|(_, file)| file.clone()),
+        )
+        .collect::<BTreeSet<_>>();
+    let mut text = String::from(
+        "# Generated by CMake, DO NOT EDIT\n\nTARGETS:= \nempty:= \nspace:= $(empty) $(empty)\nspaceplus:= $(empty)\\ $(empty)\n\n",
+    );
+    let glob_verify = ctx.interp.ext.glob_verify.as_ref();
+    for path in files.iter().chain(glob_verify.map(|(_, stamp)| stamp)) {
+        writeln!(
+            text,
+            "TARGETS += $(subst $(space),$(spaceplus),$(wildcard {}))",
+            makefile_path(path)
+        )
+        .unwrap();
+    }
+    text.push('\n');
+    let check_cache = makefile_path(&format!("{root}/CMakeFiles/cmake.check_cache"));
+    let cmake = makefile_path(&ctx.interp.cmake_command);
+    if let Some((script, _)) = glob_verify {
+        writeln!(
+            text,
+            ".NOTPARALLEL:\n\n.PHONY: all VERIFY_GLOBS\n\nall: VERIFY_GLOBS {check_cache}\n\nVERIFY_GLOBS:\n\t{cmake} -P {}\n",
+            makefile_path(script)
+        )
+        .unwrap();
+    }
+    write!(
+        text,
+        "{check_cache}: $(TARGETS)\n\t{cmake} -S{} -B{}",
+        makefile_path(&ctx.interp.home_source),
+        makefile_path(root)
+    )
+    .unwrap();
+    if ctx.interp.ignore_compile_warning_as_error {
+        text.push_str(" --compile-no-warning-as-error");
+    }
+    if ctx.interp.ignore_link_warning_as_error {
+        text.push_str(" --link-no-warning-as-error");
+    }
+    text.push('\n');
+    let path = Path::new(root).join("CMakeScripts/ReRunCMake.make");
+    crate::fsutil::write_if_different(&path, &text)
+}
+
+fn supported(ctx: &GenCtx, target: &Target) -> bool {
+    // cmGeneratorTarget::GetConfigCommonSourceFilesForXcode.
+    let source_paths = |config: &str| {
+        gt::sources(&ctx.for_config(config), target, config)
+            .iter()
+            .filter(|source| source.object_library.is_none())
+            .map(|source| source.path.clone())
+            .collect::<Vec<_>>()
+    };
+    if let Some((first, others)) = ctx.configs.split_first() {
+        let common = source_paths(first);
+        for config in others {
+            let paths = source_paths(config);
+            if paths != common {
+                ctx.error(
+                    ctx.dir_backtrace(target.makefile),
+                    format!(
+                        "Target \"{}\" has source files which vary by configuration. This is not supported by the \"Xcode\" generator.\nConfig \"{first}\":\n  {}\nConfig \"{config}\":\n  {}\n",
+                        target.name,
+                        common.join("\n  "),
+                        paths.join("\n  "),
+                    ),
+                );
+                return false;
+            }
+        }
+    }
+    let error = if gt::sources(ctx, target, &ctx.config).iter().any(|source| {
+        (source.kind == gt::SourceKind::ObjectSource
+            && !matches!(
+                source.language.as_str(),
+                "C" | "CXX" | "OBJC" | "OBJCXX" | "Swift"
+            ))
+            || source.kind == gt::SourceKind::CxxModuleSource
+    }) {
+        Some("this source language or generated source")
+    } else {
+        None
+    };
+    if let Some(error) = error {
+        ctx.error(
+            target.backtrace.clone(),
+            format!(
+                "The cmake-rust Xcode generator does not support {error} on target \"{}\".",
+                target.name
+            ),
+        );
+        false
+    } else {
+        true
+    }
+}
+
+pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
+    let source = &ctx.interp.home_source;
+    let directory = &ctx.interp.home_binary;
+    let name = ctx.interp.get_safe("CMAKE_PROJECT_NAME");
+    let targets = targets(ctx);
+    if targets.iter().any(|target| !supported(ctx, target)) {
+        return Ok(());
+    }
+    let Some(source_commands) = commands::plan_sources(ctx, &targets) else {
+        return Ok(());
+    };
+    let regen = !ctx.interp.is_on("CMAKE_SUPPRESS_REGENERATION");
+    let install = install_enabled(ctx);
+    let mut graph = Graph::default();
+    let mut styles = Vec::new();
+    for config in &ctx.configs {
+        styles.push(graph.add(
+            Kind::BuildStyle,
+            "",
+            Some(config.clone()),
+            attributes([
+                (
+                    "buildSettings",
+                    Value::Group(attributes([("COPY_PHASE_STRIP", "NO".into())])),
+                ),
+                ("name", config.clone().into()),
+            ]),
+        )?);
+    }
+    let root_configs = add_configurations(&mut graph, ctx, Kind::Project, &name, |config| {
+        project_settings(ctx, config)
+    })?;
+    let version = ctx.var_safe(0, "XCODE_VERSION");
+    let mut parts = version.split('.');
+    let major = parts
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+        .unwrap_or_default();
+    let minor = parts
+        .next()
+        .and_then(|part| part.parse::<u32>().ok())
+        .unwrap_or_default();
+    let upgrade = format!("{:04}", major * 100 + minor * 10);
+    let root = graph.add(
+        Kind::Project,
+        "",
+        Some("Project object".to_owned()),
+        attributes([
+            (
+                "attributes",
+                Value::Group(attributes([
+                    ("BuildIndependentTargetsInParallel", "YES".into()),
+                    ("LastUpgradeCheck", upgrade.clone().into()),
+                ])),
+            ),
+            ("buildConfigurationList", Value::Ref(root_configs)),
+            ("buildSettings", Value::Group(Attributes::new())),
+            ("buildStyles", references(styles)),
+            ("compatibilityVersion", "Xcode 3.2".into()),
+            ("hasScannedForEncodings", "0".into()),
+            (
+                "projectDirPath",
+                relative_if_under(directory, source).into(),
+            ),
+            ("projectRoot", "".into()),
+        ]),
+    )?;
+    stored(&mut graph, ctx, root, &format!("PROJECT_{name}"));
+
+    let project = Path::new(directory).join(format!("{name}.xcodeproj"));
+    let mut nodes = BTreeMap::new();
+    let mut ordered = Vec::new();
+    let mut groups = Vec::new();
+    let mut products = Vec::new();
+    let mut generated_schemes = false;
+    for (target_name, target) in std::iter::once((ALL, None))
+        .chain(
+            targets
+                .iter()
+                .map(|target| (target.name.as_str(), Some(*target))),
+        )
+        .chain(regen.then_some((ZERO, None)))
+        .chain(install.then_some((INSTALL, None)))
+    {
+        let commands = target
+            .and_then(|target| source_commands.get(&ctx.target_key(target)))
+            .map_or(&[][..], Vec::as_slice);
+        let target_node = add_target(&mut graph, ctx, target, target_name, commands)?;
+        if ctx.interp.in_try_compile
+            || target.is_some_and(|target| is_on_opt(target.props.get("XCODE_GENERATE_SCHEME")))
+        {
+            scheme::write(
+                ctx,
+                &project,
+                &upgrade,
+                target_name,
+                target_node
+                    .product
+                    .as_ref()
+                    .map(|_| target_node.product_name.as_str()),
+                graph.id(target_node.node),
+                target,
+            )?;
+            generated_schemes = true;
+        }
+        groups.extend(target_node.group);
+        products.extend(target_node.product);
+        ordered.push(target_node.node);
+        nodes.insert(target_name, target_node.node);
+    }
+    let framework_group = group(&mut graph, Some("Frameworks"), Vec::new())?;
+    let product_group = group(&mut graph, Some("Products"), products)?;
+    let resource_group = group(&mut graph, Some("Resources"), Vec::new())?;
+    groups.extend([product_group, framework_group, resource_group]);
+    let main = group(&mut graph, None, groups)?;
+    graph.set(root, "mainGroup", Value::Ref(main));
+    graph.set(root, "targets", references(ordered));
+    let mut all_deps = Vec::new();
+    for target in &targets {
+        let mut dependencies = Vec::new();
+        if regen {
+            dependencies.push(add_dependency(&mut graph, root, nodes[ZERO], ZERO)?);
+        }
+        if !is_on_opt(target.props.get("EXCLUDE_FROM_ALL")) {
+            all_deps.push(add_dependency(
+                &mut graph,
+                root,
+                nodes[target.name.as_str()],
+                &target.name,
+            )?);
+        }
+        for dependency in link::target_depends(ctx, target).iter() {
+            let dep = &ctx.interp.ext.targets[&dependency.key];
+            if let Some(&node) = nodes.get(dep.name.as_str()) {
+                dependencies.push(add_dependency(&mut graph, root, node, &dep.name)?);
+            }
+        }
+        graph.set(
+            nodes[target.name.as_str()],
+            "dependencies",
+            references(dependencies),
+        );
+    }
+    if regen {
+        all_deps.push(add_dependency(&mut graph, root, nodes[ZERO], ZERO)?);
+        regeneration(ctx)?;
+    }
+    graph.set(nodes[ALL], "dependencies", references(all_deps));
+    if install {
+        let dependency = if crate::util::is_off_opt(
+            ctx.var(0, "CMAKE_SKIP_INSTALL_ALL_DEPENDENCY").as_deref(),
+        ) {
+            Some(ALL)
+        } else {
+            regen.then_some(ZERO)
+        };
+        if let Some(dependency) = dependency {
+            let edge = add_dependency(&mut graph, root, nodes[dependency], dependency)?;
+            graph.set(nodes[INSTALL], "dependencies", references([edge]));
+        }
+    }
+    let text = graph.render(root)?;
+    crate::fsutil::write_if_different(&project.join("project.pbxproj"), &text)?;
+    scheme::workspace(&project, generated_schemes)?;
+
+    let mut dirs = String::new();
+    for target in targets {
+        writeln!(dirs, "{}", gt::support_directory(ctx, target)).unwrap();
+    }
+    writeln!(dirs, "{directory}/CMakeFiles/{ALL}.dir").unwrap();
+    if regen {
+        writeln!(dirs, "{directory}/CMakeFiles/{ZERO}.dir").unwrap();
+    }
+    crate::fsutil::write_if_different(
+        &Path::new(directory).join("CMakeFiles/TargetDirectories.txt"),
+        &dirs,
+    )
+}

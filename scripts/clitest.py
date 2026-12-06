@@ -20,7 +20,7 @@ import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from difftest import DATA_ROOT, ORACLE, ROOT, TEST_PATH
+from difftest import DATA_ROOT, DATA_ROOT_ALIASES, ORACLE, ROOT, TEST_PATH
 
 
 class Unrepresentable(Exception):
@@ -48,7 +48,7 @@ def run(binary, case, *, oracle):
             # (CMake reports Windows paths with '/').
             # Longest first, so a path inside another is not split by it.
             paths = ((binary, b"<CMAKE>"), (binary.parent.parent, b"<PREFIX>"),
-                     (work, b"<WORK>"), (Path(DATA_ROOT), b"<ROOT>"))
+                     (work, b"<WORK>"), *((Path(root), b"<ROOT>") for root in DATA_ROOT_ALIASES))
             for path, token in sorted(paths, key=lambda item: -len(os.fsencode(item[0]))):
                 native = os.fsencode(path)
                 for spelling in (native, native.replace(b"\\", b"/"), native.replace(b"/", b"\\")):
@@ -110,10 +110,14 @@ def run(binary, case, *, oracle):
                 )
             if step.get("ninja_capabilities") and oracle:
                 # Project the pinned build onto this implementation's supported
-                # generators (Ninja Multi-Config, Ninja). Leave the remaining bytes exact.
+                # capabilities entries. Preserve their ordering on each host.
+                xcode = (b'{"extraGenerators":[],"name":"Xcode",'
+                         b'"platformSupport":false,"toolsetSupport":true},'
+                         if sys.platform == "darwin" else b"")
                 stdout = re.sub(
                     rb'"generators":\[.*?\],"serverMode"',
-                    b'"generators":[{"extraGenerators":["Kate"],"name":"Ninja Multi-Config",'
+                    b'"generators":[' + xcode
+                    + b'{"extraGenerators":["Kate"],"name":"Ninja Multi-Config",'
                     b'"platformSupport":false,"toolsetSupport":false},'
                     b'{"extraGenerators":["CodeBlocks","CodeLite",'
                     b'"Eclipse CDT4","Kate","Sublime Text 2"],"name":"Ninja",'

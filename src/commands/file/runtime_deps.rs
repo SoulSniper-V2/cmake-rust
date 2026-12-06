@@ -1,7 +1,6 @@
-//! `cmFileCommand`'s `HandleGetRuntimeDependenciesCommand` for Linux:
-//! `cmRuntimeDependencyArchive`, `cmBinUtilsLinuxELFLinker`,
-//! `cmBinUtilsLinuxELFObjdumpGetRuntimeDependenciesTool` and
-//! `cmLDConfigLDConfigTool`.
+//! `cmFileCommand`'s `HandleGetRuntimeDependenciesCommand` for ELF and Mach-O.
+
+mod macho;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::process::Command;
@@ -52,6 +51,7 @@ impl Filter {
 enum LinkerKind {
     LinuxElf,
     WindowsPe,
+    MacosMacho,
 }
 
 /// `cmRuntimeDependencyArchive` merged with the platform linkers and their
@@ -587,6 +587,7 @@ pub(super) fn get_runtime_dependencies(interp: &mut Interp, args: &[String]) -> 
     let linker_kind = match platform.as_str() {
         "linux+elf" => LinkerKind::LinuxElf,
         "windows+pe" => LinkerKind::WindowsPe,
+        "macos+macho" => LinkerKind::MacosMacho,
         _ => {
             return Err(fatal(
                 interp,
@@ -607,10 +608,15 @@ pub(super) fn get_runtime_dependencies(interp: &mut Interp, args: &[String]) -> 
             "dumpbin".to_owned()
         };
     } else if tool.is_empty() {
-        tool = "objdump".to_owned();
+        tool = match linker_kind {
+            LinkerKind::MacosMacho => "otool",
+            _ => "objdump",
+        }
+        .to_owned();
     }
     let valid_tool = match linker_kind {
         LinkerKind::LinuxElf => tool == "objdump",
+        LinkerKind::MacosMacho => tool == "otool",
         LinkerKind::WindowsPe => matches!(tool.as_str(), "objdump" | "dumpbin"),
     };
     if !valid_tool {
@@ -674,21 +680,29 @@ pub(super) fn get_runtime_dependencies(interp: &mut Interp, args: &[String]) -> 
         interp,
     };
 
-    let inputs = [
-        parsed.multi("EXECUTABLES"),
-        parsed.multi("LIBRARIES"),
-        parsed.multi("MODULES"),
-    ]
-    .concat();
-    for file in &inputs {
-        if !archive.scan_dependencies_entry(file) {
-            let message = if archive.error.is_empty() {
-                "file unknown error.".to_owned()
+    let bundle_executable = parsed.single("BUNDLE_EXECUTABLE").unwrap_or_default();
+    let mut scanner = macho::Scanner::default();
+    for group in ["EXECUTABLES", "LIBRARIES", "MODULES"] {
+        for file in parsed.multi(group) {
+            let error = if linker_kind == LinkerKind::MacosMacho {
+                let executable = if group == "EXECUTABLES" {
+                    file
+                } else {
+                    bundle_executable
+                };
+                scanner.scan(&mut archive, file, executable).err()
             } else {
-                format!("file {}", archive.error)
+                (!archive.scan_dependencies_entry(file)).then(|| {
+                    if archive.error.is_empty() {
+                        "unknown error.".to_owned()
+                    } else {
+                        std::mem::take(&mut archive.error)
+                    }
+                })
             };
-            let interp = archive.interp;
-            return Err(fatal(interp, &message));
+            if let Some(error) = error {
+                return Err(fatal(archive.interp, &format!("file {error}")));
+            }
         }
     }
 

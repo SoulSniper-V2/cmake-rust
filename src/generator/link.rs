@@ -129,6 +129,29 @@ pub(crate) fn link_depends(
     information::link_depends(&query, target)
 }
 
+/// Xcode runs link rules from the source directory and expands build settings
+/// in the full artifact paths passed to OTHER_LDFLAGS.
+pub(crate) fn xcode_link_line(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+) -> (LinkLine, Vec<String>) {
+    let query = Query {
+        base_computer: true,
+        xcode_build_settings: true,
+        ..Query::new(ctx, config, language)
+    };
+    link_information(ctx, target, config, language)
+        .map(|info| {
+            (
+                information::line(&query, target, &info),
+                info.framework_paths.clone(),
+            )
+        })
+        .unwrap_or_default()
+}
+
 pub fn link_line(ctx: &GenCtx, target: &Target, config: &str, language: &str) -> LinkLine {
     let query = Query::new(ctx, config, language);
     link_information(ctx, target, config, language)
@@ -475,6 +498,42 @@ pub fn target_depends(ctx: &GenCtx, target: &Target) -> std::rc::Rc<Vec<TargetDe
     target_graph::direct_depends(ctx, target)
 }
 
+fn visit_target_order(
+    ctx: &GenCtx,
+    key: &str,
+    wanted: &HashSet<String>,
+    visiting: &mut HashSet<String>,
+    emitted: &mut HashSet<String>,
+    ordered: &mut Vec<String>,
+) {
+    if emitted.contains(key) || !visiting.insert(key.to_owned()) {
+        return;
+    }
+    if let Some(target) = ctx.interp.ext.targets.get(key) {
+        for depend in target_depends(ctx, target).iter() {
+            visit_target_order(ctx, &depend.key, wanted, visiting, emitted, ordered);
+        }
+    }
+    visiting.remove(key);
+    emitted.insert(key.to_owned());
+    if wanted.contains(key) {
+        ordered.push(key.to_owned());
+    }
+}
+
+/// `cmGlobalGenerator::GetLocalGeneratorTargetsInOrder`: target creation
+/// order, rearranged so direct dependencies are generated first.
+pub(super) fn dependency_ordered_keys(ctx: &GenCtx, keys: &[String]) -> Vec<String> {
+    let wanted: HashSet<String> = keys.iter().cloned().collect();
+    let mut visiting = HashSet::new();
+    let mut emitted = HashSet::new();
+    let mut ordered = Vec::new();
+    for key in keys {
+        visit_target_order(ctx, key, &wanted, &mut visiting, &mut emitted, &mut ordered);
+    }
+    ordered
+}
+
 /// `cmGlobalGenerator::CheckTargetLinkLibraries` +
 /// `cmGeneratorTarget::CheckLinkLibraries` (cmGeneratorTarget_Link.cxx):
 /// verify the link structures memoized during generation.  Targets with
@@ -804,6 +863,8 @@ pub(crate) struct Query<'a, 'i> {
     for_response: bool,
     /// `cmLinkLineComputer::UseWatcomQuote`.
     use_watcom_quote: bool,
+    /// Xcode parses quotes and expands its build settings in path arguments.
+    xcode_build_settings: bool,
 }
 
 impl<'a, 'i> Query<'a, 'i> {
@@ -829,6 +890,7 @@ impl<'a, 'i> Query<'a, 'i> {
             link_script_shell: false,
             for_response: false,
             use_watcom_quote: false,
+            xcode_build_settings: false,
         }
     }
 
@@ -848,6 +910,9 @@ impl<'a, 'i> Query<'a, 'i> {
 
     /// `cmLinkLineComputer::ConvertToOutputFormat` (SHELL).
     fn shell(&self, value: &str) -> String {
+        if self.xcode_build_settings {
+            return super::xcode::escape_path(value);
+        }
         let flags = if self.base_computer {
             0
         } else {

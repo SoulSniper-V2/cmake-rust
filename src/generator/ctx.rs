@@ -1379,6 +1379,13 @@ impl<'a> GenCtx<'a> {
             }
             report(super::export::write_build_exports(self));
             report(super::visualstudio::generate::generate(self));
+        } else if self.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+            for dir in 0..self.interp.makefiles.len() {
+                report(super::install::write_install_script(self, dir));
+                report(super::tests::write_test_file(self, dir));
+            }
+            report(super::export::write_build_exports(self));
+            report(super::xcode::generate(self));
         } else {
             // cmGlobalGenerator::Generate runs every local generator and
             // writes TargetDirectories.txt even after an earlier error (for

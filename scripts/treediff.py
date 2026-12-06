@@ -22,7 +22,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-VALIDATION = "/tmp/cmake-rust-validation.hSLgEZHR"
+VALIDATION = os.environ.get("CMAKE_RUST_VALIDATION", "/tmp/cmake-rust-validation.hSLgEZHR")
 ORACLE = Path(VALIDATION) / "kitware-reference/bin/cmake"
 
 
