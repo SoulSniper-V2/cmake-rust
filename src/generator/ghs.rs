@@ -824,15 +824,6 @@ fn write_sources(
         } else {
             find_source_group(ctx, target.makefile, &source.path)
         };
-        if target.generator_provided
-            && source.path
-                == format!(
-                    "{}/CMakeFiles/{}",
-                    ctx.interp.makefiles[target.makefile].binary_dir, target.name
-                )
-        {
-            continue;
-        }
         grouped.entry(group).or_default().push(source.clone());
     }
     if tag == GpjType::CustomTarget && !grouped.contains_key("CMake Rules") {
