@@ -1213,6 +1213,7 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
     let mut groups = Vec::new();
     let mut products = Vec::new();
     let mut generated_schemes = false;
+    let mut product_of: BTreeMap<String, Index> = BTreeMap::new();
     for (target_name, target) in std::iter::once((ALL, None))
         .chain(
             targets
@@ -1244,6 +1245,9 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
             generated_schemes = true;
         }
         groups.extend(target_node.group);
+        if let Some(product) = target_node.product {
+            product_of.insert(target_name.to_owned(), product);
+        }
         products.extend(target_node.product);
         ordered.push(target_node.node);
         nodes.insert(target_name, target_node.node);
@@ -1256,6 +1260,15 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
     graph.set(root, "mainGroup", Value::Ref(main));
     graph.set(root, "targets", references(ordered));
     let mut all_deps = Vec::new();
+    let mut embed = Embedding {
+        source: source.clone(),
+        product_of,
+        build_files: BTreeMap::new(),
+        file_refs: BTreeMap::new(),
+        framework_children: Vec::new(),
+        resource_children: Vec::new(),
+        names: targets.iter().map(|target| target.name.clone()).collect(),
+    };
     for target in &targets {
         let mut dependencies = Vec::new();
         if regen {
@@ -1280,7 +1293,32 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
             "dependencies",
             references(dependencies),
         );
+        // AddEmbeddedFrameworks, ...PlugIns, ...AppExtensions,
+        // ...ExtensionKitExtensions, ...Resources, ...XPCServices.
+        for (phase_name, property, spec, remove_headers, default_path) in EMBED_KINDS {
+            add_embedded_objects(
+                &mut graph,
+                &mut embed,
+                target,
+                nodes[target.name.as_str()],
+                phase_name,
+                property,
+                spec,
+                remove_headers,
+                default_path,
+            )?;
+        }
     }
+    graph.set(
+        framework_group,
+        "children",
+        references(embed.framework_children.iter().copied()),
+    );
+    graph.set(
+        resource_group,
+        "children",
+        references(embed.resource_children.iter().copied()),
+    );
     if regen {
         all_deps.push(add_dependency(&mut graph, root, nodes[ZERO], ZERO)?);
         regeneration(ctx)?;
@@ -1315,4 +1353,279 @@ pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
         &Path::new(directory).join("CMakeFiles/TargetDirectories.txt"),
         &dirs,
     )
+}
+
+/// The embed build phases: (phase name, property, dstSubfolderSpec,
+/// RemoveHeadersOnCopy by default, default dstPath).
+const EMBED_KINDS: [(&str, &str, &str, bool, &str); 6] = [
+    (
+        "Embed Frameworks",
+        "XCODE_EMBED_FRAMEWORKS",
+        "10",
+        false,
+        "",
+    ),
+    ("Embed PlugIns", "XCODE_EMBED_PLUGINS", "13", false, ""),
+    (
+        "Embed App Extensions",
+        "XCODE_EMBED_APP_EXTENSIONS",
+        "13",
+        true,
+        "",
+    ),
+    (
+        "Embed App Extensions",
+        "XCODE_EMBED_EXTENSIONKIT_EXTENSIONS",
+        "16",
+        true,
+        "$(EXTENSIONS_FOLDER_PATH)",
+    ),
+    ("Embed Resources", "XCODE_EMBED_RESOURCES", "7", false, ""),
+    (
+        "Embed XPC Services",
+        "XCODE_EMBED_XPC_SERVICES",
+        "16",
+        false,
+        "$(CONTENTS_FOLDER_PATH)/XPCServices",
+    ),
+];
+
+/// Project-wide state of the embed phases: `FileRefToEmbedBuildFileMap`,
+/// `FileRefs`/`GroupMap` for path references, and the Frameworks and
+/// Resources group children.
+struct Embedding {
+    source: String,
+    product_of: BTreeMap<String, Index>,
+    build_files: BTreeMap<Index, Index>,
+    file_refs: BTreeMap<String, Index>,
+    framework_children: Vec<Index>,
+    resource_children: Vec<Index>,
+    names: BTreeSet<String>,
+}
+
+/// `IsLibraryType`.
+fn is_library_type(file_type: &str) -> bool {
+    matches!(
+        file_type,
+        "wrapper.framework"
+            | "wrapper.xcframework"
+            | "archive.ar"
+            | "compiled.mach-o.objfile"
+            | "compiled.mach-o.dylib"
+            | "compiled.mach-o.executable"
+            | "sourcecode.text-based-dylib-definition"
+    )
+}
+
+/// `GetSourcecodeValueFromFileExtension` without a source language, as used
+/// for paths that are not source files.
+fn path_file_type(ext: &str) -> (&'static str, bool) {
+    match ext.to_ascii_lowercase().as_str() {
+        "o" => ("compiled.mach-o.objfile", true),
+        "xctest" => ("wrapper.cfbundle", false),
+        "xib" => ("file.xib", true),
+        "storyboard" => ("file.storyboard", true),
+        "mm" => ("sourcecode.cpp.objcpp", false),
+        "m" => ("sourcecode.c.objc", false),
+        "swift" => ("sourcecode.swift", false),
+        "plist" => ("sourcecode.text.plist", false),
+        "h" => ("sourcecode.c.h", false),
+        "hxx" | "hpp" | "txx" | "pch" | "hh" | "inl" => ("sourcecode.cpp.h", false),
+        "png" | "gif" | "jpg" => ("image", true),
+        "txt" => ("sourcecode.text", false),
+        "metal" => ("sourcecode.metal", false),
+        "mig" => ("sourcecode.mig", false),
+        "tbd" => ("sourcecode.text-based-dylib-definition", false),
+        "a" => ("archive.ar", true),
+        "dylib" => ("compiled.mach-o.dylib", true),
+        "framework" => ("wrapper.framework", true),
+        "xcassets" => ("folder.assetcatalog", true),
+        "xcconfig" => ("text.xcconfig", true),
+        _ => ("default", false),
+    }
+}
+
+/// `CreateXCodeFileReferenceFromPath(fullpath, target, "", nullptr)`.
+fn embed_file_ref(
+    graph: &mut Graph,
+    embed: &mut Embedding,
+    target: &Target,
+    fullpath: &str,
+) -> io::Result<Option<Index>> {
+    let mut path = crate::util::collapse_full_path(fullpath, "");
+    if let Some(framework) =
+        crate::apple::split_framework_path(&path, crate::apple::FrameworkFormat::Relaxed)
+    {
+        path = framework.framework_path();
+    }
+    let name = filename_name(&path).to_owned();
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext).to_owned();
+    let (file_type, last_known) = if Path::new(&path).is_dir() {
+        let directory = match ext.to_ascii_lowercase().as_str() {
+            "framework" => "wrapper.framework",
+            "xcframework" => "wrapper.xcframework",
+            "xcassets" => "folder.assetcatalog",
+            _ => "folder",
+        };
+        (directory, true)
+    } else if ext.is_empty() {
+        ("compiled.mach-o.executable", true)
+    } else {
+        path_file_type(&ext)
+    };
+    let key = format!("{}-{path}", target.name);
+    let shown = if is_library_type(file_type) {
+        path.clone()
+    } else {
+        relative_if_under(&embed.source, &path)
+    };
+    let source_tree = if Path::new(&shown).is_absolute() {
+        "<absolute>"
+    } else {
+        "SOURCE_ROOT"
+    };
+    let attrs = attributes([
+        ("fileEncoding", "4".into()),
+        (
+            if last_known {
+                "lastKnownFileType"
+            } else {
+                "explicitFileType"
+            },
+            file_type.into(),
+        ),
+        ("name", filename_name(&shown).into()),
+        ("path", shown.clone().into()),
+        ("sourceTree", source_tree.into()),
+    ]);
+    if let Some(&existing) = embed.file_refs.get(&key) {
+        for (name, value) in attrs {
+            graph.set(existing, &name, value);
+        }
+        return Ok(Some(existing));
+    }
+    let children = if is_library_type(file_type) {
+        &mut embed.framework_children
+    } else if file_type == "folder" {
+        &mut embed.resource_children
+    } else {
+        return Ok(None);
+    };
+    let file = graph.add(Kind::FileReference, "", Some(path.clone()), attrs)?;
+    children.push(file);
+    embed.file_refs.insert(key, file);
+    Ok(Some(file))
+}
+
+/// `cmGlobalXCodeGenerator::AddEmbeddedObjects`.
+#[allow(clippy::too_many_arguments)]
+fn add_embedded_objects(
+    graph: &mut Graph,
+    embed: &mut Embedding,
+    target: &Target,
+    node: Index,
+    phase_name: &str,
+    property: &str,
+    spec: &str,
+    remove_headers_default: bool,
+    default_path: &str,
+) -> io::Result<()> {
+    if !(target.is_framework_on_apple()
+        || is_on_opt(target.props.get("MACOSX_BUNDLE"))
+        || target.is_cf_bundle_on_apple())
+    {
+        return Ok(());
+    }
+    let Some(files) = target.props.get(property) else {
+        return Ok(());
+    };
+    let destination = target
+        .props
+        .get(&format!("{property}_PATH"))
+        .unwrap_or(default_path)
+        .to_owned();
+    let mut build_files: Vec<Index> = Vec::new();
+    for file in expand_list(files, false) {
+        let build_file = if embed.names.contains(&file) {
+            let Some(&product) = embed.product_of.get(&file) else {
+                eprintln!("CMake Error: Target {file} is missing product reference");
+                continue;
+            };
+            if let Some(&existing) = embed.build_files.get(&product) {
+                existing
+            } else {
+                let build_file = graph.add(
+                    Kind::BuildFile,
+                    "",
+                    None,
+                    attributes([("fileRef", Value::Ref(product))]),
+                )?;
+                embed.build_files.insert(product, build_file);
+                build_file
+            }
+        } else if crate::apple::is_path_to_framework(&file)
+            || file.ends_with(".dylib")
+            || Path::new(&file).is_dir()
+        {
+            let Some(file_ref) = embed_file_ref(graph, embed, target, &file)? else {
+                eprintln!("CMake Error: Can't create build file for {file}");
+                continue;
+            };
+            graph.add(
+                Kind::BuildFile,
+                "",
+                Some(crate::util::collapse_full_path(&file, "")),
+                attributes([("fileRef", Value::Ref(file_ref))]),
+            )?
+        } else {
+            eprintln!("CMake Error: Can't find a build file for {file}");
+            continue;
+        };
+        let mut actions = Vec::new();
+        let remove_headers = target
+            .props
+            .get(&format!("{property}_REMOVE_HEADERS_ON_COPY"))
+            .map_or(remove_headers_default, crate::util::is_on);
+        if remove_headers {
+            actions.push(Value::from("RemoveHeadersOnCopy"));
+        }
+        if target
+            .props
+            .get(&format!("{property}_CODE_SIGN_ON_COPY"))
+            .is_some_and(crate::util::is_on)
+        {
+            actions.push(Value::from("CodeSignOnCopy"));
+        }
+        if !actions.is_empty() {
+            graph.set(
+                build_file,
+                "settings",
+                Value::Group(attributes([("ATTRIBUTES", Value::List(actions))])),
+            );
+        }
+        if !build_files.contains(&build_file) {
+            build_files.push(build_file);
+        }
+    }
+    let phase = graph.add(
+        Kind::CopyFiles,
+        "",
+        Some(phase_name.to_owned()),
+        attributes([
+            ("buildActionMask", "2147483647".into()),
+            ("dstPath", destination.into()),
+            ("dstSubfolderSpec", spec.into()),
+            ("files", references(build_files)),
+            ("name", phase_name.into()),
+            ("runOnlyForDeploymentPostprocessing", "0".into()),
+        ]),
+    )?;
+    // Before the post-build phase, which is expected to be last.
+    if let Some(Value::List(phases)) = graph.get(node, "buildPhases") {
+        let mut phases = phases.clone();
+        let at = phases.len().saturating_sub(1);
+        phases.insert(at, Value::Ref(phase));
+        graph.set(node, "buildPhases", Value::List(phases));
+    }
+    Ok(())
 }

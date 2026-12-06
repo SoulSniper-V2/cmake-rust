@@ -168,6 +168,10 @@ impl Graph {
         self.objects[index].id = id;
     }
 
+    pub(super) fn get(&self, index: Index, name: &str) -> Option<&Value> {
+        self.objects[index].attributes.get(name)
+    }
+
     pub(super) fn set(&mut self, index: Index, name: &str, value: Value) {
         self.objects[index]
             .attributes
