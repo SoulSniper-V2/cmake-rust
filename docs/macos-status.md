@@ -193,3 +193,42 @@ and release Clippy with warnings denied also passed.
 Linux gates for the initial Xcode port passed with 942/942 Rust tests,
 1283/1283 difftest, 538/538 clitest, and 178/178 projdiff. The trace-filter
 change also passed the audited Linux RunCMake.add_library suite (22/22).
+
+## Xcode generator port, December 2026
+
+The Xcode generator now follows `cmGlobalXCodeGenerator` structurally:
+
+- one `.xcodeproj` per `project()` root (`ProjectMap`), with
+  `CMAKE_XCODE_GENERATE_TOP_LEVEL_PROJECT_ONLY`;
+- `ALL_BUILD` and `ZERO_CHECK` are real generator-provided utility targets
+  (`AddExtraTargets`), so the file API, schemes and dependencies see them;
+- `AddDependAndLinkInformation`: the "Link Binary With Libraries" phase
+  (`XCODE_LINK_BUILD_PHASE_MODE`), `LIBRARY_SEARCH_PATHS` with CMP0142,
+  leftover link items as `OTHER_LDFLAGS` entries, `.xcframework` search
+  paths, and the Xcode branches of `cmComputeLinkInformation`;
+- `CreateBuildSettings`: header/framework search paths (system and user),
+  `LD_RUNPATH_SEARCH_PATHS`, `extraLinkOptions` with `LINKER:` expansion,
+  inherited settings, precompiled prefix headers and the
+  `AddPchDependencies` skip rule, `xcconfig` base configurations;
+- source and `FOLDER` groups, source file types, `CMakeLists.txt` build
+  files, `IsExcluded`, interface libraries with sources, and a faithful
+  `cmXCodeScheme` (diagnostics, testables, launch/profile actions).
+
+CPack gained the macOS generators `DragNDrop` (including SLA resources
+through `hdiutil udifrez`), `Bundle` and `productbuild`.
+
+Results on `exhibit-mac` (macOS 27.2, Xcode 27.0), Xcode generator,
+scored against the Xcode-configured Kitware 4.1.0 oracle: the full RunCMake
+lane passed 5,704 of 5,710 eligible cases at `bb0e89a`; the remaining
+CMP0115 and `ExcludeFromAll` cases pass at `a4d6a086` (131/131 in the
+affected suites). The two `pax-zstd` archive cases differ only by the
+Zstandard frame checksum flag: Homebrew libarchive 3.8.2 and later always
+writes checksums, while Kitware CMake vendors libarchive 3.7.9. The Rust
+port loads the system libarchive, so byte-identical Zstandard archives on
+macOS need a libarchive older than 3.8.2.
+
+The Ninja lane on the same host passed 6,101 of 6,106 eligible cases at
+`a4d6a086`. The failures are the three `pax-zstd` archive cases (the
+system libarchive delegates Zstandard to the external `zstd` program) and
+`target_link_options` `LINKER_expansion-LINKER_NESTED{,_SHELL}`, where the
+Apple `-Xlinker` wrapper re-expands a nested `LINKER:` prefix.
