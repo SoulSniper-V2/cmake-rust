@@ -504,6 +504,10 @@ fn target_settings(ctx: &GenCtx, target: Option<&Target>, name: &str, config: &s
         }
         if target.kind == TargetKind::SharedLibrary {
             attrs.insert("LIBRARY_STYLE".to_owned(), "DYNAMIC".into());
+            // Request .tbd file generation.
+            if gt::has_import_library(&ctx, target, config) {
+                attrs.insert("GENERATE_TEXT_BASED_STUBS".to_owned(), "YES".into());
+            }
         }
         if target.kind == TargetKind::ModuleLibrary {
             attrs.insert("LIBRARY_STYLE".to_owned(), "BUNDLE".into());

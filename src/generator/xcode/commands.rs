@@ -194,11 +194,30 @@ pub(super) fn target_phase(
         ]],
         ..CustomCommand::default()
     });
+    // CreateBuildPhases: the import library (.tbd) symlinks of a
+    // non-framework target with an import library.
+    let import_symlinks = (stage == CustomCommandKind::PostBuild
+        && !target.is_framework_on_apple()
+        && gt::has_import_library(ctx, target, ""))
+    .then(|| CustomCommand {
+        kind: stage,
+        makefile: target.makefile,
+        command_lines: vec![vec![
+            ctx.var_safe(target.makefile, "CMAKE_COMMAND"),
+            "-E".to_owned(),
+            "cmake_symlink_library".to_owned(),
+            format!("$<TARGET_IMPORT_FILE:{}>", target.name),
+            format!("$<TARGET_SONAME_IMPORT_FILE:{}>", target.name),
+            format!("$<TARGET_LINKER_IMPORT_FILE:{}>", target.name),
+        ]],
+        ..CustomCommand::default()
+    });
     let commands: Vec<_> = target
         .custom_commands
         .iter()
         .filter(|command| command.kind == stage)
         .chain(symlinks.as_ref())
+        .chain(import_symlinks.as_ref())
         .collect();
     if commands.is_empty() {
         return Ok(None);

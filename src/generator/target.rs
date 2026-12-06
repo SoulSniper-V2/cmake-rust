@@ -1097,10 +1097,27 @@ fn is_csharp_only(ctx: &GenCtx, target: &Target, config: &str) -> bool {
     languages.len() == 1 && languages.contains("CSharp")
 }
 
-/// `cmGeneratorTarget::HasImportLibrary` (without the Xcode
-/// GENERATE_TEXT_BASED_STUBS attribute override).
+/// `cmGeneratorTarget::HasImportLibrary`.
 pub fn has_import_library(ctx: &GenCtx, target: &Target, config: &str) -> bool {
     let platform = target.platform;
+    // Xcode honors XCODE_ATTRIBUTE_GENERATE_TEXT_BASED_STUBS (property, then
+    // the CMAKE_ variable) for Apple text stubs.
+    let generate_stubs = if ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
+        match target
+            .props
+            .get("XCODE_ATTRIBUTE_GENERATE_TEXT_BASED_STUBS")
+        {
+            Some(value) => value == "YES",
+            None => ctx
+                .var(
+                    target.makefile,
+                    "CMAKE_XCODE_ATTRIBUTE_GENERATE_TEXT_BASED_STUBS",
+                )
+                .is_none_or(|value| value == "YES"),
+        }
+    } else {
+        true
+    };
     (platform.dll
         && (target.kind == TargetKind::SharedLibrary || target.is_executable_with_exports())
         // Assemblies which have only managed code do not have import
@@ -1111,7 +1128,8 @@ pub fn has_import_library(ctx: &GenCtx, target: &Target, config: &str) -> bool {
             && supports_text_stubs(
                 ctx.var(target.makefile, "APPLE").as_deref(),
                 ctx.var(target.makefile, "CMAKE_TAPI").as_deref(),
-            ))
+            )
+            && generate_stubs)
 }
 
 /// `cmGeneratorTarget::HasImplibGNUtoMS`.
