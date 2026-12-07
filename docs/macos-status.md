@@ -232,3 +232,17 @@ The Ninja lane on the same host passed 6,101 of 6,106 eligible cases at
 system libarchive delegates Zstandard to the external `zstd` program) and
 `target_link_options` `LINKER_expansion-LINKER_NESTED{,_SHELL}`, where the
 Apple `-Xlinker` wrapper re-expands a nested `LINKER:` prefix.
+
+### Final results at `cfd8b7c1`
+
+The nested `LINKER:` cases were a double resolution of `LINK_OPTIONS`
+wrappers (once in the usage evaluation, once in the flag builder), visible
+only with Apple's separated `-Xlinker` wrapper; they are fixed. For the
+Zstandard cases, the Rust `cmake` now loads a libarchive installed next to
+the executable before the system one, as Windows does with `archive.dll`;
+the validation stage installs libarchive 3.7.9, the version CMake bundles.
+
+| Lane | Result |
+|---|---:|
+| RunCMake, Xcode generator | **5,709 / 5,709** |
+| RunCMake, Ninja generator | **6,106 / 6,106** |
