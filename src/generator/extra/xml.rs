@@ -42,6 +42,7 @@ pub struct XmlWriter {
 
 impl XmlWriter {
     /// `cmXMLWriter(output, level)`: indentation starts at `level`.
+    #[cfg(unix)]
     pub fn with_level(level: usize) -> XmlWriter {
         let mut writer = XmlWriter::new();
         writer.level = level;

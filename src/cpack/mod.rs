@@ -230,6 +230,7 @@ struct Component {
     installation_types: Vec<String>,
     archive_file: String,
     /// `cmCPackComponent::Plist`.
+    #[cfg_attr(not(unix), allow(dead_code))]
     plist: String,
     dependencies: Vec<String>,
     files: Vec<String>,
@@ -270,8 +271,10 @@ struct Generator {
     trace: bool,
     trace_expand: bool,
     /// cmCPackDragNDropGenerator::slaDirectory.
+    #[cfg_attr(not(unix), allow(dead_code))]
     sla_directory: String,
     /// cmCPackDragNDropGenerator::singleLicense.
+    #[cfg_attr(not(unix), allow(dead_code))]
     single_license: bool,
 }
 

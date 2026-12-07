@@ -181,6 +181,8 @@ fn load() -> Result<La, String> {
         .map(CString::as_c_str)
         .chain(names.iter().copied())
         .collect();
+    #[cfg(not(unix))]
+    let names = names.to_vec();
     let library = crate::dylib::load(&names)
         .map_err(|reason| format!("could not load libarchive: {reason}"))?;
     macro_rules! sym {

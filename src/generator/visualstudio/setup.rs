@@ -551,7 +551,10 @@ mod com {
             let mut enumerator = null_mut();
             let vtable2 = unsafe { *(config2 as *const *const ISetupConfiguration2Vtbl) };
             unsafe {
-                ((*vtable2).base.enum_instances)(config2 as *mut ISetupConfiguration, &mut enumerator)
+                ((*vtable2).base.enum_instances)(
+                    config2 as *mut ISetupConfiguration,
+                    &mut enumerator,
+                )
             };
             unsafe { release(config2) };
             let mut result = Vec::new();
