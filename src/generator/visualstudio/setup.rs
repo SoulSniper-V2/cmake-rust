@@ -1,9 +1,7 @@
 //! Visual Studio Installer instance discovery (cmVSSetupAPIHelper).
 //!
-//! The primary implementation uses the same information as vswhere.  The
-//! command is invoked with `-products *` because the COM API (upstream's
-//! primary path) also reports Build Tools instances; vswhere's default
-//! product filter hides them.
+//! Instances come from the Setup Configuration COM API; vswhere is only
+//! consulted when that API is unavailable, as upstream does.
 
 use std::path::Path;
 
@@ -187,7 +185,7 @@ fn enumerate_instances() -> Vec<InstanceInfo> {
 
 #[cfg(windows)]
 fn enumerate_instances_com() -> Option<Vec<InstanceInfo>> {
-    com::enumerate_instances().filter(|instances| !instances.is_empty())
+    com::enumerate_instances()
 }
 
 #[cfg(windows)]
@@ -204,7 +202,7 @@ fn enumerate_instances_vswhere() -> Vec<InstanceInfo> {
     }
     let program = command.unwrap_or_else(|| "vswhere.exe".to_owned());
     let output = std::process::Command::new(program)
-        .args(["-products", "*", "-format", "json"])
+        .args(["-format", "json"])
         .output();
     let Ok(output) = output else {
         return Vec::new();
@@ -543,23 +541,19 @@ mod com {
                 return None;
             }
             let config = config as *mut ISetupConfiguration;
+            // Upstream calls EnumInstances (through ISetupConfiguration2),
+            // which skips incomplete instances; EnumAllInstances would not.
             let config2 =
                 unsafe { query_interface(config as *mut IUnknown, &IID_ISETUP_CONFIGURATION2) };
+            if config2.is_null() {
+                return None;
+            }
             let mut enumerator = null_mut();
-            if !config2.is_null() {
-                let vtable2 = unsafe { *(config2 as *const *const ISetupConfiguration2Vtbl) };
-                unsafe {
-                    ((*vtable2).enum_all_instances)(
-                        config2 as *mut ISetupConfiguration,
-                        &mut enumerator,
-                    )
-                };
-                unsafe { release(config2) };
-            }
-            if enumerator.is_null() {
-                let vtable = unsafe { (*config).vtable };
-                unsafe { ((*vtable).enum_instances)(config, &mut enumerator) };
-            }
+            let vtable2 = unsafe { *(config2 as *const *const ISetupConfiguration2Vtbl) };
+            unsafe {
+                ((*vtable2).base.enum_instances)(config2 as *mut ISetupConfiguration, &mut enumerator)
+            };
+            unsafe { release(config2) };
             let mut result = Vec::new();
             if !enumerator.is_null() {
                 loop {
