@@ -212,6 +212,16 @@ def run_capture(command: list[str], cwd: Path, env: dict[str, str]) -> tuple[int
     return proc.returncode, proc.stdout.decode(errors="replace"), proc.stderr.decode(errors="replace")
 
 
+def cache_value(cache: Path, name: str) -> str:
+    if not cache.exists():
+        return ""
+    for line in cache.read_text(errors="replace").splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.split(":", 1)[0] == name:
+            return value
+    return ""
+
+
 def ctest_for(cmake: str) -> str:
     suffix = ".exe" if cmake.lower().endswith(".exe") else ""
     return str(Path(cmake).with_name(f"ctest{suffix}"))
@@ -244,9 +254,17 @@ def configure_case(
     ctest_code = None
     ctest_output = ""
     if build_too and code == 0:
+        make_program = cache_value(build / "CMakeCache.txt", "CMAKE_MAKE_PROGRAM")
         if "Ninja" in generator:
             tool_command = [ninja, "-C", str(build)]
             shown = ninja
+        elif make_program and "Makefiles" in generator:
+            # Build with the tool this side's configure selected (jom,
+            # mingw32-make, MSYS make, nmake), as `cmake --build` would.
+            tool_command = [make_program]
+            if "NMake" in generator and "JOM" not in generator:
+                tool_command.append("/nologo")
+            shown = Path(make_program).name
         elif "NMake" in generator:
             tool_command = ["nmake", "/nologo"]
             shown = "nmake"
