@@ -261,6 +261,21 @@ pub fn escape_for_shell(input: &str, flags: u32) -> String {
     shell_get_argument(input, flags)
 }
 
+/// `escapeForShellOldStyle` (cmCustomCommandGenerator.cxx): on Windows an
+/// argument with spaces and no quotes is quoted; elsewhere each space is
+/// backslash-escaped.
+pub fn escape_for_shell_old_style(value: &str) -> String {
+    if cfg!(windows) {
+        if value.contains(' ') && !value.contains('"') {
+            format!("\"{value}\"")
+        } else {
+            value.to_owned()
+        }
+    } else {
+        value.replace(' ', "\\ ")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

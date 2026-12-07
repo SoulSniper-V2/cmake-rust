@@ -19,7 +19,7 @@ from pathlib import Path
 
 BINARY_SUFFIXES = {
     ".bin", ".d", ".def", ".dll", ".exe", ".exp", ".idb", ".ilk", ".lib",
-    ".manifest", ".obj", ".pdb", ".pch", ".res", ".rsp", ".so", ".ts",
+    ".manifest", ".obj", ".pdb", ".pch", ".res", ".so", ".ts",
 }
 SKIP_NAMES = {
     "CMakeConfigureLog.yaml", "CMakeError.log", "CMakeOutput.log",

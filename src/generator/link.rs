@@ -48,6 +48,10 @@ pub struct LinkLine {
     pub link_depends: Vec<String>,
     /// Extra order-only dependencies, appended after target artifacts.
     pub shared_symlinks: Vec<String>,
+    /// `cmLinkLineComputer::ForResponse`: the values are written to a
+    /// response file, so directory separators are not converted for the
+    /// shell.
+    pub for_response: bool,
     /// ELF rpath substitution for an installed target, before shell escaping.
     pub rpath_change: Option<(String, String)>,
     /// Build-tree and install-tree runtime directories for

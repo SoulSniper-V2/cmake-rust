@@ -5811,8 +5811,8 @@ impl<'a> MakefileGenerator<'a> {
                 line.extend(
                     crate::util::expand_list(&args, false)
                         .iter()
-                        // Global targets use EscapeForShellOldStyle.
-                        .map(|arg| arg.replace(' ', "\\ ")),
+                        // Global targets use escapeForShellOldStyle.
+                        .map(|arg| crate::outconv::escape_for_shell_old_style(arg)),
                 );
             }
             line.push("$(ARGS)".to_owned());
@@ -6503,14 +6503,16 @@ fn need_relink_before_install(ctx: &GenCtx<'_>, target: &Target, language: &str)
     build_rpath || install_rpath
 }
 
+/// `OutputLinkLibraries`: values are shell-converted
+/// (`ConvertDirectorySeparatorsForShell`) unless they go to a response file.
 fn makefile_link_libraries(line: &super::link::LinkLine) -> String {
-    fn append_values(values: &[(String, impl Clone)]) -> String {
+    fn append_values(values: &[(String, impl Clone)], convert: bool) -> String {
         let mut result = String::new();
         for (value, _) in values {
             if result.is_empty() {
                 result.push(' ');
             }
-            if flavor().windows_shell && !value.starts_with(['/', '-']) {
+            if convert && !value.starts_with(['/', '-']) {
                 result.push_str(&value.replace('/', "\\"));
             } else {
                 result.push_str(value);
@@ -6518,9 +6520,10 @@ fn makefile_link_libraries(line: &super::link::LinkLine) -> String {
         }
         result
     }
+    let convert = flavor().windows_shell && !line.for_response;
     let mut result = line.framework_path.clone();
-    result.push_str(&append_values(&line.path_fragments));
-    result.push_str(&append_values(&line.lib_fragments));
+    result.push_str(&append_values(&line.path_fragments, convert));
+    result.push_str(&append_values(&line.lib_fragments, convert));
     result
 }
 

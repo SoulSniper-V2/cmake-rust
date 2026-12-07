@@ -2024,7 +2024,7 @@ impl<'a> NinjaGenerator<'a> {
                     command.push(' ');
                     // Global targets use old-style escaping
                     // (cmCustomCommandGenerator escapeForShellOldStyle).
-                    command.push_str(&arg.replace(' ', "\\ "));
+                    command.push_str(&crate::outconv::escape_for_shell_old_style(arg));
                 }
                 lines.push(command);
             }

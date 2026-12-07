@@ -47,7 +47,7 @@ fn append_script(
             line.push(' ');
             let path = argument.replace("${EFFECTIVE_PLATFORM_NAME}", "$(EFFECTIVE_PLATFORM_NAME)");
             let argument = if command.escape_old_style {
-                path.replace(' ', "\\ ")
+                crate::outconv::escape_for_shell_old_style(&path)
             } else {
                 let flags = FLAG_IS_UNIX
                     | if command.escape_allow_make_vars || path != *argument {

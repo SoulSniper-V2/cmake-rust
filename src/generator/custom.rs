@@ -710,7 +710,7 @@ impl EvaluatedCommand {
         for argument in self.command_lines[line].iter().skip(1) {
             command.push(' ');
             if self.escape_old_style {
-                command.push_str(&argument.replace(' ', "\\ "));
+                command.push_str(&crate::outconv::escape_for_shell_old_style(argument));
             } else {
                 command.push_str(&escape_for_shell(argument, flags));
             }
