@@ -6296,14 +6296,20 @@ impl<'a> NinjaGenerator<'a> {
             if argv[0].is_empty() {
                 continue;
             }
+            // ConvertToOutputFormat(SHELL): a Windows shell gets backslashes.
+            let program = if cfg!(windows) {
+                argv[0].replace('/', "\\")
+            } else {
+                argv[0].clone()
+            };
             let program = outconv::escape_for_shell(
-                &argv[0],
-                outconv::NINJA_UNIX
+                &program,
+                outconv::NINJA_HOST
                     | outconv::FLAG_ALLOW_MAKE_VARIABLES
                     | flags::unescape_configuration(),
             );
             let mut line = format!("{launcher}{program}");
-            evaluated.append_arguments(&self.ctx, index, outconv::NINJA_UNIX, &mut line);
+            evaluated.append_arguments(&self.ctx, index, outconv::NINJA_HOST, &mut line);
             lines.push(line);
         }
         lines

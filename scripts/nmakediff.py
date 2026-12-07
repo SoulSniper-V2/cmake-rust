@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 BINARY_SUFFIXES = {
-    ".bin", ".d", ".def", ".dll", ".exe", ".exp", ".idb", ".ilk", ".lib",
+    ".a", ".bin", ".d", ".def", ".dll", ".exe", ".exp", ".idb", ".ilk", ".lib",
     ".manifest", ".obj", ".pdb", ".pch", ".res", ".so", ".ts",
 }
 SKIP_NAMES = {

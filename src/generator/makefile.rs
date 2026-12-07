@@ -377,6 +377,13 @@ fn convert_to_quoted_output_path(path: &str, use_watcom_quote: bool) -> String {
         "\"".to_owned()
     };
     if !components.is_empty() {
+        // Choose a slash direction and fix the root component.
+        let slash = if cfg!(windows) && !flavor().force_unix_paths {
+            components[0] = components[0].replace('/', "\\");
+            "\\"
+        } else {
+            "/"
+        };
         result.push_str(&components[0]);
         if components.len() > 1 {
             let end = components.len() - 1;
@@ -386,9 +393,9 @@ fn convert_to_quoted_output_path(path: &str, use_watcom_quote: bool) -> String {
                 .map(String::as_str)
                 .collect::<Vec<_>>();
             if !middle.is_empty() {
-                result.push_str(&middle.join("/"));
+                result.push_str(&middle.join(slash));
             }
-            result.push('/');
+            result.push_str(slash);
             result.push_str(&components[end]);
         }
     }
@@ -3230,7 +3237,7 @@ impl<'a> MakefileGenerator<'a> {
                 use_watcom_quote,
             )
         };
-        let link_commands = self.write_link_script(
+        let (link_commands, use_link_script) = self.write_link_script(
             target,
             objects,
             externals,
@@ -3302,7 +3309,7 @@ impl<'a> MakefileGenerator<'a> {
             }
         }
         let link_script = format!("{support_rel_cur}/link.txt");
-        if flavor().use_link_script {
+        if use_link_script {
             depends.push(format!("{support_rel_top}/link.txt"));
         }
 
@@ -3364,7 +3371,7 @@ impl<'a> MakefileGenerator<'a> {
                 commands.extend(self.custom_command_lines(&evaluated, target, &home_binary));
             }
         }
-        let link_group = if flavor().use_link_script {
+        let link_group = if use_link_script {
             vec![format!(
                 "$(CMAKE_COMMAND) -E cmake_link_script {} --verbose=$(VERBOSE)",
                 shell_path(self.ctx, &link_script)
@@ -3518,8 +3525,11 @@ impl<'a> MakefileGenerator<'a> {
         line: &super::link::LinkLine,
         create_var: &str,
         use_watcom_quote: bool,
-    ) -> Vec<String> {
-        LINK_SCRIPT_SHELL.with(|cell| cell.set(flavor().use_link_script));
+    ) -> (Vec<String>, bool) {
+        // Archiving rules are always run with a link script.
+        let use_link_script =
+            flavor().use_link_script || makefile_use_archive_rules(self.ctx, target, language);
+        LINK_SCRIPT_SHELL.with(|cell| cell.set(use_link_script));
         let config = self.ctx.config.clone();
         let dir = target.makefile;
         let names = gt::names(self.ctx, target, &config);
@@ -3903,7 +3913,7 @@ impl<'a> MakefileGenerator<'a> {
                 }
             }
         }
-        if flavor().use_link_script {
+        if use_link_script {
             let mut text = String::new();
             for command in &link_commands {
                 text.push_str(command);
@@ -3913,7 +3923,7 @@ impl<'a> MakefileGenerator<'a> {
             let _ = crate::fsutil::write_if_different(Path::new(&path), &text);
         }
         LINK_SCRIPT_SHELL.with(|cell| cell.set(false));
-        link_commands
+        (link_commands, use_link_script)
     }
 
     fn write_clean_and_depend(
