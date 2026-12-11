@@ -26,7 +26,7 @@ Copy-Item C:\cmake-4.1.0\bin\cmake-gui.exe C:\src\cmake-rust\target\release\ -Fo
 $env:PYTHONUTF8='1'
 $env:CMAKE_RUST_ORACLE='C:\cmake-4.1.0\bin\cmake.exe'
 $env:CMAKE_RUST_DATA_ROOT='C:\cmake-4.1.0\share\cmake-4.1'
-$cases = @('basic/c_libs','makefiles/custom_command_program_relative','makefiles/custom_command_newline','makefiles/subdir_shared_codemodel','install/subdir_dest','install/dll','try_compile/static_lib','targets/custom','targets/object_files','makefiles/ctest_arguments')
+$cases = @('basic/c_libs','makefiles/custom_command_program_relative','makefiles/custom_command_newline','makefiles/subdir_shared_codemodel','install/subdir_dest','install/dll','try_compile/static_lib','targets/custom','targets/object_files','makefiles/ctest_arguments','platform/windows_dll','platform/windows_exe_exports','platform/windows_export_all')
 function Run($g, $path, $extra) {
   $env:Path = $path
   $t = ($g -replace ' ','')

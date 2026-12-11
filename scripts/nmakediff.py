@@ -262,9 +262,13 @@ def configure_case(
             # Build with the tool this side's configure selected (jom,
             # mingw32-make, MSYS make, nmake), as `cmake --build` would.
             tool_command = [make_program]
-            if "NMake" in generator and "JOM" not in generator:
+            # Compare post-build trees including Progress files. Parallel JOM
+            # can start different siblings before the first failed rule stops it.
+            if "JOM" in generator:
+                tool_command.append("-j1")
+            elif "NMake" in generator:
                 tool_command.append("/nologo")
-            shown = Path(make_program).name
+            shown = " ".join([Path(make_program).name, *tool_command[1:]])
         elif "NMake" in generator:
             tool_command = ["nmake", "/nologo"]
             shown = "nmake"
