@@ -1771,13 +1771,14 @@ impl<'a> NinjaGenerator<'a> {
                 true,
             ));
         }
-        let cmake_gui = {
-            let command = &self.ctx.interp.cmake_command;
-            let dir = util::filename_path(command);
-            let gui = format!("{dir}/cmake-gui{}", if cfg!(windows) { ".exe" } else { "" });
-            crate::platform::file_exists(&gui).then_some(gui)
-        };
-        if let Some(cmake_gui) = cmake_gui {
+        if let Some(cmake_gui) = self
+            .ctx
+            .interp
+            .cache
+            .value("CMAKE_EDIT_COMMAND")
+            .filter(|path| !path.is_empty())
+        {
+            let cmake_gui = cmake_gui.to_owned();
             infos.push((
                 "edit_cache".into(),
                 "Running CMake cache editor...".into(),

@@ -8,12 +8,15 @@ $L = "C:\wp-logs\$Tag"
 New-Item -ItemType Directory -Force $L | Out-Null
 Set-Location C:\src\cmake-rust
 if ($Sync) {
-  git checkout -q -f --detach *> $null
-  git fetch C:\wp.bundle '+refs/heads/vsl:refs/remotes/wp-sync' *> $null
-  git checkout -q -f refs/remotes/wp-sync *> $null
-  git reset -q --hard *> $null
+  $dirty = git status --porcelain
+  if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Expected a clean Windows checkout" }
+  git fetch C:\wp.bundle refs/heads/vsl
+  if ($LASTEXITCODE -ne 0) { throw "Bundle fetch failed" }
+  git checkout --detach FETCH_HEAD
+  if ($LASTEXITCODE -ne 0) { throw "Checkout failed" }
   $env:Path = $machine
   cmd /c "`"C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat`" >nul && cargo build --release --locked -j2" *> "$L\build.log"
+  if ($LASTEXITCODE -ne 0) { Get-Content "$L\build.log" -Tail 30; exit 1 }
   "build exit $LASTEXITCODE" | Out-File -Encoding utf8 "$L\build-exit.txt"
   Copy-Item C:\tools\libcurl-x64.dll,C:\tools\archive.dll C:\src\cmake-rust\target\release\ -Force
 }

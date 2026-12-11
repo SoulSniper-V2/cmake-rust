@@ -40,6 +40,17 @@ fn flavor() -> &'static MakeFlavor {
     FLAVOR.with(std::cell::Cell::get)
 }
 
+fn set_link_script_shell(enabled: bool) {
+    LINK_SCRIPT_SHELL.set(enabled);
+    // cmake -E cmake_link_script executes the expanded tools directly,
+    // outside the MSYS shell that consumes ordinary make recipes.
+    flags::set_rule_shell_flags(
+        shell_flags(false),
+        flavor().windows_shell,
+        flavor().msys_shell && !enabled,
+    );
+}
+
 /// `cmOutputConverter::EscapeForShell` flags for the Makefile generators.
 pub(crate) fn shell_flags(make_vars: bool) -> u32 {
     let flavor = flavor();
@@ -838,6 +849,23 @@ fn encoded_makefile_bytes<'t>(ctx: &GenCtx<'_>, text: &'t str) -> std::borrow::C
         std::borrow::Cow::Owned(bytes)
     } else {
         encoded
+    }
+}
+
+// cmMakefileTargetGenerator::CreateResponseFile uses the makefile
+// encoding only for MSVC tools. CUDA and GNU tools cannot consume a BOM.
+fn write_response_file(
+    ctx: &GenCtx<'_>,
+    target: &Target,
+    language: &str,
+    path: &str,
+    contents: &str,
+) -> std::io::Result<()> {
+    let text = format!("{contents}\n");
+    if language != "CUDA" && is_on(&ctx.var_safe(target.makefile, "MSVC")) {
+        write_encoded_makefile(ctx, Path::new(path), &text)
+    } else {
+        crate::fsutil::write_if_different(Path::new(path), &text)
     }
 }
 
@@ -3529,7 +3557,7 @@ impl<'a> MakefileGenerator<'a> {
         // Archiving rules are always run with a link script.
         let use_link_script =
             flavor().use_link_script || makefile_use_archive_rules(self.ctx, target, language);
-        LINK_SCRIPT_SHELL.with(|cell| cell.set(use_link_script));
+        set_link_script_shell(use_link_script);
         let config = self.ctx.config.clone();
         let dir = target.makefile;
         let names = gt::names(self.ctx, target, &config);
@@ -3559,8 +3587,7 @@ impl<'a> MakefileGenerator<'a> {
             for (index, contents) in object_strings.iter().enumerate() {
                 let name = format!("objects{}.rsp", index + 1);
                 let path = format!("{support}/{name}");
-                let _ =
-                    crate::fsutil::write_if_different(Path::new(&path), &format!("{contents}\n"));
+                let _ = write_response_file(self.ctx, target, language, &path, contents);
                 references.push(format!(
                     "{response_flag}{}",
                     shell_path(self.ctx, &maybe_relative_cur(self.ctx, dir, &path))
@@ -3652,7 +3679,7 @@ impl<'a> MakefileGenerator<'a> {
                 && !libraries.trim_start().is_empty();
         if use_response_libraries {
             let path = format!("{support}/linkLibs.rsp");
-            let _ = crate::fsutil::write_if_different(Path::new(&path), &format!("{libraries}\n"));
+            let _ = write_response_file(self.ctx, target, language, &path, &libraries);
             libraries = format!(
                 "{response_flag}{}",
                 shell_path(self.ctx, &maybe_relative_cur(self.ctx, dir, &path))
@@ -3922,7 +3949,7 @@ impl<'a> MakefileGenerator<'a> {
             let path = format!("{}/link.txt", gt::support_directory(self.ctx, target));
             let _ = crate::fsutil::write_if_different(Path::new(&path), &text);
         }
-        LINK_SCRIPT_SHELL.with(|cell| cell.set(false));
+        set_link_script_shell(false);
         (link_commands, use_link_script)
     }
 
@@ -4008,8 +4035,7 @@ impl<'a> MakefileGenerator<'a> {
             {
                 let response =
                     flags::target_response_include_flags(self.ctx, target, &config, lang);
-                let _ =
-                    crate::fsutil::write_if_different(Path::new(&full), &format!("{response}\n"));
+                let _ = write_response_file(self.ctx, target, lang, &full, &response);
                 let response_flag = self
                     .ctx
                     .var(target.makefile, &format!("CMAKE_{lang}_RESPONSE_FILE_FLAG"))
@@ -5726,12 +5752,17 @@ impl<'a> MakefileGenerator<'a> {
         let exe_suffix = crate::configure::host_executable_suffix();
         let ctest = format!("{tool_dir}/ctest{exe_suffix}");
         let cpack = format!("{tool_dir}/cpack{exe_suffix}");
-        let cmake_gui = format!("{tool_dir}/cmake-gui{exe_suffix}");
-        let has_cmake_gui = crate::platform::file_exists(&cmake_gui);
+        let cmake_gui = self
+            .ctx
+            .interp
+            .cache
+            .value("CMAKE_EDIT_COMMAND")
+            .unwrap_or_default();
+        let has_cmake_gui = !cmake_gui.is_empty();
         let edit_cache_command = if has_cmake_gui {
             format!(
                 "{} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
-                shell_path(self.ctx, &cmake_gui)
+                shell_path(self.ctx, cmake_gui)
             )
         } else {
             format!("{cmake} -E echo No\\ interactive\\ CMake\\ dialog\\ available.")

@@ -358,6 +358,7 @@ def visual_studio_project_mode(args) -> int:
     case_root = Path(args.case_root)
     work_root = Path(args.work_root)
     passed = 0
+    negative = 0
     failed = 0
     reports = []
     for case_name in args.cases:
@@ -440,8 +441,14 @@ def visual_studio_project_mode(args) -> int:
                 ) + "\n"
         if ok:
             passed += 1
+            success = candidate_code == 0 and all(
+                candidate_results.get(config, (None, None, ""))[:2] == (0, 0)
+                for config in ("Debug", "Release")
+            )
+            negative += int(not success)
+            label = "PASS" if success else "MATCH-NONZERO"
             print(
-                f"PASS {case_name} (configure={candidate_code}, "
+                f"{label} {case_name} (configure={candidate_code}, "
                 f"Debug build={candidate_results.get('Debug', (None, None, ''))[0]}, "
                 f"Release build={candidate_results.get('Release', (None, None, ''))[0]}, "
                 f"Debug ctest={candidate_results.get('Debug', (None, None, ''))[1]}, "
@@ -453,7 +460,7 @@ def visual_studio_project_mode(args) -> int:
             reports.append(f"===== {case_name} =====\n{report}")
         (root / "oracle.log").write_text(oracle_log, errors="replace")
         (root / "candidate.log").write_text(candidate_log, errors="replace")
-    print(f"{passed}/{passed + failed} Visual Studio cases passed")
+    print(f"{passed}/{passed + failed} Visual Studio comparisons matched ({passed - negative} successful, {negative} nonzero)")
     if reports:
         print("\n" + "\n".join(reports))
     return 1 if failed else 0
@@ -463,6 +470,7 @@ def project_mode(args) -> int:
     case_root = Path(args.case_root)
     work_root = Path(args.work_root)
     passed = 0
+    negative = 0
     failed = 0
     reports = []
     for case_name in args.cases:
@@ -532,8 +540,15 @@ def project_mode(args) -> int:
                 report += "\nctest output differs:\n" + "\n".join(list(diff)[:80])
         if ok:
             passed += 1
+            success = (
+                candidate_code == 0
+                and (not args.build or candidate_build_code == 0)
+                and (not args.ctest or candidate_ctest_code == 0)
+            )
+            negative += int(not success)
+            label = "PASS" if success else "MATCH-NONZERO"
             print(
-                f"PASS {case_name} (configure={candidate_code}"
+                f"{label} {case_name} (configure={candidate_code}"
                 + (f", build={candidate_build_code}" if args.build else "")
                 + (f", ctest={candidate_ctest_code}" if args.ctest else "")
                 + ")"
@@ -544,7 +559,7 @@ def project_mode(args) -> int:
             reports.append(f"===== {case_name} =====\n{report}")
         (root / "oracle-configure.log").write_text(oracle_log, errors="replace")
         (root / "candidate-configure.log").write_text(candidate_log, errors="replace")
-    print(f"{passed}/{passed + failed} project cases passed")
+    print(f"{passed}/{passed + failed} project comparisons matched ({passed - negative} successful, {negative} nonzero)")
     if reports:
         print("\n" + "\n".join(reports))
     return 1 if failed else 0

@@ -1045,10 +1045,11 @@ fn actual_configure(
     if cfg!(windows) && requested.is_none() && cached.is_none() {
         println!("-- Building for: {generator}");
     }
-    if makefile_supported {
-        // cmGlobalUnixMakefileGenerator3::Configure initializes the cache
-        // editor used by the edit_cache target.  Other global generators do
-        // not create this entry.
+    if (makefile_supported || matches!(generator.as_str(), "Ninja" | "Ninja Multi-Config"))
+        && interp.cache.get("CMAKE_EDIT_COMMAND").is_none()
+    {
+        // cmGlobalCommonGenerator::GetEditCacheCommand records the editor
+        // shared by the Makefile and Ninja edit_cache targets.
         let command = interp.cmake_command.clone();
         let directory = util::filename_path(&command);
         let cmake_gui = format!("{directory}/cmake-gui{}", host_executable_suffix());

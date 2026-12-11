@@ -6,16 +6,17 @@ $ErrorActionPreference='Continue'
 $env:Path=[Environment]::GetEnvironmentVariable('Path','Machine') + ';' + $env:USERPROFILE + '\.cargo\bin'
 cmd /c '"C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && set' | % { if ($_ -match '^([^=]+)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1], $matches[2]) } }
 Set-Location C:\src\cmake-rust
-git checkout -q -f --detach *> $null
-git fetch C:\wp.bundle '+refs/heads/vsl:refs/remotes/wp-sync' *> $null
-git checkout -q -f refs/remotes/wp-sync *> $null
-git config core.autocrlf false
-git rm -r -q --cached . *> $null
-git reset -q --hard *> $null
+$dirty = git status --porcelain
+if ($LASTEXITCODE -ne 0 -or $dirty) { throw "Expected a clean Windows checkout" }
+git fetch C:\wp.bundle refs/heads/vsl
+if ($LASTEXITCODE -ne 0) { throw "Bundle fetch failed" }
+git checkout --detach FETCH_HEAD
+if ($LASTEXITCODE -ne 0) { throw "Checkout failed" }
 $L = "C:\wp-logs\$Tag"
 New-Item -ItemType Directory -Force $L | Out-Null
 "HEAD $(git log --oneline -1)" | Out-File -Encoding utf8 "$L\summary.txt"
 cargo build --release --locked -j2 *> "$L\build.log"
+if ($LASTEXITCODE -ne 0) { Get-Content "$L\build.log" -Tail 30; exit 1 }
 "build exit $LASTEXITCODE" | Out-File -Append -Encoding utf8 "$L\summary.txt"
 Copy-Item C:\tools\libcurl-x64.dll C:\src\cmake-rust\target\release\ -Force
 Copy-Item C:\tools\archive.dll C:\src\cmake-rust\target\release\ -Force
