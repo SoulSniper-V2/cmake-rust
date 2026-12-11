@@ -17,7 +17,7 @@ pub use preprocess::{
 #[allow(unused_imports)]
 pub use target::{
     LinkDependency, TransitiveClosures, UsageItem, system_include_directories, target_usage,
-    usage_requirements,
+    usage_origin, usage_requirements,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};

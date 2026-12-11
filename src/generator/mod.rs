@@ -27,6 +27,7 @@ mod cpack_properties;
 pub mod ctx;
 pub mod custom;
 pub mod evaluation_files;
+mod explain;
 pub mod export;
 pub mod extra;
 pub mod flags;
@@ -313,13 +314,18 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
         );
         return -1;
     }
-    let (computed, mut diagnostics, cmake_depend_files) = {
+    let (computed, mut diagnostics, cmake_depend_files, explanation) = {
         let ctx = ctx::GenCtx::with_caches(interp, generation_caches);
         let (computed, generated) = ctx.check_and_generate(&autogen);
         let depend_files = ctx.cmake_depend_files.borrow().clone();
+        let explanation = options
+            .explain
+            .as_ref()
+            .filter(|_| computed && !options.in_try_compile)
+            .map(|(target, flag)| explain::explain(&ctx, target, flag));
         let caches = ctx.into_final_caches();
         interp.ext.generation_caches.borrow_mut().0 = Some(caches);
-        (computed, generated, depend_files)
+        (computed, generated, depend_files, explanation)
     };
     // Generation-time ConfigureFile/file(GENERATE) input reads are
     // cmMakefile::AddCMakeDependFile entries once generation finishes (the
@@ -332,6 +338,14 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     issue_diagnostics(interp, std::mem::take(&mut diagnostics));
     if !computed {
         return -1;
+    }
+    match explanation {
+        Some(Ok(report)) => interp.stdout_line(&report),
+        Some(Err(message)) => {
+            crate::configure::system_error(Some(interp), &message);
+            return -1;
+        }
+        None => {}
     }
     if interp.debug.output && !options.in_try_compile {
         // cmGlobalGenerator::Generate reports progress after each local

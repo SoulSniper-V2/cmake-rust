@@ -665,6 +665,86 @@ fn append_list(result: &mut String, more: &str) {
     }
 }
 
+/// Follow only compile-visible interface edges. Evaluating each property's
+/// entries separately retains the source backtrace lost when CMake flattens
+/// the interface into the consumer's direct link item.
+pub fn usage_origin(
+    host: &mut dyn GenexHost,
+    head: &str,
+    link: &str,
+    property: &str,
+    config: &str,
+    language: &str,
+    value: &str,
+) -> Result<Option<(Vec<String>, Backtrace)>, GenexError> {
+    let mut ctx = EvalContext {
+        config,
+        language: Some(language),
+        evaluate_for_buildsystem: true,
+        ..EvalContext::default()
+    };
+    let mut evaluator = Evaluator {
+        host,
+        ctx: &mut ctx,
+        language: language.into(),
+    };
+    let root = DagChecker {
+        transitive: true,
+        ..DagChecker::new(head, property)
+    };
+    let mut chain = Vec::new();
+    let interface = format!("INTERFACE_{property}");
+    let source = evaluator.find_origin(link, &interface, &root, value, &mut chain)?;
+    Ok(source.map(|origin| (chain, origin)))
+}
+
+impl Evaluator<'_, '_> {
+    fn find_origin(
+        &mut self,
+        target: &str,
+        property: &str,
+        parent: &DagChecker<'_>,
+        value: &str,
+        chain: &mut Vec<String>,
+    ) -> Result<Option<Backtrace>, GenexError> {
+        let frame = self.interface_frame(target, property, Some(parent));
+        if self.check(&frame) != Check::Dag {
+            return Ok(None);
+        }
+        let scope = Scope {
+            head: Some(parent.root().target),
+            current: Some(target),
+        };
+        chain.push(self.host.display_name(target).to_owned());
+        for entry in self.host.property_entries(target, property) {
+            let expanded = self.dependent(&entry.value, scope, Some(&frame))?;
+            for element in cm_list(&expanded, false) {
+                let matches = match property {
+                    "INTERFACE_COMPILE_OPTIONS" if element.starts_with("SHELL:") => {
+                        parse_unix_command_line(&element[6..])
+                            .iter()
+                            .any(|arg| arg == value)
+                    }
+                    "INTERFACE_INCLUDE_DIRECTORIES" => path::unix_slashes(&element) == value,
+                    _ => element == value,
+                };
+                if matches {
+                    return Ok(entry.backtrace);
+                }
+            }
+        }
+        for dependency in self.links(target, scope, Usage::Compile, true)?.iter() {
+            if let Some(origin) =
+                self.find_origin(&dependency.target, property, &frame, value, chain)?
+            {
+                return Ok(Some(origin));
+            }
+        }
+        chain.pop();
+        Ok(None)
+    }
+}
+
 /// Collects a build usage requirement of `target`, as
 /// cmGeneratorTarget::GetIncludeDirectories, GetCompileDefinitions,
 /// GetCompileOptions, GetCompileFeatures, GetPrecompileHeaders,
