@@ -212,7 +212,7 @@ def sort_makefile2_target_depends(text):
     Kitware's own CMake; everything else in the file stays compared as is."""
     lines = text.split("\n")
     out, i = [], 0
-    pattern = re.compile(r"^(\S+/(?:all|codegen)): \S+$")
+    pattern = re.compile(r"^(\S+[/\\](?:all|codegen)): \S+$")
     while i < len(lines):
         m = pattern.match(lines[i])
         if not m:

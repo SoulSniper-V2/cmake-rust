@@ -235,6 +235,10 @@ fn maybe_relative_top(ctx: &GenCtx<'_>, makefile: usize, path: &str) -> String {
     custom::maybe_relative_to(ctx, makefile, &ctx.interp.home_binary, path)
 }
 
+pub(super) fn link_reference(ctx: &GenCtx<'_>, dir: usize, path: &str) -> String {
+    shell_path(ctx, &maybe_relative_cur(ctx, dir, path))
+}
+
 fn maybe_relative_cur(ctx: &GenCtx<'_>, dir: usize, path: &str) -> String {
     let cur = ctx.interp.makefiles[dir].binary_dir.clone();
     custom::maybe_relative_to(ctx, dir, &cur, path)

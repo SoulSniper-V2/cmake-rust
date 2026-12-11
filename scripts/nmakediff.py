@@ -17,6 +17,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from treediff import sort_makefile2_target_depends
+
 BINARY_SUFFIXES = {
     ".a", ".bin", ".d", ".def", ".dll", ".exe", ".exp", ".idb", ".ilk", ".lib",
     ".manifest", ".obj", ".pdb", ".pch", ".res", ".so", ".ts",
@@ -163,6 +165,13 @@ def compare_trees(
             continue
         a = normalize(left.read_bytes(), replacements)
         b = normalize(right.read_bytes(), replacements)
+        if a != b and rel.as_posix() == "CMakeFiles/Makefile2":
+            # cmTargetDepend sorts these prerequisites by pointer address.
+            # Report order-only variation and keep all other bytes significant.
+            a = sort_makefile2_target_depends(a.decode()).encode()
+            b = sort_makefile2_target_depends(b.decode()).encode()
+            if a == b:
+                print(f"ORDER-ONLY {left} vs {right}")
         if str(rel).replace("\\", "/") == "CMakeFiles/CMakeRuleHashes.txt":
             # Rule hashes cover absolute build and tool paths before
             # normalization. Their rows, order, and count remain compared;

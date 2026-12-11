@@ -804,10 +804,14 @@ fn append_module_definition_flag(inputs: &Flags<'_, '_>, flags: &mut String) {
     let Some(flag) = flag else {
         return;
     };
-    // ConvertToOutputFormat(ConvertToLinkReference(defFile), SHELL), with
-    // the Ninja link line computer's reference.
-    let reference = crate::generator::link::ninja_path(inputs.ctx, &def_file);
-    append(flags, &format!("{flag}{}", shell(&reference)));
+    // ConvertToOutputFormat(ConvertToLinkReference(defFile), SHELL).
+    // Make recipes use the local binary directory and the active shell.
+    let reference = if unix_makefiles_link_script(inputs.ctx) {
+        crate::generator::makefile::link_reference(inputs.ctx, inputs.target.makefile, &def_file)
+    } else {
+        shell(&crate::generator::link::ninja_path(inputs.ctx, &def_file))
+    };
+    append(flags, &format!("{flag}{reference}"));
 }
 
 /// `cmGeneratorTarget::ResolveLinkerWrapper(items, language, joinItems =
