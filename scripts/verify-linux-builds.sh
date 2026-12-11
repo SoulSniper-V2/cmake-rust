@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Run from the repository root after cargo build --release --locked --bin cmake.
+# Each invocation uses a fresh workspace and retains all logs, traces and trees.
+set -euo pipefail
+export CMAKE_RUST_VALIDATION="$(realpath "${CMAKE_RUST_VALIDATION:?set to the directory containing kitware, kitware-reference and llvm-project}")"
+root=$CMAKE_RUST_VALIDATION
+jobs=${JOBS:-4}
+unset MAKEFLAGS CMAKE_RUST_DATA_ROOT CMAKE_RUST_ORACLE
+mkdir -p target
+work=$(mktemp -d "$PWD/target/linux-gate-XXXXXXXX")
+echo "Evidence in $work"
+exec > >(tee "$work/run.log") 2>&1
+check_pin() {
+    git -C "$1" rev-parse HEAD
+    test "$(git -C "$1" rev-parse HEAD)" = "$2"
+    test -z "$(git -C "$1" status --porcelain --untracked-files=normal)"
+}
+check_pin "$root/llvm-project" 87f0227cb60147a26a1eeb4fb06e3b505e9c7261
+check_pin "$root/kitware" 2a2c2e0b2658f7c07e00fcf649882fd5578c2fc1
+git rev-parse HEAD
+git status --short
+scripts/stage-prefix.sh "$work/rust"
+candidate=$work/rust/bin/cmake
+oracle=$root/kitware-reference/bin/cmake
+sha256sum "$candidate" "$oracle" "$work/rust/bin/ctest"
+"$oracle" --version
+"$candidate" --version
+ninja --version
+/usr/bin/cc --version
+# Expose host tools under a private PATH without the system CMake tools.
+mkdir "$work/tools"
+python3 - "$work/tools" <<'PY'
+import os, pathlib, sys
+for f in pathlib.Path('/usr/bin').iterdir():
+    if f.name not in ('cmake','cmake-gui','ccmake','ctest','cpack') and f.is_file() and os.access(f,os.X_OK):
+        (pathlib.Path(sys.argv[1])/f.name).symlink_to(f)
+PY
+export PATH="$work/rust/bin:$work/tools"
+export LIT_OPTS="-j $jobs" CMAKE_BUILD_PARALLEL_LEVEL="$jobs"
+echo "jobs=$jobs PATH=$PATH LIT_OPTS=$LIT_OPTS"
+trace_candidate() {
+    local log=$1 rc=0
+    shift
+    strace --seccomp-bpf -f -s 512 -e trace=execve,execveat -o "$log.trace" "$@" >"$log.log" 2>&1 || rc=$?
+    tail -15 "$log.log"
+    python3 - "$log.trace" "$candidate" <<'PY'
+import pathlib, re, sys
+paths=set()
+with open(sys.argv[1]) as f:
+    for line in f:
+        m=re.search(r'execve(?:at\([^,]+, |\()"([^"]+)"',line)
+        if m and pathlib.Path(m[1]).name=='cmake':
+            paths.add(m[1])
+print('cmake exec paths:', sorted(paths))
+if paths - {sys.argv[2]}:
+    sys.exit('unexpected cmake invocation, inspect trace')
+PY
+    return "$rc"
+}
+compare() {
+    local d=$1 source=$2
+    shift 2
+    mkdir -p "$d"/{o,c}
+    local args=(-S "$source" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON "$@")
+    printf '%q ' "${args[@]}" > "$d/args.txt"
+    PATH="$root/kitware-reference/bin:$work/tools" "$oracle" -B "$d/o/build" "${args[@]}" > "$d/oracle.log" 2>&1
+    trace_candidate "$d/configure" "$candidate" -B "$d/c/build" "${args[@]}"
+    python3 - "$d" "$oracle" "$candidate" <<'PY'
+from pathlib import Path
+import json,sys
+sys.path.insert(0,'scripts')
+import treediff
+d=Path(sys.argv[1])
+def tree(side,tool):
+    build=d/side/'build'
+    return treediff.gather(build,treediff.normalizer(build,Path(tool)))
+o,c=tree('o',sys.argv[2]),tree('c',sys.argv[3])
+keys=sorted(o.keys()|c.keys())
+diff=[k for k in keys if o.get(k)!=c.get(k)]
+report=dict(oracle=len(o),candidate=len(c),compared=len(keys),differences=diff)
+(d/'comparison.json').write_text(json.dumps(report,indent=2)+'\n')
+print(d,report)
+for k in diff[:10]:
+    for line in treediff.describe_diff(k,o.get(k),c.get(k)):
+        print(line[:500])
+PY
+}
+llvm=$work/llvm
+compare "$llvm" "$root/llvm-project/llvm" -DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE_CXX_COMPILER=/usr/bin/c++ \
+    -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_INCLUDE_BENCHMARKS=OFF
+kit=$work/kitware
+compare "$kit" "$root/kitware"
+trace_candidate "$llvm/clang" ninja -C "$llvm/c/build" -j "$jobs" clang
+trace_candidate "$llvm/check-clang" ninja -C "$llvm/c/build" -j "$jobs" check-clang
+trace_candidate "$kit/build" ninja -C "$kit/c/build" -j "$jobs"
+# Upstream CTest now intentionally exercises the newly built Kitware binaries.
+"$root/kitware-reference/bin/ctest" --test-dir "$kit/c/build" -j "$jobs" --output-on-failure > "$kit/ctest.log" 2>&1 || { tail -40 "$kit/ctest.log"; exit 1; }
+tail -12 "$kit/ctest.log"
+for project in "$llvm" "$kit"; do
+    python3 -c 'import json,sys; sys.exit(bool(json.load(open(sys.argv[1]))["differences"]))' "$project/comparison.json"
+done
