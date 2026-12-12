@@ -288,3 +288,26 @@ compiler provenance and zlib checks. A separate experiment placing the
 zlib **sources** under a path with spaces caused a redundant relink on
 both sides. Ninja reported the split zlib.map dependency. This remains
 a shared limitation of that build setup.
+
+### Native Linux generator comparisons
+
+With `CMAKE_RUST_VALIDATION` set as above and the Unix Makefiles reference
+at `$CMAKE_RUST_VALIDATION/kitware-reference-make2`, run
+
+```sh
+JOBS=2 scripts/conformance/build-multi-reference.sh
+JOBS=2 scripts/conformance/verify-generators.sh
+```
+
+The first command builds pinned Kitware in Release using Ninja Multi-Config
+and saves the native CTest inventory. The second stages one Rust executable
+for both comparisons and runs two audited repetitions per generator. The
+Makefiles comparison uses a byte-identical copy of reference CTest beside
+the candidate so its build rules invoke Rust. Standalone CTest cases remain
+excluded. Make controls nested parallelism through its jobserver.
+
+The native Multi-Config registration had 336 RunCMake suites. Relative to
+the 336 single-config Ninja registrations it added `LinkWarningAsError`
+and omitted `ExtraGenerators`. Overriding the primary generator on a
+single-config inventory misses this difference. Earlier mixed-generator
+results and targeted runs using that override are separate evidence.
