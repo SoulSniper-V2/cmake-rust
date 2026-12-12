@@ -131,7 +131,7 @@ build_side() {
     grep -E 'Test +#[0-9]+:' "$kd/inventory.log" > "$kd/test-names.txt"
     "$root/kitware-reference/bin/ctest" --test-dir "$kb" -j "$jobs" --output-on-failure > "$kd/ctest.log" 2>&1 || { tail -40 "$kd/ctest.log"; exit 1; }
     tail -12 "$kd/ctest.log"
-    grep -E '^(Total Discovered Tests:|  (Passed|Skipped|Unsupported|Expectedly Failed|Failed) +:)' "$ld/check-clang.log" > "$ld/lit-counts.txt"
+    grep -E '^(Total Discovered Tests:|  (Passed|Skipped|Unsupported|Expectedly Failed|Failed) *:)' "$ld/check-clang.log" > "$ld/lit-counts.txt"
     grep -q '^  Passed ' "$ld/lit-counts.txt"
     cat "$ld/lit-counts.txt"
     grep 'tests passed, .* tests failed out of' "$kd/ctest.log" > "$kd/ctest-counts.txt"
