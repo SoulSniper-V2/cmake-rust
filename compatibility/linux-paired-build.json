@@ -1,0 +1,131 @@
+{
+  "llvm_commit": "87f0227cb60147a26a1eeb4fb06e3b505e9c7261",
+  "kitware_commit": "2a2c2e0b2658f7c07e00fcf649882fd5578c2fc1",
+  "runner_commit": "b4e191637f360aa5478c096d126d13bfe271f162",
+  "candidate_sha256": "1ce2baf0e1ac1f4e4e440964b39aa22cd46afaf2829256fb367f78bb4dfcc79d",
+  "oracle_sha256": "e67d095d2f818d1e8233225974bbbf525890e844a7403bb351fb3a24d84c6029",
+  "ctest_sha256": "37523472a01ca3cbfa345dc180fe3bae03560cf74cb2437547f97f0564a02715",
+  "run_log_sha256": "846e0e0a7f2649ae246b8ec99bba73cf6b4ab244e5920ce85e77afaf07233ea5",
+  "runner_sha256": "a4afabcc5625bd40cd81acb37e398199e9370dc992dbad75838d2f7541ae0d56",
+  "llvm": {
+    "comparison": {
+      "oracle": 619,
+      "candidate": 619,
+      "compared": 619,
+      "differences": []
+    },
+    "graph": {
+      "targets": {
+        "oracle": {
+          "count": 26357,
+          "sha256": "e15dbcf66852a82374425e41d79b064fc03eb61dc6960c98c1bc8f20339ccc1a"
+        },
+        "candidate": {
+          "count": 26357,
+          "sha256": "e15dbcf66852a82374425e41d79b064fc03eb61dc6960c98c1bc8f20339ccc1a"
+        },
+        "match": true
+      },
+      "commands": {
+        "oracle": {
+          "count": 3808,
+          "sha256": "0044734c76f8f4ae9ae8d380c55c1c3494267bfa93d33909e9217ed5687fbc2d"
+        },
+        "candidate": {
+          "count": 3808,
+          "sha256": "0044734c76f8f4ae9ae8d380c55c1c3494267bfa93d33909e9217ed5687fbc2d"
+        },
+        "match": true
+      },
+      "compile_commands": {
+        "oracle": {
+          "count": 4171,
+          "sha256": "c7d018dc36c90e12f0258db79d547aa3ab58136c4c04d31a084af10ae4bbcfc3"
+        },
+        "candidate": {
+          "count": 4171,
+          "sha256": "c7d018dc36c90e12f0258db79d547aa3ab58136c4c04d31a084af10ae4bbcfc3"
+        },
+        "match": true
+      }
+    },
+    "artifacts": {
+      "c/check-clang.log": "efd3bd5e2965fb75093d7809e14341bcd03dc385db26c6dc17969a0a0d3f1ec7",
+      "c/clang.log": "4064f332ccd000f852af8bff01ccdb037e939c7ef56b625e6b67315443a1a8bf",
+      "c/rebuild.log": "21ebb4f7744bd7f908926daf6ff2cdafda182e38dfadfb965327d08689b38f4e",
+      "o/check-clang.log": "761e822b755de38b25670067583f70c1d33d1555206de16cf91703c65e160236",
+      "o/clang.log": "c767dc49ec4d17edc739c8c381e6c1217f860da7850256d22e4a9f4761cf58ad",
+      "o/rebuild.log": "46d558a3a405bcd120901f72a6091d3aeb06810a51708759eb10cc3fe2e6314b",
+      "configure.trace": "cc39bbd5bd70841374758c51f69851a5021b0f2aab13df8115cf2c0b61f45a38",
+      "c/check-clang.trace": "4742fc69aef6b881a75efc502dfb011ef062baa9d6e76523b015ccfb98a78d45",
+      "c/clang.trace": "7e7d155a261309c7514ecf4dc23ff40e1e5866e6bd3a00c99a52f176c2d4e239"
+    },
+    "lit-counts.txt": [
+      "Total Discovered Tests: 46315",
+      "  Skipped          :    10 (0.02%)",
+      "  Unsupported      :  3846 (8.30%)",
+      "  Passed           : 42430 (91.61%)",
+      "  Expectedly Failed:    29 (0.06%)"
+    ]
+  },
+  "kitware": {
+    "comparison": {
+      "oracle": 343,
+      "candidate": 343,
+      "compared": 343,
+      "differences": []
+    },
+    "graph": {
+      "targets": {
+        "oracle": {
+          "count": 2600,
+          "sha256": "bf635be11c61ad726c60f05d3d5e28eff3a0ee5ce3d64bf41148144eba9918e2"
+        },
+        "candidate": {
+          "count": 2600,
+          "sha256": "bf635be11c61ad726c60f05d3d5e28eff3a0ee5ce3d64bf41148144eba9918e2"
+        },
+        "match": true
+      },
+      "commands": {
+        "oracle": {
+          "count": 1198,
+          "sha256": "dc5bf3be28eab588fe2055fce30f8b048301f57e7df5e02523208e6adafacdf0"
+        },
+        "candidate": {
+          "count": 1198,
+          "sha256": "dc5bf3be28eab588fe2055fce30f8b048301f57e7df5e02523208e6adafacdf0"
+        },
+        "match": true
+      },
+      "compile_commands": {
+        "oracle": {
+          "count": 1139,
+          "sha256": "952546b4100368cc8335a46f46a2a121d86387b47749c71156945c38dc497df5"
+        },
+        "candidate": {
+          "count": 1139,
+          "sha256": "952546b4100368cc8335a46f46a2a121d86387b47749c71156945c38dc497df5"
+        },
+        "match": true
+      }
+    },
+    "artifacts": {
+      "c/build.log": "b72e51182ed97565d493871d3c9ec63276132e8a2038dba65b9d1c3b1b0c0718",
+      "c/ctest.log": "2bddc9efa92abcf18a3a5812ca84b9dac97a53e0ee2901ef9be55fe3ce9aaee3",
+      "c/inventory.log": "3eb8417ef328cb0f136a8ec6bf027acd2e913d10468ed1b89f6f19a687a033aa",
+      "c/rebuild.log": "54facfc701d756318bef59367d7f9fdd74be374301446d2f6adb6d80f49ffc08",
+      "o/build.log": "6b4e622b8ebd45b7fa19690a4a7bf12b1ce44e8f3d92de8c08512ac4adc27f22",
+      "o/ctest.log": "2a3efa1d6a0e771ea4fc104c05efa5be94cb78e20b8bd8c4b5a0f3fbee191f78",
+      "o/inventory.log": "bfb5137a4664eb2f4af5b85ab005785b5df3d1062aa5afb3ee3e918022b2e24c",
+      "o/rebuild.log": "f7c45d226f86d06180fc754f47ee0484e0d676af33618e49f11729b5068634a2",
+      "configure.trace": "2f5d14be90fab7dae8cd4afcc39ce45ce2d2c5fc55adc6f53b945e1883af71cf",
+      "c/build.trace": "5b87011f0856e58adce0d66c787a0d290806a0510b45e77d0e8f9cca96eb4dac"
+    },
+    "test-names.txt": "c2bb82eaf6d1a18228b6cac2b9c6236fc07166ac882ccf2614be76ec887fe67d",
+    "ctest-counts.txt": [
+      "100% tests passed, 0 tests failed out of 684"
+    ]
+  },
+  "zlib_log_sha256": "2e24e2beeef9c410857fbb96e4c79880625f412330e756764a063fc32faade88"
+}

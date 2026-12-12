@@ -2,15 +2,15 @@
 
 [![CI](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml)
 
-**A reimplementation of CMake in Rust.** It reads ordinary `CMakeLists.txt` files, runs the real compiler checks, and writes Ninja build files that are byte-for-byte identical to the ones Kitware CMake 4.1.0 writes for the same project.
+**A reimplementation of CMake in Rust.** It interprets ordinary project files and CMake modules, runs compiler checks and generates native build files. The Linux release check builds unmodified LLVM with Clang and Kitware CMake twice, once with the Rust executable and once with a source-built Kitware 4.1.0 reference.
 
-It is good enough to configure and build **LLVM + Clang 20**. Clang's own test suite then reports exactly the same counts as on a build configured by real CMake.
+The [paired build record](compatibility/linux-paired-build.json) and [RunCMake case ledger](compatibility/linux-ninja-cases.json) identify the same Rust executable by SHA-256. See [reproduction and exclusions](docs/conformance.md). Standalone Rust CTest and CPack results are separate from this evidence.
 
 | Project | What was compared | Result |
 |---|---|---|
 | **LLVM + Clang 20.1.8** | every configured and generated file | **619 / 619 identical** (after tool-path normalization) |
-| | `ninja check-clang` on the candidate's build | 4,013 / 4,013 build steps; 42,430 tests pass, 0 fail, counts identical to the Kitware-configured build |
-| **Kitware CMake 4.1.0** (CMake building itself) | configured tree, build, then the upstream CTest suite | **312 / 312** files identical; 1,198 / 1,198 build steps; **683 / 683** tests pass |
+| | `ninja check-clang` on the candidate's build | 42,430 passed, 29 expected failures, 3,846 unsupported, 10 skipped and zero unexpected failures on both builds |
+| **Kitware CMake 4.1.0** (CMake building itself) | configured tree, build, then the upstream CTest suite | **343 / 343** normalized files identical, 1,198 build steps and **684 / 684** tests passed on both builds |
 | **zlib 1.3.1** | configure, generate, build, install, tests | all match |
 | **Upstream RunCMake suite** | Ninja, Ninja Multi-Config and extra-generator cases | **5,866 / 5,866** eligible cases pass; with C++ module compilation enabled (clang 20.1.8 with `clang-scan-deps`, `--cxx-modules-compiler`), `RunCMake.CXXModules` passes **273 / 273** (Ninja) and **278 / 278** (Ninja Multi-Config) |
 | **`cpack`** (Rust port) | Kitware's RunCMake CPack suites scored with the Rust `cpack`; packaging CMake itself and zlib | **421 / 421** cases pass; the extracted packages are identical (3,995 entries for CMake 4.1.0) |
@@ -19,7 +19,7 @@ It is good enough to configure and build **LLVM + Clang 20**. Clang's own test s
 | **Windows** (x86_64, Windows Server 2025) | Kitware 4.1.0 release, generated files, build exits and CTest output | MinGW, MSYS, NMake, JOM and Ninja at `2a5fc6b1` matched **65 / 65** comparisons (44 successful, 21 shared failures). Four Visual Studio versions at `567a435b` matched **52 / 52** comparisons (10 successful, 42 shared failures including absent toolchains). See [Windows results and exclusions](docs/windows-status.md). |
 | **macOS** (arm64, macOS 27.2, Xcode 27.0) | Kitware's RunCMake suite on a Namespace devbox, scored against Kitware CMake 4.1.0 configured with the same generator | **Xcode** generator: **5,709 / 5,709** eligible cases; **Ninja**: **6,106 / 6,106** (both at `cfd8b7c1`, with libarchive 3.7.9 — the version CMake bundles — installed next to the binary); CPack `DragNDrop`, `Bundle` and `productbuild` are ported; see [docs/macos-status.md](docs/macos-status.md) |
 
-All of these were measured at commit `4ca7cce` (the LLVM configured tree was re-checked at `aae8df9`: 619 / 619 files identical): the LLVM tree with `scripts/treediff.py`, the Kitware tree by comparing `scripts/kitware-configure.sh oracle` and `rust` trees. The two headline goals were re-run end to end at `6c1bd23` (2026-12-01): LLVM + Clang configured by the candidate (`scripts/llvm-configure.sh`), built with Ninja (4,013 / 4,013 steps) and `ninja check-clang` (42,430 passed, 29 expectedly failed, 3,846 unsupported, 10 skipped, 0 failed: the same counts); Kitware CMake 4.1.0 configured by the candidate, built (1,198 / 1,198 steps) and tested with the pinned `ctest` (683 / 683). The LLVM configured tree is re-checked on every gate run (619 / 619). The reference is Kitware CMake 4.1.0 (`2a2c2e0b`) built from source with the same flags and the same Ninja.
+The Linux Ninja results above come from the paired run at `b4e19163` and the two-pass audited RunCMake run at `efec1d55`. Other generators, projects and standalone tools have their own measurement histories. The reference is Kitware CMake 4.1.0 (`2a2c2e0b`). Ninja ran the builds, LLVM lit ran Clang tests and the pinned Kitware CTest ran CMake’s own tests.
 
 ### Real-world projects
 

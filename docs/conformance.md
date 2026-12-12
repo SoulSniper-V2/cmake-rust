@@ -193,3 +193,35 @@ Swift 6.4.3 scored 26/26 and 29/29 respectively. One additional case,
 `IncrementalSwift-second`, passed then failed on the oracle and failed then
 passed on the candidate under Ninja. Under Multi-Config it failed twice on
 both sides. These supplemental cases are separate from the official count.
+
+### Paired run at `b4e19163`
+
+On Linux x86-64 with GCC 13.3.0, Ninja 1.11.1, Release and four jobs,
+the [paired build record](../compatibility/linux-paired-build.json) identifies
+the same candidate binary as the audited case ledger. Both source checkouts
+were clean before and after the run. All five candidate execution traces
+(two configurations, Clang, check-clang and Kitware build) recorded only the
+Rust executable as cmake. CTest subsequently exercises the newly built
+Kitware programs by design.
+
+| Measurement | LLVM with Clang 20.1.8 | Kitware CMake 4.1.0 |
+| --- | ---: | ---: |
+| Matching normalized generated files | 619 / 619 | 343 / 343 |
+| Matching Ninja output entries | 26,357 | 2,600 |
+| Matching compile database entries | 4,171 | 1,139 |
+| Matching Ninja command lines | 3,808 | 1,198 |
+| Second build on each side | No work | No work |
+
+Both Clang builds discovered 46,315 tests, with 42,430 passes, 29 expected
+failures, 3,846 unsupported, 10 skipped and zero unexpected failures. This
+comparison checks lit counts. Both Kitware builds passed all 684 tests with
+the same ordered test names. All four additional LLVM output entries versus
+the earlier configure-only run belong to `check-clang-analysis-__pycache__`.
+A prior lit run had left an ignored Python bytecode directory visible to
+LLVM's directory scan. Both generators included it and no output was removed
+from the comparison.
+
+The same binaries passed `scripts/verify-zlib.sh` at the pinned zlib 1.3.1
+commit with 34 normalized compile commands, two passing tests, eight matching
+install entries, identical exported symbol sets, four gzip pairings on a
+1,048,979-byte input and no-op rebuilds.
