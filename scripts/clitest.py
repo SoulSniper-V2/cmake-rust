@@ -28,7 +28,7 @@ class Unrepresentable(Exception):
     """A case argument that the platform cannot pass on a command line."""
 
 
-def run(binary, case, *, oracle):
+def run(binary, case, *, oracle, installed_data=False):
     with tempfile.TemporaryDirectory(prefix="clitest.") as temp:
         work = Path(temp).resolve()
 
@@ -54,6 +54,9 @@ def run(binary, case, *, oracle):
                 native = os.fsencode(path)
                 for spelling in (native, native.replace(b"\\", b"/"), native.replace(b"/", b"\\")):
                     data = data.replace(spelling, token)
+                    if installed_data and b" " in spelling:
+                        # Ninja build edges escape literal spaces in the prefix.
+                        data = data.replace(spelling.replace(b" ", b"$ "), token)
             # cmGeneratedFileStream temporaries end in a random hex suffix.
             return re.sub(rb"\.tmp[0-9a-f]{5}\b", b".tmp<R>", data)
 
@@ -79,7 +82,7 @@ def run(binary, case, *, oracle):
             "LANG": "C",
             "LC_ALL": "C",
             "TZ": "UTC",
-            "CMAKE_RUST_DATA_ROOT": DATA_ROOT,
+            **({} if installed_data else {"CMAKE_RUST_DATA_ROOT": DATA_ROOT}),
             **{name: expand(value) for name, value in case.get("env", {}).items()},
         }
         result = {}
@@ -154,6 +157,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--candidate", type=Path, default=ROOT / "target/release/cmake")
     parser.add_argument("--oracle", type=Path, default=ORACLE)
+    parser.add_argument("--installed-data", action="store_true",
+                        help="use each executable's sibling share directory without a data override")
     parser.add_argument("-j", type=int, default=6)
     parser.add_argument("-v", action="store_true")
     parser.add_argument("paths", nargs="*", type=Path)
@@ -174,9 +179,9 @@ def main():
         if sys.platform == "win32" and name == "msvc-tools/cl-depends-empty-command":
             return name, "oracle-crash", None
         try:
-            return name, run(args.oracle.resolve(), case, oracle=True), run(
-                args.candidate.resolve(), case, oracle=False
-            )
+            return (name,
+                    run(args.oracle.resolve(), case, oracle=True, installed_data=args.installed_data),
+                    run(args.candidate.resolve(), case, oracle=False, installed_data=args.installed_data))
         except Unrepresentable:
             return name, None, None
 

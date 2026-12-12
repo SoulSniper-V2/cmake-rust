@@ -66,6 +66,7 @@ About 134,000 lines of Rust. The only dependencies are small crates for hashing,
 ## Quick start
 
 ```sh
+export CMAKE_RUST_DATA_ROOT=/path/to/kitware-4.1.0
 cargo build --locked --release
 target/release/cmake -S path/to/source -B path/to/build -G Ninja
 target/release/cmake --build path/to/build
@@ -73,6 +74,18 @@ ctest --test-dir path/to/build --output-on-failure
 ```
 
 You need Rust 1.87+ (edition 2024), Ninja, and a host C/C++ toolchain.
+
+For a relocatable Linux x86-64 archive, run
+`KITWARE_SOURCE=/path/to/kitware-4.1.0 scripts/package-linux.sh` with the
+clean pinned Git checkout. Extract the reported archive and keep `bin`
+and `share` together. The package discovers its modules, templates and help
+relative to the executable. Unset `CMAKE_RUST_DATA_ROOT` to use that data.
+The package contains only the Rust `cmake` executable in `bin`. Supply Ninja,
+compilers and any separate test or packaging tools your project needs.
+Downloads and archive operations use host libcurl and libarchive.
+Run `scripts/verify-linux-package.sh ARCHIVE` with `CMAKE_RUST_VALIDATION`
+set as in [the Linux checks](docs/conformance.md) to compare installations
+in directories containing spaces.
 
 ## How it is verified
 
