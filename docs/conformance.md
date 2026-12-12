@@ -143,6 +143,9 @@ suite `oracle_failure`. Eight individual CTest cases in mixed suites are
 also excluded. No scored case varied between repetitions. These results
 cover the cmake executable only.
 
+Run `scripts/conformance/verify-ledger.sh` from the repository root with
+`CMAKE_RUST_VALIDATION` set to build, stage, audit and compare in one step.
+
 Use the official command above with these additional arguments to reproduce
 the reviewed scope. Run the checker against the resulting report.
 
