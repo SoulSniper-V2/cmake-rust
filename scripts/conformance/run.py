@@ -483,7 +483,8 @@ def run_suite(test, context, directory):
     candidate_bad = any(run["exit_code"] != 0 or run["unmatched_result_lines"] for run in runs["candidate"])
     counts = Counter(case["status"] for case in cases.values())
     eligible = sum(counts[status] for status in SCORED)
-    if expected and all(cases[key]["status"] == "out_of_scope_generator" for key in expected):
+    if (expected and actual == expected and audited and oracle_valid and not candidate_bad
+            and not oracle_bad and all(cases[key]["status"] == "out_of_scope_generator" for key in expected)):
         status = "out_of_scope_generator"
     elif oracle_bad or not expected or not oracle_valid or counts["oracle_failure"] or counts["oracle_nondeterminism"]:
         status = "oracle_failure"
@@ -515,6 +516,8 @@ def scoreboard(report):
         f"{summary['registered_suites']} registered suites · {summary['selected_suites']} selected · "
         f"{report['repetitions']} repetition(s) · {'strace audit' if report['audit'] else 'audit disabled'}",
         "",
+        f"Scored generators: {', '.join(report['scored_generators'])}", "",
+        f"Suite outcomes: {summary['suite_counts']}", "",
         "## Case counts", "",
         "| Result | Cases |", "| --- | ---: |",
     ]
@@ -814,6 +817,35 @@ def run(args):
     context["work"].rmdir()
     print(f"{report['summary']['passed']}/{report['summary']['total_cases']} cases passed. "
           f"Evidence: {out}", flush=True)
+
+
+    if args.official:
+        failures = list(official_failures(report))
+        if failures:
+            raise SystemExit("\n".join(failures))
+
+
+def official_failures(report):
+    """Keep invalid drivers and missing coverage visible even with a perfect case score."""
+    baseline = json.loads((ROOT / "compatibility/linux-ninja-cases.json").read_text())
+    reviewed = baseline["ledger"]["suites"]
+    for name, suite in report["suites"].items():
+        if "runs" not in suite:
+            if suite["status"] != "out_of_scope_standalone_tool":
+                yield f"{name}: {suite['status']}"
+            continue
+        for side, runs in suite["runs"].items():
+            for i, run in enumerate(runs, 1):
+                if (run["exit_code"] != 0 or run["unmatched_result_lines"]
+                        or not run["audit"]["valid"]
+                        or (suite["cases"] and not run["audit"]["subject_execs"])):
+                    yield f"{name}: invalid {side} run {i}"
+        if not suite["cases"] and reviewed.get(name, {}).get("no_verdict") == suite["status"]:
+            continue
+        if suite["status"] not in {"pass", "out_of_scope_generator"} or not suite["cases"]:
+            yield f"{name}: {suite['status']} {suite['counts']}"
+    if not report["summary"]["total_cases"]:
+        yield "No scored cases"
 
 
 def main():

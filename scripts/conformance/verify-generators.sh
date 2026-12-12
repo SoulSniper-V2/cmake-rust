@@ -15,9 +15,9 @@ run_lane() {
         --candidate "$work/rust/bin/cmake" --out "$work/$label" --official --repeat 2 \
         -j "${JOBS:-2}" --timeout 480 "$@" || result=1
     if [[ -f "$work/$label/scoreboard.md" ]]; then
-        head -16 "$work/$label/scoreboard.md"
+        head -28 "$work/$label/scoreboard.md"
     fi
 }
 run_lane make kitware-reference-make2
-run_lane multi kitware-reference --primary-generator 'Ninja Multi-Config' --score-generator Ninja
+run_lane multi kitware-reference --primary-generator 'Ninja Multi-Config'
 exit "$result"
