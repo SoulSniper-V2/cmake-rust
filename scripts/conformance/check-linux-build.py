@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import re
 
+from build_audit import audit, check_idle
+
 
 def digest(path):
     with path.open('rb') as stream:
@@ -15,19 +17,6 @@ def digest(path):
 def require(condition, message):
     if not condition:
         raise SystemExit(message)
-
-
-def audit(path, candidate):
-    invocation = re.compile(rb'execve(?:at\([^,]+, |\()"([^"]+)"')
-    count = 0
-    with path.open('rb') as stream:
-        for line in stream:
-            match = invocation.search(line)
-            if match and match[1].split(b'/')[-1] == b'cmake':
-                require(match[1] == bytes(candidate), f'{path}: unexpected {match[1]!r}')
-                count += 1
-    require(count, f'{path}: no cmake invocation')
-    return count
 
 
 def main():
@@ -64,8 +53,12 @@ def main():
             require(pair['candidate'] == pair['oracle'] and pair['match']
                     and pair['candidate']['count'] == expected['graph'][key]['oracle']['count'],
                     f'{project}: {key} mismatch')
-        require('ninja: no work to do.' in (root / 'c/rebuild.log').read_text().splitlines(),
-                f'{project}: rebuild did work')
+        check_idle(root / 'c/rebuild.log')
+        rebuild = root / 'c/rebuild.trace'
+        if rebuild.exists() or 'build_audit.py' in (work / 'runner.sh').read_text():
+            key = str(rebuild.relative_to(work))
+            record['traces'][key] = audit(rebuild, candidate, idle=True)
+            record['artifacts'][key] = digest(rebuild)
         for name in ['args.txt', 'comparison.json', 'graph.json', *expected['artifacts']]:
             if name.startswith('o/'):
                 continue

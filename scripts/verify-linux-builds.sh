@@ -61,18 +61,7 @@ trace_candidate() {
     shift
     strace --seccomp-bpf -f -s 512 -e trace=execve,execveat -o "$log.trace" "$@" >"$log.log" 2>&1 || rc=$?
     tail -15 "$log.log"
-    python3 - "$log.trace" "$candidate" <<'PY'
-import pathlib, re, sys
-paths=set()
-with open(sys.argv[1]) as f:
-    for line in f:
-        m=re.search(r'execve(?:at\([^,]+, |\()"([^"]+)"',line)
-        if m and pathlib.Path(m[1]).name=='cmake':
-            paths.add(m[1])
-print('cmake exec paths:', sorted(paths))
-if paths - {sys.argv[2]}:
-    sys.exit('unexpected cmake invocation, inspect trace')
-PY
+    python3 scripts/conformance/build_audit.py "$log" "$candidate"
     return "$rc"
 }
 compare() {
@@ -135,10 +124,21 @@ build_side() {
     grep -q '^  Passed ' "$ld/lit-counts.txt"
     cat "$ld/lit-counts.txt"
     grep 'tests passed, .* tests failed out of' "$kd/ctest.log" > "$kd/ctest-counts.txt"
-    ninja -C "$lb" -j "$jobs" clang | tee "$ld/rebuild.log"
-    ninja -C "$kb" -j "$jobs" | tee "$kd/rebuild.log"
-    grep -Fxq 'ninja: no work to do.' "$ld/rebuild.log"
-    grep -Fxq 'ninja: no work to do.' "$kd/rebuild.log"
+    if [[ $side == c ]]; then
+        trace_candidate "$ld/rebuild" ninja -C "$lb" -j "$jobs" clang
+        trace_candidate "$kd/rebuild" ninja -C "$kb" -j "$jobs"
+    else
+        ninja -C "$lb" -j "$jobs" clang 2>&1 | tee "$ld/rebuild.log"
+        ninja -C "$kb" -j "$jobs" 2>&1 | tee "$kd/rebuild.log"
+        PYTHONPATH=scripts/conformance python3 - "$ld" "$kd" <<'PYTHON'
+from pathlib import Path
+from build_audit import check_idle
+import sys
+for directory in sys.argv[1:]:
+    check_idle(Path(directory) / "rebuild.log")
+PYTHON
+    fi
+
 }
 if [[ ${1:-} != --configure-only ]]; then
     build_side c
