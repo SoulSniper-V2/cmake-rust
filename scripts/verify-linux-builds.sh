@@ -2,6 +2,10 @@
 # Run from the repository root after cargo build --release --locked --bin cmake.
 # Each invocation uses a fresh workspace and retains all logs, traces and trees.
 set -euo pipefail
+case "${1:-}" in
+    ""|--configure-only) ;;
+    *) echo "usage: $0 [--configure-only]" >&2; exit 2 ;;
+esac
 export CMAKE_RUST_VALIDATION="$(realpath "${CMAKE_RUST_VALIDATION:?set to the directory containing kitware, kitware-reference and llvm-project}")"
 root=$CMAKE_RUST_VALIDATION
 jobs=${JOBS:-4}
@@ -21,7 +25,14 @@ git rev-parse HEAD
 git status --short
 scripts/stage-prefix.sh "$work/rust"
 candidate=$work/rust/bin/cmake
-oracle=$root/kitware-reference/bin/cmake
+# The in-tree oracle treats Modules/ as part of the Kitware project.
+# Stage both installations identically so backtrace paths, implicit module
+# dependencies and the number of physical input paths are comparable.
+mkdir -p "$work/oracle"/{bin,share}
+install -m 755 "$root/kitware-reference/bin/"{cmake,ctest,cpack} "$work/oracle/bin/"
+ln -s "$root/kitware" "$work/oracle/share/cmake-4.1"
+oracle=$work/oracle/bin/cmake
+cmp "$oracle" "$root/kitware-reference/bin/cmake"
 sha256sum "$candidate" "$oracle" "$work/rust/bin/ctest"
 "$oracle" --version
 "$candidate" --version
@@ -63,7 +74,7 @@ compare() {
     mkdir -p "$d"/{o,c}
     local args=(-S "$source" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON "$@")
     printf '%q ' "${args[@]}" > "$d/args.txt"
-    PATH="$root/kitware-reference/bin:$work/tools" "$oracle" -B "$d/o/build" "${args[@]}" > "$d/oracle.log" 2>&1
+    PATH="$work/oracle/bin:$work/tools" "$oracle" -B "$d/o/build" "${args[@]}" > "$d/oracle.log" 2>&1
     trace_candidate "$d/configure" "$candidate" -B "$d/c/build" "${args[@]}"
     python3 - "$d" "$oracle" "$candidate" <<'PY'
 from pathlib import Path
@@ -90,12 +101,14 @@ compare "$llvm" "$root/llvm-project/llvm" -DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE
     -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_INCLUDE_BENCHMARKS=OFF
 kit=$work/kitware
 compare "$kit" "$root/kitware"
-trace_candidate "$llvm/clang" ninja -C "$llvm/c/build" -j "$jobs" clang
-trace_candidate "$llvm/check-clang" ninja -C "$llvm/c/build" -j "$jobs" check-clang
-trace_candidate "$kit/build" ninja -C "$kit/c/build" -j "$jobs"
-# Upstream CTest now intentionally exercises the newly built Kitware binaries.
-"$root/kitware-reference/bin/ctest" --test-dir "$kit/c/build" -j "$jobs" --output-on-failure > "$kit/ctest.log" 2>&1 || { tail -40 "$kit/ctest.log"; exit 1; }
-tail -12 "$kit/ctest.log"
+if [[ ${1:-} != --configure-only ]]; then
+    trace_candidate "$llvm/clang" ninja -C "$llvm/c/build" -j "$jobs" clang
+    trace_candidate "$llvm/check-clang" ninja -C "$llvm/c/build" -j "$jobs" check-clang
+    trace_candidate "$kit/build" ninja -C "$kit/c/build" -j "$jobs"
+    # Upstream CTest now intentionally exercises the newly built Kitware binaries.
+    "$root/kitware-reference/bin/ctest" --test-dir "$kit/c/build" -j "$jobs" --output-on-failure > "$kit/ctest.log" 2>&1 || { tail -40 "$kit/ctest.log"; exit 1; }
+    tail -12 "$kit/ctest.log"
+fi
 for project in "$llvm" "$kit"; do
     python3 -c 'import json,sys; sys.exit(bool(json.load(open(sys.argv[1]))["differences"]))' "$project/comparison.json"
 done
