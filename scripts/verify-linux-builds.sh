@@ -11,7 +11,14 @@ root=$CMAKE_RUST_VALIDATION
 jobs=${JOBS:-4}
 unset MAKEFLAGS CMAKE_RUST_DATA_ROOT CMAKE_RUST_ORACLE
 mkdir -p target
-work=$(mktemp -d "$PWD/target/linux-gate-XXXXXXXX")
+# Freeze the runner before starting any long commands. Bash can otherwise
+# resume reading a changed script at the old byte offset after Ninja exits.
+if [[ ${BASH_SOURCE[0]} != "$PWD"/target/linux-gate-????????/runner.sh ]]; then
+    work=$(mktemp -d "$PWD/target/linux-gate-XXXXXXXX")
+    cp -- "${BASH_SOURCE[0]}" "$work/runner.sh"
+    exec bash "$work/runner.sh" "$@"
+fi
+work=$(dirname -- "${BASH_SOURCE[0]}")
 echo "Evidence in $work"
 exec > >(tee "$work/run.log") 2>&1
 check_pin() {
