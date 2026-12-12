@@ -2,9 +2,9 @@
 
 [![CI](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml)
 
-**A reimplementation of CMake in Rust.** It reads ordinary `CMakeLists.txt` files, runs the real compiler checks, and writes Ninja build files that are byte-for-byte identical to the ones Kitware CMake 4.1.0 writes for the same project.
+**CMake, rewritten in Rust. 100% of scored cases passed on the pinned upstream Linux/Ninja suite. Builds LLVM, Clang, and CMake itself.**
 
-It is good enough to configure and build **LLVM + Clang 20**. Clang's own test suite then reports exactly the same counts as on a build configured by real CMake.
+The Rust executable passed all **5,866 of 5,866** eligible Kitware CMake 4.1.0 RunCMake cases in two audited runs on Linux x86-64. Of 336 registered suites, 275 passed, 60 covered separate tools, and Swift produced no verdict without a configured compiler. Eight standalone CTest cases in mixed suites were also excluded. The score applies to this test configuration. Other generators and platforms have separate results below.
 
 | Project | What was compared | Result |
 |---|---|---|
