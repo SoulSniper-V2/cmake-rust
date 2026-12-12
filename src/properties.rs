@@ -571,6 +571,17 @@ fn storage<'a>(interp: &'a mut Interp, object: Object<'_>) -> Option<&'a mut Pro
     })
 }
 
+// Generic interface properties retain cmPropertyMap append semantics. Keep
+// their origins even when written outside the target_compile_* commands.
+fn compile_interface(name: &str) -> bool {
+    matches!(
+        name,
+        "INTERFACE_COMPILE_OPTIONS"
+            | "INTERFACE_COMPILE_DEFINITIONS"
+            | "INTERFACE_INCLUDE_DIRECTORIES"
+    )
+}
+
 /// The target properties represented as entries with origin backtraces.
 fn target_entries(name: &str) -> bool {
     matches!(
@@ -597,7 +608,7 @@ fn target_entries(name: &str) -> bool {
 
 pub fn set(interp: &mut Interp, object: Object<'_>, name: &str, value: Option<&str>) {
     if let Object::Target(target) = object
-        && (target_entries(name) || name.ends_with("_STANDARD"))
+        && (target_entries(name) || compile_interface(name) || name.ends_with("_STANDARD"))
         && let Some(key) = crate::state::find_target_key(interp, target)
         && let Some(target) = interp.ext.targets.get_mut(&key)
     {
@@ -681,6 +692,51 @@ pub fn set(interp: &mut Interp, object: Object<'_>, name: &str, value: Option<&s
 }
 
 pub fn append(interp: &mut Interp, object: Object<'_>, name: &str, value: &str, as_string: bool) {
+    if let Object::Target(target) = object
+        && compile_interface(name)
+        && let Some(key) = crate::state::find_target_key(interp, target)
+        && let Some(target) = interp.ext.targets.get_mut(&key)
+    {
+        if value.is_empty() {
+            return;
+        }
+        if target.props.get(name).is_none_or(str::is_empty) {
+            target.set_entry(name, Some(value), &interp.backtrace);
+        } else if as_string {
+            target.props.append(name, value, true);
+            if let Some(entries) = target.provenance.get_mut(name)
+                && let Some((last, trace)) = entries.last_mut()
+            {
+                // APPEND_STRING can complete the final option of a list.
+                // Preserve the original location of every unchanged option.
+                let mut combined = last.clone();
+                combined.push_str(value);
+                let parts = crate::genex::split(&combined);
+                if parts.len() > 1 && parts.join(";") == combined {
+                    let boundary = last.len();
+                    let original = trace.clone();
+                    entries.pop();
+                    let mut end = 0;
+                    for part in parts {
+                        end += part.len();
+                        let origin = if end <= boundary {
+                            &original
+                        } else {
+                            &interp.backtrace
+                        };
+                        entries.push((part, origin.clone()));
+                        end += 1;
+                    }
+                } else {
+                    *last = combined;
+                    trace.clone_from(&interp.backtrace);
+                }
+            }
+        } else {
+            target.insert_entry(name, value, &interp.backtrace, false);
+        }
+        return;
+    }
     if let Object::Target(target) = object
         && target_entries(name)
     {
@@ -932,6 +988,33 @@ fn known_features(name: &str) -> Option<&'static str> {
 mod tests {
     use super::*;
     use crate::state::TargetKind;
+
+    #[test]
+    fn interface_string_append_preserves_unmodified_origins() {
+        let mut interp = Interp::new(Mode::Project, "/src", "/build", "");
+        assert!(interp.run_string(
+            r#"add_library(req INTERFACE)
+set_target_properties(req PROPERTIES INTERFACE_COMPILE_OPTIONS "$<1:-Wall;-Wextra>;-DVALUE=")
+set_property(TARGET req APPEND_STRING PROPERTY INTERFACE_COMPILE_OPTIONS "4")
+set_property(TARGET req APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "-Os")
+"#,
+            "/src/probe.cmake",
+        ));
+        let target = &interp.ext.targets["req"];
+        let key = "INTERFACE_COMPILE_OPTIONS";
+        assert_eq!(
+            target.props.get(key),
+            Some("$<1:-Wall;-Wextra>;-DVALUE=4;-Os")
+        );
+        let origins: Vec<_> = target.provenance[key]
+            .iter()
+            .map(|(value, trace)| (value.as_str(), trace.last().unwrap().line))
+            .collect();
+        assert_eq!(
+            origins,
+            [("$<1:-Wall;-Wextra>", 2), ("-DVALUE=4", 3), ("-Os", 4)]
+        );
+    }
 
     #[test]
     fn inherited_target_properties_initialize_and_track_local_entries() {

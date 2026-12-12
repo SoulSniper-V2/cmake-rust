@@ -339,14 +339,7 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     if !computed {
         return -1;
     }
-    match explanation {
-        Some(Ok(report)) => interp.stdout_line(&report),
-        Some(Err(message)) => {
-            crate::configure::system_error(Some(interp), &message);
-            return -1;
-        }
-        None => {}
-    }
+    interp.ext.explanation = explanation;
     if interp.debug.output && !options.in_try_compile {
         // cmGlobalGenerator::Generate reports progress after each local
         // generator, with that directory as the current makefile, whose

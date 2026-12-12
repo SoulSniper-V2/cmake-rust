@@ -555,6 +555,8 @@ pub struct Ext {
     /// `CMAKE_ECLIPSE_ENVVAR_<name>`): (name, value), applied and saved once
     /// generation returns.
     pub generate_cache_entries: std::cell::RefCell<Vec<(String, String)>>,
+    /// A query can fail even when generation and File API replies succeed.
+    pub explanation: Option<Result<String, String>>,
     /// The memoized state of the generator targets once generation
     /// finished: the File API's codemodel reads the same
     /// `cmGeneratorTarget` objects, so it continues with these caches.

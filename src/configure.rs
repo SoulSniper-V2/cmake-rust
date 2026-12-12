@@ -853,6 +853,14 @@ pub fn run_configure(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
             &format!("Build files have been written to: {}", options.binary_dir),
         );
     }
+    match interp.ext.explanation.take() {
+        Some(Ok(report)) => interp.stdout_line(&report),
+        Some(Err(message)) => {
+            system_error(Some(interp), &message);
+            return -1;
+        }
+        None => {}
+    }
     0
 }
 

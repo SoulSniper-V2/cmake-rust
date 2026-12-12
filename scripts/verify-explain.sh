@@ -18,11 +18,14 @@ target_link_libraries(middle INTERFACE req)
 add_executable(app main.c)
 target_compile_definitions(app PRIVATE LOCAL=1)
 target_link_libraries(app PRIVATE middle)
+set_target_properties(middle PROPERTIES INTERFACE_COMPILE_OPTIONS "-DFROM_PROPERTY=2")
+set_property(TARGET middle APPEND PROPERTY INTERFACE_COMPILE_OPTIONS "-DADDED=")
+set_property(TARGET middle APPEND_STRING PROPERTY INTERFACE_COMPILE_OPTIONS "4")
 CMAKE
-echo '#define EXPECTED 26' > "$work/include/expected.h"
+echo '#define EXPECTED 32' > "$work/include/expected.h"
 cat > "$work/main.c" <<'C'
 #include <expected.h>
-int main(void) { return LOCAL + ENABLE_FEATURE + FROM_SHELL != EXPECTED; }
+int main(void) { return LOCAL + ENABLE_FEATURE + FROM_SHELL + FROM_PROPERTY + ADDED != EXPECTED; }
 C
 configure() {
     "$candidate" -S "$work" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release "$@"
@@ -42,9 +45,14 @@ check_origin -DENABLE_FEATURE=17 'app -> middle -> req' 5 target_compile_definit
 check_origin -DFROM_SHELL=8 'app -> middle -> req' 6 target_compile_options
 check_origin "-I$work/include" 'app -> middle -> req' 7 target_include_directories
 check_origin -DLOCAL=1 app 11 target_compile_definitions
+check_origin -DFROM_PROPERTY=2 'app -> middle' 13 set_target_properties
+check_origin -DADDED=4 'app -> middle' 15 set_property
 ninja -C "$work/build" -v app
 "$work/build/app"
 if configure --explain app -DOTHER > "$work/output" 2>&1; then exit 1; fi
 grep -F 'no tracked compile flag' "$work/output"
 if configure --explain absent -DLOCAL=1 > "$work/output" 2>&1; then exit 1; fi
 grep -F 'unknown target absent' "$work/output"
+if grep -F 'Generate step failed' "$work/output"; then exit 1; fi
+cmp "$work/original" "$work/build/build.ninja"
+ninja -C "$work/build" app | grep -F 'ninja: no work to do.'

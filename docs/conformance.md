@@ -225,3 +225,23 @@ The same binaries passed `scripts/verify-zlib.sh` at the pinned zlib 1.3.1
 commit with 34 normalized compile commands, two passing tests, eight matching
 install entries, identical exported symbol sets, four gzip pairings on a
 1,048,979-byte input and no-op rebuilds.
+
+### Tracing LLVM compiler flags
+
+Run `scripts/verify-llvm-explain.sh` with the same validation directory
+and a release build. It checks the provenance of a directory definition,
+a transitive option and a transitive include path, then builds a C++ object.
+For an existing LLVM 20.1.8 tree configured with the Rust executable, try
+
+```sh
+target/release/cmake -S "$CMAKE_RUST_VALIDATION/llvm-project/llvm" -B "$build" \
+  --explain SupportTests -Wno-suggest-override
+```
+
+The chain `SupportTests -> llvm_gtest_main -> llvm_gtest` leads to
+`third-party/unittest/CMakeLists.txt:70`, where `set_target_properties`
+sets the interface option. Line 77 introduces the GoogleTest include
+directory through the same chain. The query runs during configuration.
+An unknown target or untracked flag returns a nonzero exit after generation
+finishes. The compiler test also checks that a failed query leaves the
+Ninja build usable.
