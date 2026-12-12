@@ -130,3 +130,54 @@ first substantive candidate diagnostic when available and falls back to the
 upstream assertion or the outcome recorded by the harness. Paths, timings, and
 addresses are normalized in the histogram. Candidate failures are data and
 still produce a successful harness exit after the evidence is written.
+
+## Reviewed Linux Ninja case baseline
+
+The [case ledger](../compatibility/linux-ninja-cases.json) pins the case
+names and occurrence numbers from the two-pass audited run at
+`efec1d55b9a6b83fc2da1ffb0b143ce840f9d472`. Both tools passed all
+5,866 scored cases twice. Of 336 registered suites, 275 passed, 60
+covered standalone tools and the Swift driver returned without a verdict
+because its registered compiler option was empty. The report labels that
+suite `oracle_failure`. Eight individual CTest cases in mixed suites are
+also excluded. No scored case varied between repetitions. These results
+cover the cmake executable only.
+
+Use the official command above with these additional arguments to reproduce
+the reviewed scope. Run the checker against the resulting report.
+
+```sh
+scripts/conformance/run.py --kitware "$kitware" --oracle-build "$oracle_build" \
+  --candidate "$evidence/staged-candidate/bin/cmake" --out "$evidence/repeated" \
+  --official --repeat 2 -j 2 --timeout 420 --score-generator 'Ninja Multi-Config' \
+  --score-generator 'CodeBlocks - Ninja' --score-generator 'CodeLite - Ninja' \
+  --score-generator 'Eclipse CDT4 - Ninja' --score-generator 'Kate - Ninja' \
+  --score-generator 'Sublime Text 2 - Ninja'
+scripts/conformance/check-ledger.py "$evidence/repeated/report.json"
+```
+
+The checker rejects missing cases, failed audits, changed verdicts and changes
+to the generator or exclusion inventory. For intentional changes use
+`--snapshot NEW_FILE` and review the diff before replacing the baseline.
+Keep raw logs and the original report alongside its recorded SHA-256.
+
+## Linux integration builds
+
+With the two clean pinned checkouts and built oracle under
+`$CMAKE_RUST_VALIDATION/{llvm-project,kitware,kitware-reference}`, run
+`cargo build --release --locked --bin cmake` and then
+`JOBS=4 scripts/verify-linux-builds.sh`. Use `--configure-only` to stop
+after comparing generated files, target inventories, compile databases
+and Ninja command lines including link commands. Build traces and logs
+remain in the printed directory under `target/`. The full run exercises
+Clang with lit and the newly built CMake with pinned Kitware CTest.
+
+At the ledger revision the two staged installations matched on 619 LLVM
+and 343 Kitware files with the existing tree normalizations. Ninja listed
+26,353 LLVM outputs and 2,600 Kitware outputs. The compile databases held
+4,171 and 1,139 entries respectively. The normalized command sequences
+for `check-clang` and Kitware `all` matched including ordering. An earlier
+comparison at `9141835c` using the oracle directly from its build tree
+differed in Kitware's configure log and regeneration dependencies because
+the oracle read modules inside the project tree. Staging both executables
+with the same distribution layout removed those differences.

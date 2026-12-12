@@ -108,6 +108,7 @@ compare "$llvm" "$root/llvm-project/llvm" -DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE
     -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_INCLUDE_BENCHMARKS=OFF
 kit=$work/kitware
 compare "$kit" "$root/kitware"
+python3 scripts/compare-ninja-graph.py "$work"
 if [[ ${1:-} != --configure-only ]]; then
     trace_candidate "$llvm/clang" ninja -C "$llvm/c/build" -j "$jobs" clang
     trace_candidate "$llvm/check-clang" ninja -C "$llvm/c/build" -j "$jobs" check-clang
