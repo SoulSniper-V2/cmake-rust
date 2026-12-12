@@ -2,7 +2,9 @@
 
 [![CI](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml)
 
-**A reimplementation of CMake in Rust.** It interprets ordinary project files and CMake modules, runs compiler checks and generates native build files. The Linux release check builds unmodified LLVM with Clang and Kitware CMake twice, once with the Rust executable and once with a source-built Kitware 4.1.0 reference.
+**CMake, rewritten in Rust. 100% of scored cases passed on the pinned upstream Linux/Ninja suite. Builds LLVM, Clang, and CMake itself.**
+
+The Rust executable passed all **5,866 of 5,866** eligible Kitware CMake 4.1.0 RunCMake cases in two audited runs on Linux x86-64. Of 336 registered suites, 275 passed, 60 covered separate tools, and Swift produced no verdict without a configured compiler. Eight standalone CTest cases in mixed suites were also excluded. The score applies to this test configuration. Other generators and platforms have separate results below.
 
 The [paired build record](compatibility/linux-paired-build.json) and [RunCMake case ledger](compatibility/linux-ninja-cases.json) identify the same Rust executable by SHA-256. See [reproduction and exclusions](docs/conformance.md). Standalone Rust CTest and CPack results are separate from this evidence.
 
