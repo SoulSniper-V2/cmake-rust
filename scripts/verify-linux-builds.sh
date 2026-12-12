@@ -3,8 +3,8 @@
 # Each invocation uses a fresh workspace and retains all logs, traces and trees.
 set -euo pipefail
 case "${1:-}" in
-    ""|--configure-only) ;;
-    *) echo "usage: $0 [--configure-only]" >&2; exit 2 ;;
+    ""|--configure-only|--with-reference) ;;
+    *) echo "usage: $0 [--configure-only|--with-reference]" >&2; exit 2 ;;
 esac
 export CMAKE_RUST_VALIDATION="$(realpath "${CMAKE_RUST_VALIDATION:?set to the directory containing kitware, kitware-reference and llvm-project}")"
 root=$CMAKE_RUST_VALIDATION
@@ -109,13 +109,45 @@ compare "$llvm" "$root/llvm-project/llvm" -DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE
 kit=$work/kitware
 compare "$kit" "$root/kitware"
 python3 scripts/compare-ninja-graph.py "$work"
+build_side() {
+    local side=$1
+    local bin=$work/rust/bin
+    if [[ $side == o ]]; then bin=$work/oracle/bin; fi
+    local PATH="$bin:$work/tools"
+    local lb="$llvm/$side/build" kb="$kit/$side/build"
+    local ld="$llvm/$side" kd="$kit/$side"
+    echo "Building $side with $(command -v cmake)"
+    if [[ $side == c ]]; then
+        trace_candidate "$ld/clang" ninja -C "$lb" -j "$jobs" clang
+        trace_candidate "$ld/check-clang" ninja -C "$lb" -j "$jobs" check-clang
+        trace_candidate "$kd/build" ninja -C "$kb" -j "$jobs"
+    else
+        ninja -C "$lb" -j "$jobs" clang > "$ld/clang.log" 2>&1
+        ninja -C "$lb" -j "$jobs" check-clang > "$ld/check-clang.log" 2>&1
+        ninja -C "$kb" -j "$jobs" > "$kd/build.log" 2>&1
+    fi
+    # The test suite intentionally exercises the newly built Kitware binaries.
+    "$root/kitware-reference/bin/ctest" --test-dir "$kb" -N > "$kd/inventory.log"
+    grep -E 'Test +#[0-9]+:' "$kd/inventory.log" > "$kd/test-names.txt"
+    "$root/kitware-reference/bin/ctest" --test-dir "$kb" -j "$jobs" --output-on-failure > "$kd/ctest.log" 2>&1 || { tail -40 "$kd/ctest.log"; exit 1; }
+    tail -12 "$kd/ctest.log"
+    grep -E '^(Total Discovered Tests:|  (Passed|Skipped|Unsupported|Expectedly Failed|Failed) +:)' "$ld/check-clang.log" > "$ld/lit-counts.txt"
+    grep -q '^  Passed ' "$ld/lit-counts.txt"
+    cat "$ld/lit-counts.txt"
+    grep 'tests passed, .* tests failed out of' "$kd/ctest.log" > "$kd/ctest-counts.txt"
+    ninja -C "$lb" -j "$jobs" clang | tee "$ld/rebuild.log"
+    ninja -C "$kb" -j "$jobs" | tee "$kd/rebuild.log"
+    grep -Fxq 'ninja: no work to do.' "$ld/rebuild.log"
+    grep -Fxq 'ninja: no work to do.' "$kd/rebuild.log"
+}
 if [[ ${1:-} != --configure-only ]]; then
-    trace_candidate "$llvm/clang" ninja -C "$llvm/c/build" -j "$jobs" clang
-    trace_candidate "$llvm/check-clang" ninja -C "$llvm/c/build" -j "$jobs" check-clang
-    trace_candidate "$kit/build" ninja -C "$kit/c/build" -j "$jobs"
-    # Upstream CTest now intentionally exercises the newly built Kitware binaries.
-    "$root/kitware-reference/bin/ctest" --test-dir "$kit/c/build" -j "$jobs" --output-on-failure > "$kit/ctest.log" 2>&1 || { tail -40 "$kit/ctest.log"; exit 1; }
-    tail -12 "$kit/ctest.log"
+    build_side c
+    if [[ ${1:-} == --with-reference ]]; then
+        build_side o
+        diff -u "$llvm/"{o,c}/lit-counts.txt
+        diff -u "$kit/"{o,c}/test-names.txt
+        diff -u "$kit/"{o,c}/ctest-counts.txt
+    fi
 fi
 for project in "$llvm" "$kit"; do
     python3 -c 'import json,sys; sys.exit(bool(json.load(open(sys.argv[1]))["differences"]))' "$project/comparison.json"

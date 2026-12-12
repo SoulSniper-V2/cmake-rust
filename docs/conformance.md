@@ -181,3 +181,15 @@ comparison at `9141835c` using the oracle directly from its build tree
 differed in Kitware's configure log and regeneration dependencies because
 the oracle read modules inside the project tree. Staging both executables
 with the same distribution layout removed those differences.
+
+Use `--with-reference` for independent builds of both generated trees.
+This additionally compares lit totals, ordered CTest names and CTest counts,
+and requires Ninja to report no work on a second build for each side.
+
+The supplemental two-repetition runs with the same candidate binary and
+explicit compilers scored 273/273 C++ module cases on Ninja and 278/278
+on Multi-Config (three cases selecting Ninja were excluded in the latter).
+Swift 6.4.3 scored 26/26 and 29/29 respectively. One additional case,
+`IncrementalSwift-second`, passed then failed on the oracle and failed then
+passed on the candidate under Ninja. Under Multi-Config it failed twice on
+both sides. These supplemental cases are separate from the official count.
