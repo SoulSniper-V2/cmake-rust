@@ -344,7 +344,9 @@ def run_once(test, context, side, repeat, directory):
     args = context["args"]
     binary = context[side]
     candidate_ctest = context["candidate_ctest"]
-    ctest = candidate_ctest if side == "candidate" and candidate_ctest else context["ctest"]
+    ctest = context["ctest"]
+    if side == "candidate":
+        ctest = candidate_ctest or context["staged_ctest"] or ctest
     logs = directory / f"{side}-{repeat}"
     logs.mkdir(parents=True)
     with tempfile.TemporaryDirectory(prefix=f"{side}-", dir=context["work"]) as scratch:
@@ -366,6 +368,10 @@ def run_once(test, context, side, repeat, directory):
             **LOG_ENV, "PATH": f"{binary.parent}:{tool_path}",
             "HOME": str(work / "home"), "TMPDIR": str(work / "tmp"),
         }
+        # Nested cmake --build should inherit the Make jobserver. Forcing
+        # -j on every submake resets it and produces a diagnostic on stderr.
+        if context["primary_generator"] == "Unix Makefiles":
+            env.pop("CMAKE_BUILD_PARALLEL_LEVEL", None)
         if modules_compiler:
             env["CXX"] = str(modules_compiler)
             env["CC"] = str(modules_compiler.parent / "clang")
@@ -608,7 +614,9 @@ def prepare(args):
     global PRIMARY
     configured = [line.split("=", 1)[1] for line in cache_text.splitlines()
                   if line.startswith("CMAKE_GENERATOR:INTERNAL=")]
-    supported = ("Ninja", "Unix Makefiles", "Xcode") if host_system == "Darwin" else ("Ninja", "Unix Makefiles")
+    supported = ("Ninja", "Unix Makefiles", "Ninja Multi-Config")
+    if host_system == "Darwin":
+        supported += ("Xcode",)
     if not configured or configured[0] not in supported:
         raise SystemExit(f"Oracle build cache must specify one of: {', '.join(supported)}")
     oracle_generator = configured[0]
@@ -616,7 +624,7 @@ def prepare(args):
     if PRIMARY == "Xcode" and oracle_generator != "Xcode":
         raise SystemExit("The Xcode primary generator requires an Xcode-configured oracle build")
     reference_bin = build / "bin"
-    if oracle_generator == "Xcode":
+    if oracle_generator in ("Xcode", "Ninja Multi-Config"):
         reference_bin /= args.build_config
     oracle = (reference_bin / "cmake").resolve(strict=True)
     candidate = args.candidate.absolute()
@@ -643,6 +651,14 @@ def prepare(args):
     if oracle_version != f"cmake version {BASELINE['oracle']['version']}":
         raise SystemExit(f"Unexpected oracle version: {oracle_version}")
     ctest = tool(args.ctest, reference_bin / "ctest", "ctest")
+    # CTest --build-and-test generates build rules using its sibling cmake.
+    # Keep CTest independent and byte-identical while using Rust for those rules.
+    staged_ctest = None
+    if args.staged_ctest:
+        staged_ctest = candidate.with_name("ctest")
+        if (args.candidate_ctest or staged_ctest.is_symlink() or not staged_ctest.is_file()
+                or sha256(staged_ctest) != sha256(ctest)):
+            raise SystemExit("--staged-ctest requires a sibling copy of the reference CTest")
     candidate_ctest = tool(args.candidate_ctest, None, "candidate CTest") if args.candidate_ctest else None
     if candidate_ctest and (candidate_ctest.samefile(ctest) or sha256(candidate_ctest) == sha256(ctest)):
         raise SystemExit("--candidate-ctest must be an independent CTest executable")
@@ -661,7 +677,7 @@ def prepare(args):
             raise SystemExit(f"Candidate CPack is not executable: {cpack}")
     strace = None if args.no_audit else tool(None, Path("/usr/bin/strace"), "strace")
     ctest_argv = [str(ctest), "--test-dir", str(build), "--show-only=json-v1"]
-    if oracle_generator == "Xcode":
+    if oracle_generator in ("Xcode", "Ninja Multi-Config"):
         ctest_argv.extend(("-C", args.build_config))
     inventory_env = {**LOG_ENV, "PATH": HOST_PATH}
     inventory = json.loads(checked(ctest_argv, env=inventory_env, timeout=30))
@@ -752,6 +768,7 @@ def prepare(args):
         "candidate": {"path": str(candidate), "sha256": candidate_digest, "version": version(candidate)},
         "candidate_cpack": {"path": str(cpack), "sha256": sha256(cpack), "version": version(cpack)}
         if args.candidate_cpack else None,
+        "staged_ctest": str(staged_ctest) if staged_ctest else None,
         "inventory_argv": ctest_argv, "oracle_cache_key": key if args.oracle_cache else None,
         "suites": {},
     }
@@ -767,6 +784,7 @@ def prepare(args):
     )
     context = {
         "args": args, "source": source, "build": build, "work": work,
+        "staged_ctest": staged_ctest,
         "oracle": oracle, "candidate": candidate, "ctest": ctest, "candidate_ctest": candidate_ctest,
         "cpack": cpack, "independent_cpack": independent_cpack, "strace": strace,
         "cache": args.oracle_cache.resolve() / key if args.oracle_cache else None,
@@ -808,6 +826,8 @@ def run(args):
             if i % 20 == 0 or i == len(selected):
                 print(f"{i}/{len(selected)} suites completed", flush=True)
     pin(context["source"])
+    if context["staged_ctest"] and sha256(context["staged_ctest"]) != report["tools"]["ctest"]["sha256"]:
+        raise SystemExit("Staged reference CTest changed during the run")
     for side in ("oracle", "candidate"):
         if sha256(context[side]) != report[side]["sha256"]:
             raise SystemExit(f"{side} executable changed during the run")
@@ -853,8 +873,10 @@ def main():
     parser.add_argument("--compare", nargs=2, metavar=("OLD_JSON", "NEW_JSON"), type=Path)
     parser.add_argument("--kitware", type=Path, default=DEFAULT_BASE / "kitware")
     parser.add_argument("--oracle-build", type=Path, default=DEFAULT_BASE / "kitware-reference")
-    parser.add_argument("--build-config", default="Release", help="configuration of an Xcode oracle build")
+    parser.add_argument("--build-config", default="Release", help="configuration of a multi-config oracle build")
     parser.add_argument("--ctest", type=Path, help="independent Kitware CTest executable")
+    parser.add_argument("--staged-ctest", action="store_true",
+                        help="use a byte-identical independent CTest beside the Rust executable")
     parser.add_argument("--candidate-ctest", type=Path, help="score standalone CTest using this candidate executable")
     parser.add_argument("--cpack", type=Path, help="independent Kitware CPack executable")
     parser.add_argument("--candidate", type=Path, help="staged executable at <prefix>/bin/cmake")

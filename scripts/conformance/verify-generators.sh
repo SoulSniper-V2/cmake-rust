@@ -11,13 +11,13 @@ result=0
 run_lane() {
     local label=$1 build=$2
     shift 2
-    scripts/conformance/run.py --kitware "$root/kitware" --oracle-build "$root/$build" \
+    scripts/conformance/run.py --kitware "$root/kitware" --oracle-build "$build" \
         --candidate "$work/rust/bin/cmake" --out "$work/$label" --official --repeat 2 \
         -j "${JOBS:-2}" --timeout 480 "$@" || result=1
     if [[ -f "$work/$label/scoreboard.md" ]]; then
         head -28 "$work/$label/scoreboard.md"
     fi
 }
-run_lane make kitware-reference-make2
-run_lane multi kitware-reference --primary-generator 'Ninja Multi-Config'
+run_lane make "$root/kitware-reference-make2" --staged-ctest
+run_lane multi "$PWD/target/kitware-reference-multi"
 exit "$result"
