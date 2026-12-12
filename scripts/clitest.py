@@ -9,6 +9,7 @@ strings or objects with "hex" and/or "mode". The substitutions {cmake} and
 """
 import argparse
 import concurrent.futures
+import contextlib
 import difflib
 import json
 import os
@@ -86,10 +87,18 @@ def run(binary, case, *, oracle):
             args = [expand(arg) for arg in step["argv"]]
             cwd = work / step.get("cwd", ".")
             try:
-                proc = subprocess.run(
-                    [str(binary), *args], cwd=cwd, env={**env, "PWD": str(cwd)},
-                    capture_output=True, input=step.get("stdin", "").encode(), timeout=30,
-                )
+                with contextlib.ExitStack() as stack:
+                    output = subprocess.PIPE
+                    if step.get("closed_pipe"):
+                        # Close before spawning so even a single byte reliably sees EPIPE.
+                        reader, output = os.pipe()
+                        os.close(reader)
+                        stack.callback(os.close, output)
+                    proc = subprocess.run(
+                        [str(binary), *args], cwd=cwd, env={**env, "PWD": str(cwd)},
+                        stdout=output, stderr=subprocess.PIPE,
+                        input=step.get("stdin", "").encode(), timeout=30,
+                    )
             except subprocess.TimeoutExpired:
                 result[f"step {index}"] = "timeout"
                 continue
@@ -101,7 +110,7 @@ def run(binary, case, *, oracle):
             # of a project run; RunCMake's expectations accept any value too.
             stdout = re.sub(
                 rb"(?m)^-- (Configuring|Generating) done \([0-9]+\.[0-9]s\)$",
-                rb"-- \1 done (<SECONDS>)", normalize(proc.stdout),
+                rb"-- \1 done (<SECONDS>)", normalize(proc.stdout or b""),
             )
             if step.get("elapsed"):
                 stdout = re.sub(
@@ -152,6 +161,10 @@ def main():
     cases = []
     for path in args.paths or sorted((ROOT / "tests/cli").glob("*.json")):
         cases.extend((f"{path.stem}/{case['name']}", case) for case in json.loads(path.read_text()))
+
+    if os.name == "posix" and not args.paths:
+        for argv in (["--version"], ["--help-full"], ["-E", "echo", "hello"]):
+            cases.append((f"closed-pipe/{argv[0]}", {"argv": argv, "closed_pipe": True}))
 
     def compare(item):
         name, case = item
