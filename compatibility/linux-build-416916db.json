@@ -1,0 +1,42 @@
+{
+  "workspace_head": "6cccd8525e0a58f4119d1c41a14c8f79aab31a5e",
+  "candidate_sha256": "416916dbbfc7c807f1e9bea78a9415decc9965ebe1bbe978b2f763646f3e5a40",
+  "paired_record_sha256": "7ba20eb529ff6887ba7788addd19c64d76ebd67bc900267b19d33be546f7e9ab",
+  "traces": {
+    "llvm/configure.trace": 3,
+    "llvm/c/check-clang.trace": 39,
+    "llvm/c/clang.trace": 363,
+    "kitware/configure.trace": 10,
+    "kitware/c/build.trace": 20
+  },
+  "artifacts": {
+    "run.log": "ba1345237e6993891523113e8918c67237069f46233f2f0508d6a9c147c3eb77",
+    "runner.sh": "a4afabcc5625bd40cd81acb37e398199e9370dc992dbad75838d2f7541ae0d56",
+    "continue.sh": "18a4e2594a18d239d4f2074f3ee8fa9c3d7ceea319b05d53d306e75a5ebfa962",
+    "build-results.log": "c268657d5798738d0cc3a6b03da258d5805b091e003aa4d79d6b59733a53350b",
+    "llvm/args.txt": "a4cc033ad01e6f8201d8d4f6aead142f49a62235686044afb965acceb1ce867d",
+    "llvm/comparison.json": "adae1eb61539327965e51d2c5276ee2cb07e33897c0cc74645292746d30c8d16",
+    "llvm/graph.json": "53c1be5ca9572645b83b34cf58431a58414374610ed82a38544fc4197b1c2fdd",
+    "llvm/c/check-clang.log": "6542e48b1e15b90163bcd7955113de447cccb2ba031d0a07e4c0cf2f3376e33a",
+    "llvm/c/clang.log": "163f6d1c609c3434ad85924edae1b51fae62ec250837f40e49baccddcdef03bc",
+    "llvm/c/rebuild.log": "5c192caafc79050b564b72e70285f786ea2d68ec9492388833819c4f744a76bd",
+    "llvm/configure.trace": "506b9d5200c9d26ae039de06bb7e8fd62d1834b8f62a933a5406324f13b78fb1",
+    "llvm/c/check-clang.trace": "0b76014ec30ed1df1896cc462ecd726464d4214c33894a999cbd02ce955c15fc",
+    "llvm/c/clang.trace": "233ac48f437734c7bd0ccaeb23aa9ee4a8ec510176d477c641d24dd07bf3c24f",
+    "kitware/args.txt": "9afe634d01a053e0b3d64397c8f7f15fd02c4dedd07b811f31c7cb419bf75e88",
+    "kitware/comparison.json": "21f6ec9a495437b20e962403d3a1609e59fbe71aa6ad80dc0a81c364fcafdab4",
+    "kitware/graph.json": "1b7b40827bc4f275a00dedd6517ac5c6434345fe6f31cfc1d1c1958da09713a9",
+    "kitware/c/build.log": "b7ec06fded6d688e9cdcc83c4e4340d3b60b58086588b37ae84dfa53b4d80ecc",
+    "kitware/c/ctest.log": "ebb98f546be5df00ee3f96c34bc7055204ace72105c30e1ddcb9273ec2bb0374",
+    "kitware/c/inventory.log": "eb25e7dff346cc238b98f5f702b008037ea3f06eaf0bcf3a22af02f68a686436",
+    "kitware/c/rebuild.log": "b9fa1f3b9e0ec88a112779c4488efabf7a44c9f0174603436744e530775f6aa1",
+    "kitware/configure.trace": "20562baeb6dac7c849ee50a2373f626c8c63db9c1cd2d755ed66ef56b68b9937",
+    "kitware/c/build.trace": "7374db923cbca7901966b4b7f0bc4d788f7819063a40f9b1d15d40420e8b7bdc",
+    "llvm/c/lit-counts.txt": "782ad49ed81fbe6996781a8f45ccce0733b20cd97c4bed574ffd0bd65f336e32",
+    "kitware/c/ctest-counts.txt": "a0373a4329a81189d56b427cdf2b0a3cb25d2f212a6c15dce26c3737d21111b4",
+    "kitware/c/test-names.txt": "c2bb82eaf6d1a18228b6cac2b9c6236fc07166ac882ccf2614be76ec887fe67d"
+  },
+  "llvm_args": "-S /mnt/fast-storage/arushserver-home/cmake-rust-validation/llvm-project/llvm -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DCMAKE_C_COMPILER=/usr/bin/cc -DCMAKE_CXX_COMPILER=/usr/bin/c++ -DLLVM_ENABLE_PROJECTS=clang -DLLVM_TARGETS_TO_BUILD=X86 -DLLVM_INCLUDE_BENCHMARKS=OFF",
+  "kitware_args": "-S /mnt/fast-storage/arushserver-home/cmake-rust-validation/kitware -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+  "ctest_passes": 684
+}

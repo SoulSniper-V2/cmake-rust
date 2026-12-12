@@ -249,6 +249,28 @@ An unknown target or untracked flag returns a nonzero exit after generation
 finishes. The compiler test also checks that a failed query leaves the
 Ninja build usable.
 
+### Verifying later builds against the paired run
+
+The [follow-up at 6cccd852](../compatibility/linux-build-416916db.json)
+used a fresh oracle configuration for each graph and the retained paired
+run for test comparisons. Its candidate passed all 684 CTest cases and
+matched the Clang totals above. The five traces contained 435 cmake
+invocations, all at the staged Rust path. Both rebuilds had no work.
+
+To check a completed Linux gate, supply the workspace printed by the runner
+and the expected executable SHA-256 from the independently tested artifact.
+
+```sh
+python3 scripts/conformance/check-linux-build.py "$workspace" --candidate-sha256 "$sha256"
+```
+
+The checker compares the recorded graph hashes within each candidate and
+oracle pair and checks entry counts against the baseline. It also checks
+the ordered CTest inventory digest, each test number and name in the pass
+lines, aggregate lit results, no-op rebuild logs and traced cmake paths.
+The JSON output records raw evidence hashes. The lit log does not identify
+each passing test, so this cannot establish per-test Clang agreement.
+
 ### Linux archive verification
 
 The [package record](../compatibility/linux-package.json) covers the Linux
