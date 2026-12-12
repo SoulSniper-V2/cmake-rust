@@ -248,3 +248,21 @@ directory through the same chain. The query runs during configuration.
 An unknown target or untracked flag returns a nonzero exit after generation
 finishes. The compiler test also checks that a failed query leaves the
 Ninja build usable.
+
+### Linux archive verification
+
+The [package record](../compatibility/linux-package.json) covers the Linux
+x86-64 archive tested at `b55fe4e7`. The extracted executable matched the
+SHA-256 of the two-pass audited executable. All 5,866 eligible cases passed
+twice with the reviewed exclusions. The 958 Rust tests, 1,462 differential
+scripts and 647 CLI cases passed. The CLI comparison passed again with
+both installations under paths containing spaces and each using its own
+module directory. This includes three closed-pipe comparisons that check
+Unix process termination and stderr.
+
+The test archive contains no symlinks and only cmake under bin. The
+relocation check verified its data against the pinned Git tree and ran the
+compiler provenance and zlib checks. A separate experiment placing the
+zlib **sources** under a path with spaces caused a redundant relink on
+both sides. Ninja reported the split zlib.map dependency. This remains
+a shared limitation of that build setup.

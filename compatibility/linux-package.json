@@ -1,0 +1,53 @@
+{
+  "archive": "cmake-rust-linux-x86_64.tar.gz",
+  "archive_sha256": "db8d50a6eafebe77b02a398e1c8c6053c8c7280287371a02795b048b888ab692",
+  "candidate_sha256": "fb59fc98d8899c1fd9be908360f441aceb4363de363e769347e4770ae0b7d4ff",
+  "oracle_sha256": "e67d095d2f818d1e8233225974bbbf525890e844a7403bb351fb3a24d84c6029",
+  "oracle_commit": "2a2c2e0b2658f7c07e00fcf649882fd5578c2fc1",
+  "workspace_head": "b55fe4e7815e3ac6172cefdcf92fd739295339a5",
+  "report_sha256": "5b630812dab2a90e9e56317b6ab7b57ee1013121cfaffd0a13b8fc1551587b58",
+  "repetitions": 2,
+  "audited": true,
+  "scored_generators": [
+    "Ninja",
+    "CodeBlocks - Ninja",
+    "CodeLite - Ninja",
+    "Eclipse CDT4 - Ninja",
+    "Kate - Ninja",
+    "Ninja Multi-Config",
+    "Sublime Text 2 - Ninja"
+  ],
+  "summary": {
+    "registered_suites": 336,
+    "selected_suites": 276,
+    "suite_counts": {
+      "pass": 275,
+      "out_of_scope_standalone_tool": 60,
+      "oracle_failure": 1
+    },
+    "case_counts": {
+      "pass": 5866,
+      "out_of_scope_standalone_tool": 8
+    },
+    "total_cases": 5866,
+    "passed": 5866,
+    "pass_percentage": 100.0,
+    "failure_reasons": {}
+  },
+  "unscored_empty_driver": "RunCMake.Swift",
+  "rust_tests": 958,
+  "differentials": {
+    "cli": {
+      "result": "647/647 passed",
+      "sha256": "b6ab16830e2164340e1ebc0b2479833fd7a1030b832ec84eca1bf997121ade90"
+    },
+    "cli_relocated": {
+      "result": "647/647 passed",
+      "sha256": "b6ab16830e2164340e1ebc0b2479833fd7a1030b832ec84eca1bf997121ade90"
+    },
+    "scripts": {
+      "result": "1462/1462 passed",
+      "sha256": "df3400d4106bc59680f1811bc31c400342ec5b1e93883d24a3123a0a6efee913"
+    }
+  }
+}
