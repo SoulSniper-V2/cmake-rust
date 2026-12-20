@@ -22,6 +22,8 @@ cmake -S path/to/project -B build -G Ninja
 cmake --build build
 ```
 
+Downloads (`file(DOWNLOAD)`, FetchContent) and archive commands (`cmake -E tar`, ExternalProject) load the system's `libcurl.so.4` and `libarchive.so.13` when first used. Desktop installs usually have both; minimal containers may need their distribution's libcurl and libarchive packages (`libcurl4 libarchive13` on Debian and Ubuntu 22.04, `libcurl libarchive` on Fedora and RHEL). Configuring also needs a build tool (Ninja or make) and compilers, as with Kitware's CMake.
+
 It reads unmodified `CMakeLists.txt` files, presets and caches. Ninja is the most tested generator. Anything it doesn't support fails with an explicit error rather than silently. If your project configures differently than with Kitware CMake 4.1.0, that is a bug: please [open an issue](https://github.com/SoulSniper-V2/cmake-rust/issues) with a link to the project. macOS and Windows: build from source (see [Build from source](#build-from-source)).
 
 ## Results
