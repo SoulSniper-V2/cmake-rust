@@ -1,8 +1,30 @@
+<p align="center">
+  <img src="docs/assets/readme-hero.png" width="800" alt="cmake-rust: CMake 4.1 rewritten in Rust. Clang built with it has the same SHA-256 as Clang built with Kitware CMake.">
+</p>
+
 # cmake-rust
 
 [![CI](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/SoulSniper-V2/cmake-rust/actions/workflows/ci.yml)
 
-**CMake, rewritten in Rust. 100% of scored cases passed on the pinned upstream Linux/Ninja suite. Builds LLVM, Clang, and CMake itself.**
+A reimplementation of CMake 4.1 in Rust, written by AI coding agents and checked against Kitware's CMake at every step.
+
+Configure LLVM + Clang 20.1.8 with it, build with Ninja, and `clang-20` comes out the same as when Kitware CMake 4.1.0 configures the build: 150,242,720 bytes, SHA-256 `471d1d549b4d624e7d5bc015f15e1a7ba9c350022c0c193118a4b1f3db536bac`. On those two builds, all 46,315 Clang lit tests have the same outcome, including skips and expected failures.
+
+## Try it
+
+Linux x86-64 with glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, RHEL 9+):
+
+```sh
+curl -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.1.0/cmake-rust-linux-x86_64.tar.gz
+tar xzf cmake-rust-linux-x86_64.tar.gz
+export PATH="$PWD/cmake-rust-linux-x86_64/bin:$PATH"
+cmake -S path/to/project -B build -G Ninja
+cmake --build build
+```
+
+It reads unmodified `CMakeLists.txt` files, presets and caches. Ninja is the most tested generator. Anything it doesn't support fails with an explicit error rather than silently. If your project configures differently than with Kitware CMake 4.1.0, that is a bug: please [open an issue](https://github.com/SoulSniper-V2/cmake-rust/issues) with a link to the project. macOS and Windows: build from source (see [Build from source](#build-from-source)).
+
+## Results
 
 The Rust executable passed all **5,866 of 5,866** eligible Kitware CMake 4.1.0 RunCMake cases in two audited runs on Linux x86-64. Of 336 registered suites, 275 passed, 60 covered separate tools, and Swift produced no verdict without a configured compiler. Eight standalone CTest cases in mixed suites were also excluded. The score applies to this test configuration. Other generators and platforms have separate results below.
 
@@ -61,11 +83,9 @@ The other five are libcbor's LTO objects again.
 
 The earlier sweeps found and fixed six bugs, each with a regression test. The only remaining byte differences are outside CMake's control: a Meson subbuild that cpr runs at configure time (timestamps, random directory names), and linker build IDs in libjpeg-turbo's installed executables, which embed the differing install prefix. The few remaining test failures were checked against the Kitware-configured build and are environmental (fixed ports, missing model files, Docker).
 
-About 134,000 lines of Rust. The only dependencies are small crates for hashing, compression, tar, regex and JSON; the CMake language, generator expressions, policies, the target model, link computation and the Ninja generator are all implemented here.
+About 165,000 lines of Rust, not counting blank and comment lines. The only dependencies are small crates for hashing, compression, tar, regex and JSON; the CMake language, generator expressions, policies, the target model, link computation and the Ninja generator are all implemented here.
 
----
-
-## Quick start
+## Build from source
 
 ```sh
 export CMAKE_RUST_DATA_ROOT=/path/to/kitware-4.1.0
@@ -169,7 +189,29 @@ Start with [`docs/architecture.md`](docs/architecture.md).
 
 ## How this was built
 
-I wrote this with AI coding agents. I designed the harness and the rule that real CMake is the oracle. I split the work into scoped tasks (one CMake subsystem, or one RunCMake suite, per task). The agents ran in parallel worktrees, and a change landed only when the diffs against Kitware came back clean. The commit history shows that loop, one subsystem at a time.
+I directed AI coding agents to write this; I did not write the Rust by hand. My part was the setup: real CMake 4.1.0 is the oracle, every change is checked by running both tools on the same input and diffing the output, and work is split into scoped tasks (one CMake subsystem or one RunCMake suite each). A change landed only when the diffs against Kitware came back clean.
+
+- **Timeline:** first commit 2026-11-19, last 2026-12-12; 994 commits.
+- **Models:** GPT-6.2 Sol wrote the first interpreter (it configured zlib) and handed off. Claude Opus 5.5 ran the main orchestration thread from day one until December 7. GPT-6.3 Astra took over on December 11 for verification and packaging, including the paired LLVM builds.
+- **Parallel agents:** the orchestrating thread launched 185 child agent threads, mostly SWE-2.1 and SWE-2 through Devin, plus GPT-6.2 Sol, Opus 5.5 and Gemini 4 Hydrogen. Each worked on one area in its own worktree.
+- **Who committed what:** of 891 non-merge commits, 806 can be matched to the agent run that made them. The main Opus thread made 358, SWE-2.1 agents 317, and the rest were spread across the other models.
+- **Tokens:** the main thread recorded about 4.7 billion tokens, 99% of its input cache reads; the child threads recorded about 5.4 billion more. Output was about 28 million tokens in total.
+
+The first scored run of the full RunCMake suite reached 5,866 / 5,866 on November 23. Most of the work after that went into what the suite doesn't cover: whole real-world projects, other generators, `ctest` and `cpack`, Windows and macOS.
+
+## FAQ
+
+**Why?** To find out whether agents could port a large, heavily used C++ program if they had a strict oracle. CMake has a huge upstream test suite and deterministic outputs, so "done" can be checked byte by byte.
+
+**Should I switch my builds to it?** Not yet. It is a research result, not a supported replacement. It is useful for checking a project, and bug reports on real projects are welcome.
+
+**Is it faster?** About the same. CMake only configures; Ninja runs the build, so build times are identical. Configure times were close in three-run medians on one machine (early December): LLVM + Clang fresh configure 7.0 s vs 7.9 s for Kitware, CMake configuring itself 14.8 s vs 19.9 s, no-change reconfigure within noise. Details in [docs/performance.md](docs/performance.md). Speed was not the goal.
+
+**Why does `cmake --version` print the Kitware text?** Generated files and many tests depend on CMake's exact version output, so it reports itself as CMake 4.1.0 for compatibility. It is not Kitware's CMake (see below).
+
+**How much `unsafe`?** 349 `unsafe` blocks, 8 `unsafe fn`s and 8 `unsafe impl`s, plus 117 `unsafe extern` blocks (edition 2024's syntax for FFI declarations). Almost all of it is FFI: process spawning, terminal and file-system calls, Windows and Visual Studio setup, and loading libcurl and libarchive at run time.
+
+**Is this license-washing CMake?** No. It is a port, and it keeps CMake's license: like CMake, it is BSD-3-Clause. The agents worked from CMake's source, documentation and test suite. Code translated from a CMake source file says "Port of cm…" in a comment, and some test inputs and help text are copied verbatim. [NOTICE](NOTICE) lists what is derived and carries Kitware's copyright notice. The release package also ships CMake's own modules, templates and help, as any CMake install does.
 
 ## License and attribution
 
