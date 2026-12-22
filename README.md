@@ -198,6 +198,7 @@ I directed AI coding agents to write this; I did not write the Rust by hand. My 
 - **Parallel agents:** the orchestrating thread launched 185 child agent threads, mostly SWE-2.1 and SWE-2 through Devin, plus GPT-6.2 Sol, Opus 5.5 and Gemini 4 Hydrogen. Each worked on one area in its own worktree.
 - **Who committed what:** of 891 non-merge commits, 806 can be matched to the agent run that made them. The main Opus thread made 358, SWE-2.1 agents 317, and the rest were spread across the other models.
 - **Tokens:** the main thread recorded about 4.7 billion tokens, 99% of its input cache reads; the child threads recorded about 5.4 billion more. Output was about 28 million tokens in total.
+- **Cost:** roughly $3,000 at public list prices for the tokens that were recorded. The work ran on subscriptions, so that is an estimate of its size and not what was paid. 21 of the 185 child threads have no usage record, so the full figure is somewhat higher.
 
 The first scored run of the full RunCMake suite reached 5,866 / 5,866 on November 23. Most of the work after that went into what the suite doesn't cover: whole real-world projects, other generators, `ctest` and `cpack`, Windows and macOS.
 
