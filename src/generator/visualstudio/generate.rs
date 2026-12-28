@@ -29,7 +29,6 @@ pub fn generate(
         ctx.configs.clone()
     };
     crate::generator::flags::set_rule_shell_flags(crate::outconv::FLAG_VSIDE, true, false);
-    write_stamps(ctx)?;
     let writer = ProjectWriter {
         ctx,
         state: &state,
@@ -128,6 +127,7 @@ pub fn generate(
         }
         after_directory(dir);
     }
+    write_stamps(ctx)?;
     after_directories();
 
     if let Some(z) = &zero {
@@ -507,14 +507,21 @@ fn write_rule_file(path: &str) -> std::io::Result<()> {
 
 fn write_stamps(ctx: &GenCtx) -> std::io::Result<()> {
     // cmLocalVisualStudio7Generator::WriteStampFiles: one stamp and one
-    // dependency list per directory.
+    // dependency list per directory.  Both are always rewritten: a file they
+    // list that is newer than them makes the next build run CMake again.
     for (dir, mf) in ctx.interp.makefiles.iter().enumerate() {
         let root = format!("{}/CMakeFiles", mf.binary_dir);
-        write_if_different(
-            &format!("{root}/generate.stamp"),
+        let write = |name: &str, content: &[u8]| {
+            crate::fsutil::write_generated_bytes(&std::path::Path::new(&root).join(name), content)
+        };
+        write(
+            "generate.stamp",
             b"# CMake generation timestamp file for this directory.\n",
         )?;
         let mut inputs = ctx.list_files(dir);
+        if let Some((_, stamp)) = &ctx.interp.ext.glob_verify {
+            inputs.push(stamp.clone());
+        }
         inputs.sort();
         inputs.dedup();
         let mut depend = String::from("# CMake generation dependency list for this directory.\n");
@@ -522,7 +529,7 @@ fn write_stamps(ctx: &GenCtx) -> std::io::Result<()> {
             depend.push_str(&file);
             depend.push('\n');
         }
-        write_if_different(&format!("{root}/generate.stamp.depend"), depend.as_bytes())?;
+        write("generate.stamp.depend", depend.as_bytes())?;
     }
     Ok(())
 }

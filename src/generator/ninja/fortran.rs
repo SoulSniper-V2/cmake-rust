@@ -189,7 +189,8 @@ impl<'a> NinjaGenerator<'a> {
         }
         let dd = self.ninja_path(&format!("{}/Fortran.dd", self.object_dir(target)));
         obj.order_only_deps.push(dd.clone());
-        obj.variables.insert("dyndep".into(), dd);
+        obj.variables
+            .insert("dyndep".into(), super::modules::dyndep_binding(&dd));
         write_build(out, &scan, self.compile_command_limit(target, "Fortran"));
         ddi
     }

@@ -29,7 +29,7 @@ AREAS = ("basic", "targets", "install", "export", "genex", "multi_config", "cust
 # Error output and temporary results that name a random directory or a time,
 # and the output of the compiler checks' own builds.
 IGNORED = re.compile(r"CMakeConfigureLog|CMakeScratch|CompilerId|\.dir[\\/]|x64[\\/]|\.bin$"
-                     r"|CMakeCache.txt|cmake\.verify_globs")
+                     r"|CMakeCache.txt|\.ninja_log|\.ninja_deps|cmake\.verify_globs")
 # Kitware writes an item without a name for a project whose configuration
 # failed; Visual Studio cannot open it.
 KNOWN = {"targets/generate_errors"}
@@ -39,7 +39,9 @@ def normalized(data, prefix):
     text = data.decode("utf-8", "replace")
     prefix = str(prefix)
     for path in (prefix, prefix.replace("\\", "/"), prefix.replace("\\", "\\\\")):
-        text = re.sub(re.escape(path), "<CMAKE>", text, flags=re.I)
+        # A Ninja file escapes the colon and spaces.
+        for spelling in (path, path.replace(":", "$:").replace(" ", "$ ")):
+            text = re.sub(re.escape(spelling), lambda _: "<CMAKE>", text, flags=re.I)
     text = re.sub(r"TryCompile-\w+", "TryCompile-X", text)
     # The tools' paths may differ in whether they need quotes.
     return re.sub(r'"(<CMAKE>[^" ]*)"', r"\1", text)
@@ -47,9 +49,10 @@ def normalized(data, prefix):
 
 def configure(tool, source, build, generator):
     shutil.rmtree(build, ignore_errors=True)
-    arguments = []
+    # Only Kitware's package has cmake-gui.
+    arguments = [] if generator.startswith("Visual Studio") else ["-DCMAKE_EDIT_COMMAND=edit"]
     if (source / "args.txt").exists() and source.parent.name == "visual_studio":
-        arguments = (source / "args.txt").read_text().split()
+        arguments += (source / "args.txt").read_text().split()
     done = subprocess.run([tool / "cmake.exe", "-S", source, "-B", build, "-G", generator, *arguments],
                           stdin=subprocess.DEVNULL, capture_output=True)
     files = {}
@@ -119,7 +122,7 @@ def main():
             name = f"{project.parent.name}/{project.name}"
             if not differences:
                 same += 1
-                print(f"SAME {name}")
+                print(f"SAME {name}", flush=True)
                 continue
             known += name in KNOWN
             print(f"{'KNOWN' if name in KNOWN else 'DIFF'} {name}")

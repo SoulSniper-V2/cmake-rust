@@ -1847,7 +1847,7 @@ fn generate_cmake_build_command(
 ) -> String {
     let mut command = format!(
         "{} --build .",
-        convert_to_unix_output_path(&interp.cmake_command)
+        convert_to_output_path(&interp.cmake_command)
     );
     if !config.is_empty() {
         command.push_str(&format!(" --config \"{config}\""));

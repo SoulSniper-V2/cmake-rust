@@ -611,7 +611,11 @@ impl<'a> NinjaGenerator<'a> {
     pub fn new_rc(ctx: std::rc::Rc<GenCtx<'a>>) -> NinjaGenerator<'a> {
         let interp = ctx.interp;
         let cmake = outconv::escape_for_shell(
-            &interp.cmake_command,
+            &if cfg!(windows) {
+                interp.cmake_command.replace('/', "\\")
+            } else {
+                interp.cmake_command.clone()
+            },
             outconv::NINJA_HOST | outconv::FLAG_ALLOW_MAKE_VARIABLES,
         );
         let make_program = interp
@@ -1784,8 +1788,8 @@ impl<'a> NinjaGenerator<'a> {
                 "Running CMake cache editor...".into(),
                 vec![vec![
                     cmake_gui,
-                    format!("-S{}", self.home_source),
-                    format!("-B{}", self.home_binary),
+                    "-S$(CMAKE_SOURCE_DIR)".into(),
+                    "-B$(CMAKE_BINARY_DIR)".into(),
                 ]],
                 Vec::new(),
                 true,
@@ -1811,8 +1815,8 @@ impl<'a> NinjaGenerator<'a> {
         if self.ctx.interp.ignore_link_warning_as_error {
             rebuild.push("--link-no-warning-as-error".into());
         }
-        rebuild.push(format!("-S{}", self.home_source));
-        rebuild.push(format!("-B{}", self.home_binary));
+        rebuild.push("-S$(CMAKE_SOURCE_DIR)".into());
+        rebuild.push("-B$(CMAKE_BINARY_DIR)".into());
         infos.push((
             "rebuild_cache".into(),
             "Running CMake to regenerate build system...".into(),
@@ -2056,7 +2060,11 @@ impl<'a> NinjaGenerator<'a> {
             self.write_build_to(&Stream::Common, &build);
             return;
         }
-        let mut command = self.build_command_line(&lines).replace("$(ARGS)", "");
+        let mut command = self
+            .build_command_line(&lines)
+            .replace("$(CMAKE_SOURCE_DIR)", &self.shell_path(&self.home_source))
+            .replace("$(CMAKE_BINARY_DIR)", &self.shell_path(&self.home_binary))
+            .replace("$(ARGS)", "");
         if self.ctx.multi_config {
             // cmGlobalNinjaMultiGenerator::ExpandCFGIntDir.
             command = command.replace("${CONFIGURATION}", &config);
@@ -2497,8 +2505,8 @@ impl<'a> NinjaGenerator<'a> {
                 } else {
                     ""
                 },
-                self.shell(&self.home_source),
-                self.shell(&self.home_binary)
+                self.shell_path(&self.home_source),
+                self.shell_path(&self.home_binary)
             ),
             description: "Re-running CMake...".into(),
             comment: "Rule for re-running cmake.".into(),
@@ -2622,7 +2630,7 @@ impl<'a> NinjaGenerator<'a> {
         }
         let rule = Rule {
             name: "VERIFY_GLOBS".into(),
-            command: format!("{} -P {}", self.cmake_cmd, self.shell(script)),
+            command: format!("{} -P {}", self.cmake_cmd, self.shell_path(script)),
             description: "Re-checking globbed directories...".into(),
             comment: "Rule for re-checking globbed directories.".into(),
             generator: true,
@@ -5555,7 +5563,7 @@ impl<'a> NinjaGenerator<'a> {
         }
         // After PRE_LINK commands, go back to CMAKE_BINARY_DIR for the link.
         if !pre_link.is_empty() {
-            pre_link.push(self.cd_command(&self.home_binary));
+            pre_link.push(format!("cd {}", self.shell_path(&self.home_binary)));
         }
         // Maybe create a .def file from the list of objects
         // (GetModuleDefinitionInfo with DefFileGenerated).

@@ -320,7 +320,10 @@ pub(super) fn line(query: &Query<'_, '_>, head: &Target, info: &LinkInformation)
                 query.config,
                 link_artifact(query, target),
             );
-            dirs.push_str(&format!(" {flag}{}{terminator} ", query.shell(&dir)));
+            dirs.push_str(&format!(
+                " {flag}{}{terminator} ",
+                query.shell_directory(&dir)
+            ));
         }
         if !dirs.is_empty() {
             link_path.push((dirs, None));
@@ -329,7 +332,7 @@ pub(super) fn line(query: &Query<'_, '_>, head: &Target, info: &LinkInformation)
     let link_dirs = info.linker_search_path.ordered(&reporter).to_vec();
     for dir in &link_dirs {
         link_path.push((
-            format!(" {flag}{}{terminator} ", query.shell(dir)),
+            format!(" {flag}{}{terminator} ", query.shell_directory(dir)),
             Some(dir.clone()),
         ));
     }
@@ -340,7 +343,10 @@ pub(super) fn line(query: &Query<'_, '_>, head: &Target, info: &LinkInformation)
         )),
         false,
     ) {
-        link_path.push((format!(" {flag}{}{terminator} ", query.shell(&dir)), None));
+        link_path.push((
+            format!(" {flag}{}{terminator} ", query.shell_directory(&dir)),
+            None,
+        ));
     }
 
     // cmLinkLineComputer::ComputeLinkLibraries.
@@ -466,7 +472,7 @@ pub(super) fn device_line(
     let mut link_path = Vec::new();
     for dir in info.linker_search_path.ordered(&reporter).to_vec() {
         link_path.push((
-            format!(" {flag}{}{terminator} ", query.shell(&dir)),
+            format!(" {flag}{}{terminator} ", query.shell_directory(&dir)),
             Some(dir.clone()),
         ));
     }
@@ -477,7 +483,10 @@ pub(super) fn device_line(
         )),
         false,
     ) {
-        link_path.push((format!(" {flag}{}{terminator} ", query.shell(&dir)), None));
+        link_path.push((
+            format!(" {flag}{}{terminator} ", query.shell_directory(&dir)),
+            None,
+        ));
     }
 
     let valid_item = |item: &str| {

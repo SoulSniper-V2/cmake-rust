@@ -486,13 +486,7 @@ fn pch_after_source(
                     } else {
                         format!("LINK_FLAGS_{config_upper}")
                     };
-                    let escaped = if super::visualstudio::is_visual_studio(
-                        ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""),
-                    ) {
-                        object.replace('/', "\\")
-                    } else {
-                        crate::outconv::escape_for_shell(&object, crate::outconv::NINJA_UNIX)
-                    };
+                    let escaped = host_shell_path(ctx, &object);
                     changes
                         .target_appends
                         .push((property, format!(" {escaped}"), true));
@@ -1061,6 +1055,27 @@ fn unordered_map_order<'k>(keys: impl Iterator<Item = &'k str>) -> Vec<usize> {
         p = next[n];
     }
     order
+}
+
+/// `ConvertToOutputFormat(path, SHELL)` before a generator has set up its
+/// shell.
+fn host_shell_path(ctx: &GenCtx, path: &str) -> String {
+    use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_VSIDE, NINJA_HOST, NINJA_UNIX};
+    let generator = ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("");
+    let (windows_shell, flags) = if super::visualstudio::is_visual_studio(generator) {
+        (true, FLAG_VSIDE)
+    } else if let Some(flavor) = super::make_flavor::flavor(generator) {
+        let windows = cfg!(windows) && flavor.windows_shell;
+        (windows, if windows { NINJA_HOST } else { NINJA_UNIX })
+    } else {
+        (cfg!(windows), NINJA_HOST)
+    };
+    if windows_shell {
+        let path = path.replace('/', "\\");
+        crate::outconv::escape_for_shell(&path, flags | FLAG_ALLOW_MAKE_VARIABLES)
+    } else {
+        crate::outconv::escape_for_shell(path, flags)
+    }
 }
 
 #[cfg(test)]

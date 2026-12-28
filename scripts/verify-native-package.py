@@ -90,30 +90,38 @@ def main():
     run(candidate / "cmake", "-P", script, cwd=work)
     print("PASS HTTPS download with hash check, and archive commands", flush=True)
 
+    generators = ["Ninja"] + [g for g in args.generator if g.startswith("Visual Studio")]
+    for generator in generators:
+        compare_zlib(work, generator, {"oracle": oracle, "candidate": candidate})
+
+
+def compare_zlib(work, generator, sides):
+    """Build, test and install zlib with both tools and compare the results."""
+    multi = generator != "Ninja"
+    config = ["--config", "Release"] if multi else []
     results = {}
-    for side, tools in (("oracle", oracle), ("candidate", candidate)):
+    for side, tools in sides.items():
         # Configuring zlib renames a source header, so each side gets a copy.
-        run(tools / "cmake", "-E", "copy_directory", work / "zlib/zlib-1.3.1", work / side / "src")
-        build = work / side / "build"
-        run(tools / "cmake", "-S", work / side / "src", "-B", build, "-G", "Ninja",
+        root = work / generator / side
+        run(tools / "cmake", "-E", "copy_directory", work / "zlib/zlib-1.3.1", root / "src")
+        build = root / "build"
+        run(tools / "cmake", "-S", root / "src", "-B", build, "-G", generator,
             "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
-            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", f"-DCMAKE_INSTALL_PREFIX={work / side / 'install'}")
-        run(tools / "cmake", "--build", build)
-        tested = tests(run(tools / "ctest", "--test-dir", build))
-        run(tools / "cmake", "--install", build)
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON", f"-DCMAKE_INSTALL_PREFIX={root / 'install'}")
+        run(tools / "cmake", "--build", build, *config)
+        tested = tests(run(tools / "ctest", "--test-dir", build, *(["-C", "Release"] if multi else [])))
+        run(tools / "cmake", "--install", build, *config)
         normal = []
-        for name in ("compile_commands.json", "zconf.h", "build.ninja"):
+        for name in ("zconf.h",) if multi else ("zconf.h", "compile_commands.json"):
             text = (build / name).read_text(errors="replace")
-            for path, token in ((work / side, "<SIDE>"), (tools, "<BIN>"), (tools.parent, "<PREFIX>")):
+            for path, token in ((root, "<SIDE>"), (tools, "<BIN>"), (tools.parent, "<PREFIX>")):
                 native = str(path)
-                for spelling in (native.replace("\\", "\\\\"), native, native.replace("\\", "/"),
-                                 native.replace(":", "$:").replace("\\", "/"), native.replace(":", "$:")):
-                    for escaped in (spelling.replace(" ", "$ "), spelling):
-                        text = text.replace(escaped, token)
+                for spelling in (native.replace("\\", "\\\\"), native, native.replace("\\", "/")):
+                    text = text.replace(spelling, token)
             normal.append(text)
-        results[side] = (tested, installed(work / side / "install"), *normal[:2])
+        results[side] = (tested, installed(root / "install"), *normal)
     assert results["oracle"][0] and results["oracle"] == results["candidate"], results
-    print("PASS zlib: compile commands, header, tests and installed files match Kitware CMake")
+    print(f"PASS zlib with {generator}: tests, installed files and settings match Kitware CMake", flush=True)
 
 
 main()

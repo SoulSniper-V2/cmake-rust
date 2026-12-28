@@ -649,7 +649,8 @@ impl<'a> NinjaGenerator<'a> {
         write_build(out, &scan, self.compile_command_limit(target, "CXX"));
         let dyndep = self.ninja_path(&self.cxx_dyndep_path(target));
         obj.order_only_deps.push(dyndep.clone());
-        obj.variables.insert("dyndep".into(), dyndep);
+        obj.variables
+            .insert("dyndep".into(), dyndep_binding(&dyndep));
         let modmap_format = self
             .ctx
             .var_safe(target.makefile, "CMAKE_CXX_MODULE_MAP_FORMAT");
@@ -802,7 +803,9 @@ impl<'a> NinjaGenerator<'a> {
 
         let dyndep = self.ninja_path(&self.cxx_dyndep_path(target));
         build.order_only_deps.push(dyndep.clone());
-        build.variables.insert("dyndep".into(), dyndep);
+        build
+            .variables
+            .insert("dyndep".into(), dyndep_binding(&dyndep));
         let modmap_format = self
             .ctx
             .var_safe(target.makefile, "CMAKE_CXX_MODULE_MAP_FORMAT");
@@ -1319,4 +1322,14 @@ fn experimental_enabled_ctx_key(ctx: &GenCtx, target_key: &str, feature: &str) -
         return false;
     };
     experimental_enabled_ctx(ctx, dir, feature)
+}
+
+/// The `dyndep` binding of a build statement, which upstream writes without
+/// a conversion to Ninja's path format.
+pub(super) fn dyndep_binding(path: &str) -> String {
+    if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    }
 }

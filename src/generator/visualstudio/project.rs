@@ -359,6 +359,13 @@ impl<'a> ProjectWriter<'a> {
             e2.attribute("Include", windows_slashes(&reference.project_path()));
             e2.element("Project", format!("{{{}}}", reference.guid));
             e2.element("Name", &reference.name);
+            if reference
+                .external()
+                .is_some_and(|path| path.ends_with("csproj"))
+            {
+                e2.element("SkipGetTargetFrameworkProperties", "true");
+                continue;
+            }
             // Do not reference targets that do not produce any output.
             if reference.target.is_none_or(|target| {
                 !matches!(
@@ -544,6 +551,10 @@ impl<'a> ProjectWriter<'a> {
             let groups = filter_groups(self.ctx, dir);
             let filter = &find_filter_group(&groups, &path).full_name;
             let mut filters = BTreeSet::new();
+            if self.regenerates(dir) {
+                let list_filter = find_filter_group(&groups, &self.list_file(dir));
+                add_filter_with_parents(&mut filters, &list_filter.full_name);
+            }
             if has_rule {
                 add_filter_with_parents(&mut filters, filter);
                 let mut e1 = e0.child("ItemGroup");

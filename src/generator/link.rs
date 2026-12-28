@@ -891,6 +891,22 @@ impl<'a, 'i> Query<'a, 'i> {
         self.escape(value, flags)
     }
 
+    /// `cmLinkLineComputer::ConvertToOutputForExisting` for a directory.
+    fn shell_directory(&self, dir: &str) -> String {
+        if !cfg!(windows) || self.base_computer || self.xcode_build_settings {
+            return self.shell(dir);
+        }
+        let dir = if self.for_response {
+            dir.to_owned()
+        } else {
+            dir.replace('/', "\\")
+        };
+        if dir.contains([' ', '#']) && crate::platform::file_exists(&dir) {
+            return self.shell(&crate::platform::short_path(&dir));
+        }
+        self.shell(&dir)
+    }
+
     /// `cmOutputConverter::EscapeForShell(value, true)`.
     fn escape(&self, value: &str, flags: u32) -> String {
         use crate::outconv::{

@@ -237,12 +237,12 @@ fn qt_wrap_ui(interp: &mut Interp, args: &[String]) -> CmdResult {
     Ok(())
 }
 
-/// Has an effect with the Visual Studio generators only.
+/// Has an effect on Windows hosts only.
 fn include_external_msproject(interp: &mut Interp, args: &[String]) -> CmdResult {
     let [name, path, options @ ..] = args else {
         return err("INCLUDE_EXTERNAL_MSPROJECT called with incorrect number of arguments");
     };
-    if interp.ext.visual_studio.is_none() {
+    if !cfg!(windows) || (interp.get_def("WIN32").is_none() && interp.ext.visual_studio.is_none()) {
         return Ok(());
     }
     let (mut kind, mut guid, mut platform) = ("", "", "");

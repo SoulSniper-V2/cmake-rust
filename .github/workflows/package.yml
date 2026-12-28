@@ -106,6 +106,14 @@ jobs:
           fi
           $py scripts/verify-native-package.py --candidate "target/unpacked here/${{ matrix.name }}/bin" \
             --oracle "target/oracle/${{ matrix.bin }}/bin" --work "target/package check" "${generators[@]}"
+      - name: Visual Studio project comparison
+        if: runner.os == 'Windows' && (success() || failure())
+        run: |
+          python scripts/vsdiff.py --candidate "target/unpacked here/${{ matrix.name }}/bin" \
+            --oracle "target/oracle/${{ matrix.bin }}/bin" --work target/vs -j 4 > target/vsdiff.log 2>&1 || failed=1
+          grep -aE '^(DIFF|KNOWN)' target/vsdiff.log || true
+          tail -1 target/vsdiff.log
+          test -z "$failed"
       - name: Script-mode comparison
         if: success() || failure()
         run: |
@@ -127,5 +135,7 @@ jobs:
         if: always()
         with:
           name: ${{ matrix.name }}-log
-          path: target/difftest.log
+          path: |
+            target/difftest.log
+            target/vsdiff.log
           if-no-files-found: ignore
