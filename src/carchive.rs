@@ -991,8 +991,12 @@ fn extract_tar_inner(
             crate::cmcmd::error("Out of memory");
             return false;
         }
+        let mut passed = Vec::new();
         for filename in files {
-            if (la.match_include_pattern)(matching, cstring(filename).as_ptr()) != ARCHIVE_OK {
+            let pattern = unanchored_pattern(filename);
+            let added = (la.match_include_pattern)(matching, cstring(&pattern).as_ptr());
+            passed.push((pattern, filename));
+            if added != ARCHIVE_OK {
                 crate::cmcmd::error(format!("Failed to add to inclusion list: {filename}"));
                 return false;
             }
@@ -1071,7 +1075,16 @@ fn extract_tar_inner(
         let mut error_occurred = false;
         let mut pattern = std::ptr::null();
         while (la.match_path_unmatched_inclusions_next)(matching, &mut pattern) == ARCHIVE_OK {
-            crate::cmcmd::error(format!("tar: {}: Not found in archive", cstr(pattern)));
+            let pattern = cstr(pattern);
+            // Name the pattern the way the project wrote it.
+            let written = passed
+                .iter()
+                .position(|(given, _)| given.strip_suffix('/').unwrap_or(given) == pattern)
+                .map(|index| passed.remove(index).1);
+            let written = written.map_or(pattern.as_str(), |name| {
+                name.strip_suffix('/').unwrap_or(name)
+            });
+            crate::cmcmd::error(format!("tar: {written}: Not found in archive"));
             error_occurred = true;
         }
         if error_occurred {
@@ -1082,6 +1095,17 @@ fn extract_tar_inner(
         (la.read_close)(a);
         (la.read_free)(a);
         r == ARCHIVE_EOF || r == ARCHIVE_OK
+    }
+}
+
+/// Drops the `^` that libarchive 3.7, bundled with CMake 4.1, ignores at the
+/// start of an inclusion pattern. Later versions take it as a character of the
+/// name. Inclusion patterns are anchored at the start either way.
+fn unanchored_pattern(pattern: &str) -> std::borrow::Cow<'_, str> {
+    match pattern.strip_prefix('^') {
+        None | Some("" | "/") => pattern.into(),
+        Some(rest) if rest.starts_with('^') => format!("\\{rest}").into(),
+        Some(rest) => rest.into(),
     }
 }
 

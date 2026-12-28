@@ -1650,6 +1650,39 @@ pub fn try_compile_project(
         "\nRun Build Command(s): {}\n",
         printable.join(" ")
     ));
+    #[cfg(target_os = "linux")]
+    let result = {
+        let home_source = outer.home_source.clone();
+        let home_binary = outer.home_binary.clone();
+        let check = crate::check_cache::Check {
+            scratch: bindir,
+            target: target_name,
+            home_source: &home_source,
+            home_binary: &home_binary,
+        };
+        // --debug-trycompile keeps the scratch directory for inspection, so
+        // it always gets a real build.
+        let usable = fast
+            && generator == "Ninja"
+            && !outer.debug_trycompile
+            && crate::check_cache::enabled();
+        let found = if usable {
+            crate::check_cache::look_up(&inner, &check)
+        } else {
+            Err(None)
+        };
+        match found {
+            Ok(result) => Ok(result),
+            Err(pending) => {
+                let result = run_merged(&command, bindir);
+                if let (Some(pending), Ok((code, text))) = (pending, &result) {
+                    crate::check_cache::store(&pending, &check, *code, text);
+                }
+                result
+            }
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
     let result = run_merged(&command, bindir);
     let code = match result {
         Ok((mut code, text)) => {

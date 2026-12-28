@@ -355,14 +355,16 @@ impl<'a> ProjectWriter<'a> {
                     .iter()
                     .map(|mf| format!("{}/CMakeFiles/generate.stamp", mf.binary_dir))
                     .collect();
-                let command = format!(
-                    "{} -S{} -B{} --check-stamp-list CMakeFiles/generate.stamp.list --vs-solution-file {}/{}.sln",
-                    windows_slashes(&self.ctx.interp.cmake_command),
-                    self.ctx.interp.home_source,
-                    self.ctx.interp.home_binary,
-                    self.ctx.interp.home_binary,
-                    self.ctx.var_safe(0, "CMAKE_PROJECT_NAME")
-                );
+                let command = self.regeneration_command(&[
+                    "--check-stamp-list".to_owned(),
+                    "CMakeFiles/generate.stamp.list".to_owned(),
+                    "--vs-solution-file".to_owned(),
+                    format!(
+                        "{}/{}.sln",
+                        self.ctx.interp.home_binary,
+                        self.ctx.var_safe(0, "CMAKE_PROJECT_NAME")
+                    ),
+                ]);
                 self.write_custom_build(
                     &mut xml,
                     &rule_file,
@@ -395,13 +397,8 @@ impl<'a> ProjectWriter<'a> {
                         .collect();
                     let stamp =
                         format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
-                    let command = format!(
-                        "{} -S{} -B{} --check-stamp-file {}/CMakeFiles/generate.stamp",
-                        windows_slashes(&self.ctx.interp.cmake_command),
-                        self.ctx.interp.home_source,
-                        self.ctx.interp.home_binary,
-                        self.ctx.interp.home_binary
-                    );
+                    let command = self
+                        .regeneration_command(&["--check-stamp-file".to_owned(), stamp.clone()]);
                     let message = format!(
                         "Building Custom Rule {}",
                         convert_to_unix_slashes(&list_file)
@@ -1058,17 +1055,23 @@ impl<'a> ProjectWriter<'a> {
         let objects_file = format!("{object_dir}/objects.txt");
         let working = windows_slashes(&self.ctx.interp.makefiles[target.makefile].binary_dir);
         let cmake = windows_slashes(&self.ctx.interp.cmake_command);
-        let mut commands = format!("cd {working}\nif %errorlevel% neq 0 goto :cmEnd\n");
+        let mut commands = format!(
+            "cd {}\nif %errorlevel% neq 0 goto :cmEnd\n",
+            shell_command_line(std::slice::from_ref(&working))
+        );
         if working.len() > 1 && working.as_bytes()[1] == b':' {
             commands.push_str(&format!(
                 "{}:\nif %errorlevel% neq 0 goto :cmEnd\n",
                 &working[..1]
             ));
         }
-        commands.push_str(&format!(
-            "{cmake} -E __create_def {} {objects_file}",
-            info.def_file
-        ));
+        commands.push_str(&shell_command_line(&[
+            cmake,
+            "-E".to_owned(),
+            "__create_def".to_owned(),
+            info.def_file.clone(),
+            objects_file,
+        ]));
         xml.push_str("    <PreLinkEvent>\n");
         self.write_stdout_encoding(xml);
         xml.push_str("      <Message>Auto build dll exports</Message>\n");
@@ -1077,6 +1080,19 @@ impl<'a> ProjectWriter<'a> {
             esc(&batch_script(config, &commands))
         ));
         xml.push_str("    </PreLinkEvent>\n");
+    }
+
+    /// The command that checks whether CMake must run again.  Installations
+    /// and build trees are often below directories with spaces, such as
+    /// `C:\Program Files`.
+    fn regeneration_command(&self, arguments: &[String]) -> String {
+        let mut argv = vec![
+            windows_slashes(&self.ctx.interp.cmake_command),
+            format!("-S{}", self.ctx.interp.home_source),
+            format!("-B{}", self.ctx.interp.home_binary),
+        ];
+        argv.extend_from_slice(arguments);
+        shell_command_line(&argv)
     }
 
     fn write_manifest_options(&self, xml: &mut String, target: &Target, config: &str) {
@@ -1803,12 +1819,7 @@ impl<'a> ProjectWriter<'a> {
             "{}/CMakeFiles/generate.stamp",
             self.ctx.interp.makefiles[target.makefile].binary_dir
         );
-        let command = format!(
-            "{} -S{} -B{} --check-stamp-file {stamp}",
-            windows_slashes(&self.ctx.interp.cmake_command),
-            self.ctx.interp.home_source,
-            self.ctx.interp.home_binary,
-        );
+        let command = self.regeneration_command(&["--check-stamp-file".to_owned(), stamp.clone()]);
         let inputs = self.list_inputs(target.makefile);
         let message = format!(
             "Building Custom Rule {}",

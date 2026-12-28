@@ -1,0 +1,10 @@
+file(WRITE in/a.txt "alpha\n")
+file(WRITE "in/^b.txt" "beta\n")
+file(WRITE "^top/c.txt" "gamma\n")
+file(ARCHIVE_CREATE OUTPUT sample.tar PATHS in ^top FORMAT gnutar MTIME "2020-01-01 00:00:00 UTC")
+foreach(pattern IN ITEMS "^in/a.txt" "^in/" "^^top" "^top" "in/^b*" "^missing/" "^")
+  message("pattern ${pattern}")
+  execute_process(COMMAND ${CMAKE_COMMAND} -E tar tf sample.tar "${pattern}"
+    OUTPUT_VARIABLE output ERROR_VARIABLE error RESULT_VARIABLE result)
+  message("${result}\n${output}${error}")
+endforeach()

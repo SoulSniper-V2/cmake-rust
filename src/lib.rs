@@ -5,6 +5,8 @@ mod build_database;
 mod bytes;
 mod cache;
 mod carchive;
+#[cfg(target_os = "linux")]
+mod check_cache;
 pub mod cli;
 mod cmcmd;
 mod cmelf;
@@ -31,6 +33,8 @@ mod interp;
 mod kwsys_copy;
 mod languages;
 mod lexer;
+#[cfg(target_os = "macos")]
+mod macho;
 mod messages;
 mod outconv;
 mod package_info;

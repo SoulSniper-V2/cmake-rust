@@ -1034,9 +1034,42 @@ fn read_macho(interp: &mut Interp, args: &[String]) -> CmdResult {
         interp.set_def(&error, format!("{file} does not exist"));
         return Ok(());
     }
-    if error.is_empty() {
-        return err("READ_MACHO support not available on this platform.");
+    #[cfg(target_os = "macos")]
+    {
+        match crate::macho::architectures(file) {
+            None => {
+                if error.is_empty() {
+                    return err(format!(
+                        "READ_MACHO given FILE:\n  {file}\nthat is not a valid Macho-O file."
+                    ));
+                }
+                interp.set_def(&error, format!("{file} is not a valid Macho-O file"));
+            }
+            Some((_, Some(message))) => {
+                if error.is_empty() {
+                    return err(format!(
+                        "READ_MACHO given FILE:\n  {file}\nthat is not a supported Macho-O file: {message}"
+                    ));
+                }
+                interp.set_def(
+                    &error,
+                    format!("{file} is not a supported Macho-O file: {message}"),
+                );
+            }
+            Some((names, None)) => {
+                if !architectures.is_empty() {
+                    interp.set_def(&architectures, names.join(";"));
+                }
+            }
+        }
+        Ok(())
     }
-    interp.set_def(&error, "READ_MACHO support not available on this platform.");
-    Ok(())
+    #[cfg(not(target_os = "macos"))]
+    {
+        if error.is_empty() {
+            return err("READ_MACHO support not available on this platform.");
+        }
+        interp.set_def(&error, "READ_MACHO support not available on this platform.");
+        Ok(())
+    }
 }

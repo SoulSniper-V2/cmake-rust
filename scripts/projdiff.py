@@ -447,6 +447,8 @@ def run_side(binary, case, work, oracle, *, configure_only=False):
         "LANG": "C",
         "LC_ALL": "C",
         "CMAKE_RUST_DATA_ROOT": DATA_ROOT,
+        # Lets the whole suite run with the candidate's optional check cache.
+        **{k: v for k, v in os.environ.items() if k.startswith("CMAKE_RUST_CHECK_CACHE")},
     }
     # fileapi.txt lists file-API query kinds (e.g. codemodel-v2) to request.
     fileapi_file = case / "fileapi.txt"
