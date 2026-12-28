@@ -321,7 +321,7 @@ impl Instrumentation {
         if std::fs::create_dir_all(&directory).is_ok() {
             let mut contents = crate::commands::string::json::stream_value(data);
             contents.push('\n');
-            let _ = std::fs::write(directory.join(filename), contents);
+            let _ = crate::platform::write_text(directory.join(filename), contents);
         }
     }
 }

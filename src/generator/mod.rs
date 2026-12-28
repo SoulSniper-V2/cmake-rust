@@ -45,6 +45,7 @@ pub mod ninja;
 pub mod osx_bundle;
 pub mod package_info;
 pub mod pch;
+pub mod source_groups;
 pub mod target;
 pub mod tests;
 pub mod trace;

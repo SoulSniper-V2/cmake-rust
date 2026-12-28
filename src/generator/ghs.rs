@@ -9,6 +9,7 @@ use super::ctx::GenCtx;
 use super::custom::{self, CustomCommandSpec};
 use super::flags;
 use super::link;
+use super::source_groups::{find_source_group, source_groups};
 use super::target::{self, ArtifactType, SourceKind};
 use crate::cache::CacheType;
 use crate::interp::Interp;
@@ -581,71 +582,6 @@ pub(super) fn header_file_set_files(ctx: &GenCtx, dir: usize) -> BTreeSet<String
     paths
 }
 
-/// cmMakefile's default source-group lookup, as used by
-/// `cmGhsMultiTargetGenerator::WriteSources`.
-pub(crate) fn find_source_group(ctx: &GenCtx, dir: usize, path: &str) -> String {
-    if let Some(groups) = ctx.interp.ext.source_groups.get(&dir) {
-        let mut user: Vec<_> = groups.iter().collect();
-        user.sort_by_key(|(_, group)| group.seq);
-        for (name, group) in user.iter().rev() {
-            if group.files.contains(path)
-                || group
-                    .files
-                    .iter()
-                    .any(|file| path.ends_with(&format!("/{file}")))
-            {
-                return (*name).clone();
-            }
-        }
-    }
-    // AddFileSetEntries (cmGeneratorTarget_Sources.cxx): HEADERS file-set
-    // files no group lists explicitly were added to the directory's
-    // "Header Files" group while the targets' sources were computed.
-    if header_file_set_files(ctx, dir).contains(path) {
-        return "Header Files".to_owned();
-    }
-    if let Some(groups) = ctx.interp.ext.source_groups.get(&dir) {
-        let mut user: Vec<_> = groups.iter().collect();
-        user.sort_by_key(|(_, group)| group.seq);
-        for (name, group) in user.iter().rev() {
-            if let Some(regex) = &group.regex
-                && crate::cmregex::Regex::new(regex)
-                    .ok()
-                    .and_then(|regex| regex.find(path))
-                    .is_some()
-            {
-                return (*name).clone();
-            }
-        }
-    }
-    const DEFAULTS: &[(&str, &str)] = &[
-        ("Object Libraries", "^MATCH_NO_SOURCES$"),
-        ("Object Files", "\\.(lo|o|obj)$"),
-        (
-            "Resources",
-            "\\.(pdf|plist|png|jpeg|jpg|storyboard|xcassets)$",
-        ),
-        ("CMake Rules", "\\.rule$"),
-        ("Precompile Header File", "cmake_pch(_[^.]+)?\\.(h|hxx)$"),
-        ("Header Files", "\\.(h|hh|h\\+\\+|hm|hpp|hxx|in|txx|inl)$"),
-        (
-            "Source Files",
-            "\\.(C|F|M|c|c\\+\\+|cc|cpp|mpp|cxx|ixx|cppm|ccm|cxxm|c\\+\\+m|cu|f|f90|for|fpp|ftn|m|mm|rc|def|r|odl|idl|hpj|bat)$",
-        ),
-        ("", ".*"),
-    ];
-    for (name, regex) in DEFAULTS {
-        if crate::cmregex::Regex::new(regex)
-            .ok()
-            .and_then(|regex| regex.find(path))
-            .is_some()
-        {
-            return (*name).to_owned();
-        }
-    }
-    String::new()
-}
-
 fn duplicate_object_names(
     ctx: &GenCtx,
     target: &Target,
@@ -816,13 +752,14 @@ fn write_sources(
 ) -> std::io::Result<()> {
     let sources = target::sources(ctx, target, config);
     let mut grouped: BTreeMap<String, Vec<target::SourceInfo>> = BTreeMap::new();
+    let groups = source_groups(ctx, target.makefile);
     for source in sources.iter() {
         let group = if source.object_library.is_some() {
             // cmMakefile::AddTargetObject explicitly files linked OBJECT
             // library objects in the Object Libraries group.
             "Object Libraries".to_owned()
         } else {
-            find_source_group(ctx, target.makefile, &source.path)
+            find_source_group(&groups, &source.path).full_name.clone()
         };
         grouped.entry(group).or_default().push(source.clone());
     }

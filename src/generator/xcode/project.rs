@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 
+use super::super::source_groups::{find_source_group, source_groups};
 use super::super::{ctx::GenCtx, flags, install_name, link, osx_bundle, target as gt};
 use super::pbx::{Attributes, Graph, Index, Kind, Value, attributes, references};
 use super::{CONFIGURATION, architectures, commands, escape_path, scheme, target_temp_dir};
@@ -1144,7 +1145,8 @@ fn file_sources(
     let sources = gt::sources(ctx, target, &ctx.config);
     // CreateGroups: the target's source groups, in the order of the first
     // source of each (the directory's CMakeLists.txt last).
-    let group_of = |path: &str| super::super::ghs::find_source_group(ctx, target.makefile, path);
+    let source_groups = source_groups(ctx, target.makefile);
+    let group_of = |path: &str| find_source_group(&source_groups, path).full_name.clone();
     let mut group_order: Vec<String> = Vec::new();
     for path in sources
         .iter()

@@ -1,17 +1,63 @@
 # Windows status
 
-Measured on a local Windows Server 2025 VM (x86_64) against the official
-Kitware CMake 4.1.0 Windows release (`C:\cmake-4.1.0`). The Windows oracle SHA-256 is
+## Visual Studio build trees
+
+`scripts/vsdiff.py` configures a project with Kitware CMake 4.1.0 and with
+this port in the same directory, one after the other, and compares every
+generated file (`.sln`, `.vcxproj`, `.filters`, `.rule`, stamps, install and
+test scripts, export files), the file API replies that editors read, the exit
+code and the output. On Windows Server 2025 it runs 243 projects:
+
+| Generator | Identical build trees |
+| --- | ---: |
+| Visual Studio 17 2022 | 238 / 243 |
+| Ninja, in a directory with a space | 243 / 243 |
+| NMake Makefiles, in a directory with a space | 243 / 243 |
+
+Four of the five Visual Studio differences are Fortran projects, which stop
+with an error in both tools on this machine: Kitware finds no Fortran compiler,
+and this port says that its Visual Studio generators do not support Fortran.
+The fifth is `targets/generate_errors`, a project that is broken on purpose:
+both tools report the same errors and exit code, and Kitware leaves a
+`CustomBuild` item without a name in the project file.
+
+The comparison leaves out the configure log, the compiler checks' own build
+directories and Ninja's log files, and masks the times printed on the status
+lines. Three things that Kitware orders by memory address are compared sorted:
+`Makefile2` dependency lines, the dependencies of a target in the file API, and
+the warnings of one test project. The package workflow repeats the Visual
+Studio comparison for every Windows package.
+
+The same comparison with 20 open-source projects and Visual Studio 2022 gives
+20 identical trees: Abseil, Google Benchmark, Box2D, Brotli, Catch2, cJSON,
+curl, fmt, FreeType, GLFW, GoogleTest, libpng, libuv, pugixml, SDL, spdlog,
+TinyXML-2, yaml-cpp, zlib and Zstandard. 18 of the trees written by this port
+build in the Release configuration. Box2D and Zstandard stop with the same
+compiler errors in the trees written by Kitware's CMake.
+
+A project with C++20 modules builds, runs and rebuilds after an edit with the
+same number of steps as with Kitware's CMake, in Visual Studio 2022, Ninja and
+Ninja Multi-Config.
+
+The Visual Studio generators here write C, C++, resource, MASM and NASM
+projects. C#, CUDA, Fortran, Android and Windows Store projects stop with an
+error that says so. The Ninja and NMake generators have no such limit on
+languages.
+
+## Earlier measurements
+
+The rest of this page was measured on a local Windows Server 2025 VM
+(x86_64) against the official Kitware CMake 4.1.0 Windows release (`C:\cmake-4.1.0`). The Windows oracle SHA-256 is
 `de9a9266f8065aaac2bc0ed0a12d1114fbfcb6945fed8f1ba897291786c32ba6`.
 
-## Differential harnesses
+### Differential harnesses
 
 - `scripts/difftest.py`: 1,459 / 1,459.
 - `scripts/clitest.py`: 641 / 642; the one failure (a preset
   `${hostSystemName}` macro) is fixed in 71be1f9. Two cases are skipped: an
   argument Windows cannot pass, and one where the Kitware binary crashes.
 
-## Generators, configured, built and tested (`scripts/nmakediff.py`)
+### Generators, configured, built and tested (`scripts/nmakediff.py`)
 
 Each side configures the same project, builds it with the make program its
 own configure selected (`CMAKE_MAKE_PROGRAM`) and runs `ctest`. Generated
@@ -81,7 +127,7 @@ Notes on the environment:
   Makefile and Ninja trees record `CMAKE_EDIT_COMMAND`. The comparison
   copies the same file next to the candidate.
 
-## Fixed by the last Windows runs
+### Fixed by the last Windows runs
 
 - `fe2b85b2`: complete Visual Studio instances only (`EnumInstances`); the
   vswhere fallback runs only when the COM API is unavailable.
@@ -94,6 +140,9 @@ Notes on the environment:
   custom command programs use the Windows shell form on Windows hosts.
 
 ## Reproduction
+
+`python scripts/vsdiff.py --candidate <bin> --oracle <bin>` compares the
+Visual Studio trees; `--generator` selects another generator.
 
 Re-run `scripts/windows/altbuild.ps1 -Sync` (MinGW, MSYS, NMake JOM, NMake,
 Ninja) and `scripts/windows/vslegacy.ps1` (Visual Studio 2022, 2019, 2017,

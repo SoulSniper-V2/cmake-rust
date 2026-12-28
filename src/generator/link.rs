@@ -48,10 +48,6 @@ pub struct LinkLine {
     pub link_depends: Vec<String>,
     /// Extra order-only dependencies, appended after target artifacts.
     pub shared_symlinks: Vec<String>,
-    /// `cmLinkLineComputer::ForResponse`: the values are written to a
-    /// response file, so directory separators are not converted for the
-    /// shell.
-    pub for_response: bool,
     /// ELF rpath substitution for an installed target, before shell escaping.
     pub rpath_change: Option<(String, String)>,
     /// Build-tree and install-tree runtime directories for
@@ -79,9 +75,40 @@ pub(crate) fn base_link_line(
     config: &str,
     language: &str,
 ) -> LinkLine {
+    base_line(ctx, target, config, language, None)
+}
+
+/// The link line that the File API reports: the generator's
+/// `CreateLinkLineComputer`.
+pub(crate) fn codemodel_link_line(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+) -> LinkLine {
+    let generator = ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or_default();
+    if generator.starts_with("Ninja") {
+        return link_line(ctx, target, config, language);
+    }
+    let shell = if generator.starts_with("Visual Studio ") {
+        Some(crate::outconv::FLAG_VSIDE)
+    } else {
+        super::makefile::windows_shell_flags()
+    };
+    base_line(ctx, target, config, language, shell)
+}
+
+fn base_line(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+    windows_shell: Option<u32>,
+) -> LinkLine {
     let query = Query {
         base_computer: true,
         local_binary: Some(target.makefile),
+        windows_shell,
         ..Query::new(ctx, config, language)
     };
     link_information(ctx, target, config, language)
@@ -114,6 +141,7 @@ pub(crate) fn makefile_link_line(
         base_computer: true,
         local_binary: Some(target.makefile),
         link_script_shell: true,
+        windows_shell: super::makefile::windows_shell_flags(),
         for_response,
         use_watcom_quote,
         ..Query::new(ctx, config, language)
@@ -236,6 +264,7 @@ pub(crate) fn makefile_device_link_line(
         base_computer: true,
         local_binary: Some(target.makefile),
         link_script_shell: true,
+        windows_shell: super::makefile::windows_shell_flags(),
         ..Query::new(ctx, config, language)
     };
     link_information(ctx, target, config, language)
@@ -829,6 +858,9 @@ pub(crate) struct Query<'a, 'i> {
     /// `cmOutputConverter::LinkScriptShell`: Unix Makefiles link scripts are
     /// shell scripts, so their arguments do not use Makefile `$` escaping.
     link_script_shell: bool,
+    /// `cmState::UseWindowsShell` for a line that is not Ninja's: the flags
+    /// of `cmOutputConverter::EscapeForShell`.
+    windows_shell: Option<u32>,
     /// `cmLinkLineComputer::ForResponse`.
     for_response: bool,
     /// `cmLinkLineComputer::UseWatcomQuote`.
@@ -858,6 +890,7 @@ impl<'a, 'i> Query<'a, 'i> {
             base_computer: false,
             local_binary: None,
             link_script_shell: false,
+            windows_shell: None,
             for_response: false,
             use_watcom_quote: false,
             xcode_build_settings: false,
@@ -883,6 +916,13 @@ impl<'a, 'i> Query<'a, 'i> {
         if self.xcode_build_settings {
             return super::xcode::escape_path(value);
         }
+        let converted;
+        let value = if self.windows_shell.is_some() && !self.for_response {
+            converted = value.replace('/', "\\");
+            &converted
+        } else {
+            value
+        };
         let flags = if self.base_computer {
             0
         } else {
@@ -893,6 +933,12 @@ impl<'a, 'i> Query<'a, 'i> {
 
     /// `cmLinkLineComputer::ConvertToOutputForExisting` for a directory.
     fn shell_directory(&self, dir: &str) -> String {
+        if self.windows_shell.is_some() {
+            if dir.contains([' ', '#']) && crate::platform::file_exists(dir) {
+                return self.shell(&crate::platform::short_path(dir));
+            }
+            return self.shell(dir);
+        }
         if !cfg!(windows) || self.base_computer || self.xcode_build_settings {
             return self.shell(dir);
         }
@@ -924,7 +970,9 @@ impl<'a, 'i> Query<'a, 'i> {
             } else {
                 0
             }
-            | if self.base_computer {
+            | if let Some(flags) = self.windows_shell {
+                flags
+            } else if self.base_computer {
                 if self.link_script_shell {
                     FLAG_IS_UNIX
                 } else {

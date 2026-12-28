@@ -9,10 +9,10 @@ use super::options::{FlagTableEntry, escape_msbuild};
 use super::xml::Elem;
 use super::{VsGeneratorState, project_guid, windows_slashes, write_if_different};
 use crate::cache::convert_to_unix_slashes;
-use crate::cmregex::Regex;
 use crate::generator::ctx::GenCtx;
 use crate::generator::flags;
-use crate::state::{SourceGroup, Target, TargetKind};
+use crate::generator::source_groups::{find_source_group, source_groups};
+use crate::state::{Target, TargetKind};
 
 pub(super) fn escape_comment(comment: &str) -> String {
     let mut out = String::new();
@@ -62,156 +62,6 @@ impl<'a> VsTarget<'a> {
         }
         format!("{}/{}.vcxproj", self.dir.trim_end_matches('/'), self.name)
     }
-}
-
-/// A `cmSourceGroup` node used for `.vcxproj.filters` generation.
-pub(super) struct FilterGroup {
-    name: String,
-    pub(super) full_name: String,
-    regex: Option<String>,
-    files: BTreeSet<String>,
-    children: Vec<FilterGroup>,
-}
-
-impl FilterGroup {
-    fn new(name: &str, regex: Option<String>, parent_name: &str) -> Self {
-        let full_name = if parent_name.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{parent_name}\\{name}")
-        };
-        Self {
-            name: name.to_owned(),
-            full_name,
-            regex,
-            files: BTreeSet::new(),
-            children: Vec::new(),
-        }
-    }
-
-    fn matches_files(&self, source: &str) -> bool {
-        self.files.contains(source)
-    }
-
-    fn matches_regex(&self, source: &str) -> bool {
-        Regex::new(self.regex.as_deref().unwrap_or("^$"))
-            .ok()
-            .is_some_and(|regex| regex.find(source).is_some())
-    }
-
-    fn match_files<'g>(&'g self, source: &str) -> Option<&'g FilterGroup> {
-        if self.matches_files(source) {
-            return Some(self);
-        }
-        self.children
-            .iter()
-            .find_map(|group| group.match_files(source))
-    }
-
-    fn match_regex<'g>(&'g self, source: &str) -> Option<&'g FilterGroup> {
-        if let Some(found) = self
-            .children
-            .iter()
-            .find_map(|group| group.match_regex(source))
-        {
-            return Some(found);
-        }
-        self.matches_regex(source).then_some(self)
-    }
-
-    fn lookup_child(&self, name: &str) -> Option<usize> {
-        self.children.iter().position(|group| group.name == name)
-    }
-}
-
-/// `cmMakefile::AddSourceGroup`: merge one flattened user group into the
-/// tree, creating missing intermediate nodes.
-fn insert_filter_group(groups: &mut Vec<FilterGroup>, name: &str, sg: &SourceGroup) {
-    let parts: Vec<&str> = name.split('\\').filter(|part| !part.is_empty()).collect();
-    if parts.is_empty() {
-        groups[0].files.extend(sg.files.iter().cloned());
-        if sg.regex.is_some() {
-            groups[0].regex = sg.regex.clone();
-        }
-        return;
-    }
-    let mut index = groups
-        .iter()
-        .position(|group| group.name == parts[0])
-        .unwrap_or_else(|| {
-            groups.push(FilterGroup::new(parts[0], None, ""));
-            groups.len() - 1
-        });
-    let mut node = &mut groups[index];
-    for part in &parts[1..] {
-        index = node.lookup_child(part).unwrap_or_else(|| {
-            let full = node.full_name.clone();
-            node.children.push(FilterGroup::new(part, None, &full));
-            node.children.len() - 1
-        });
-        node = &mut node.children[index];
-    }
-    if sg.regex.is_some() {
-        node.regex = sg.regex.clone();
-    }
-    node.files.extend(sg.files.iter().cloned());
-}
-
-/// `cmMakefile::GetSourceGroups` for one directory.
-pub(super) fn filter_groups(ctx: &GenCtx<'_>, dir: usize) -> Vec<FilterGroup> {
-    const DEFAULTS: &[(&str, &str)] = &[
-        ("", "^.*$"),
-        (
-            "Source Files",
-            "\\.(C|F|M|c|c\\+\\+|cc|cpp|mpp|cxx|ixx|cppm|ccm|cxxm|c\\+\\+m|cu|f|f90|for|fpp|ftn|m|mm|rc|def|r|odl|idl|hpj|bat)$",
-        ),
-        ("Header Files", "\\.(h|hh|h\\+\\+|hm|hpp|hxx|in|txx|inl)$"),
-        ("Precompile Header File", "cmake_pch(_[^.]+)?\\.(h|hxx)$"),
-        ("CMake Rules", "\\.rule$"),
-        (
-            "Resources",
-            "\\.(pdf|plist|png|jpeg|jpg|storyboard|xcassets)$",
-        ),
-        ("Object Files", "\\.(lo|o|obj)$"),
-        ("Object Libraries", "^MATCH_NO_SOURCES$"),
-    ];
-    let mut groups: Vec<FilterGroup> = DEFAULTS
-        .iter()
-        .map(|(name, regex)| FilterGroup::new(name, Some((*regex).to_owned()), ""))
-        .collect();
-    if let Some(user) = ctx.interp.ext.source_groups.get(&dir) {
-        let mut user: Vec<_> = user.iter().collect();
-        user.sort_by_key(|(_, group)| group.seq);
-        for (name, group) in user {
-            insert_filter_group(&mut groups, name, group);
-        }
-    }
-    // AddFileSetEntries (cmGeneratorTarget_Sources.cxx) put the headers of
-    // file sets that no group lists in "Header Files".
-    for path in crate::generator::ghs::header_file_set_files(ctx, dir).iter() {
-        if groups.iter().all(|group| group.match_files(path).is_none())
-            && let Some(headers) = groups.iter_mut().find(|group| group.name == "Header Files")
-        {
-            headers.files.insert(path.to_string());
-        }
-    }
-    groups
-}
-
-/// `cmMakefile::FindSourceGroup`: explicit file claims first, then regexes,
-/// both scanning top-level groups in reverse creation order.
-pub(super) fn find_filter_group<'g>(groups: &'g [FilterGroup], source: &str) -> &'g FilterGroup {
-    for group in groups.iter().rev() {
-        if let Some(found) = group.match_files(source) {
-            return found;
-        }
-    }
-    for group in groups.iter().rev() {
-        if let Some(found) = group.match_regex(source) {
-            return found;
-        }
-    }
-    &groups[0]
 }
 
 pub(super) fn add_filter_with_parents(filters: &mut BTreeSet<String>, filter: &str) {
@@ -548,11 +398,11 @@ impl<'a> ProjectWriter<'a> {
             let mut e0 = Elem::new(&mut xml, "Project");
             e0.attribute("ToolsVersion", self.state.ide_version())
                 .attribute("xmlns", MSBUILD_NAMESPACE);
-            let groups = filter_groups(self.ctx, dir);
-            let filter = &find_filter_group(&groups, &path).full_name;
+            let groups = source_groups(self.ctx, dir);
+            let filter = &find_source_group(&groups, &path).full_name;
             let mut filters = BTreeSet::new();
             if self.regenerates(dir) {
-                let list_filter = find_filter_group(&groups, &self.list_file(dir));
+                let list_filter = find_source_group(&groups, &self.list_file(dir));
                 add_filter_with_parents(&mut filters, &list_filter.full_name);
             }
             if has_rule {

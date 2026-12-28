@@ -404,7 +404,6 @@ pub(super) fn line(query: &Query<'_, '_>, head: &Target, info: &LinkInformation)
         }
     }
     LinkLine {
-        for_response: query.for_response,
         libraries: append_flags(fragments.iter().map(|(text, _)| text.as_str())),
         link_path: append_flags(link_path.iter().map(|(text, _)| text.as_str())),
         framework_path,

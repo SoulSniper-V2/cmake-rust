@@ -225,7 +225,7 @@ fn file_is_dir(path: &str) -> bool {
 }
 
 fn write_file(path: &str, content: &str) {
-    let _ = std::fs::write(path, content);
+    let _ = crate::platform::write_text(path, content);
 }
 
 /// The shared "local generator" view of a configured directory.

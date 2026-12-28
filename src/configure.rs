@@ -611,7 +611,7 @@ fn handle_delete_cache_variables(interp: &Interp, options: &ConfigureOptions) {
             help.unwrap_or_default()
         ));
     }
-    let _ = std::fs::write(format!("{binary}/CMakeCache.txt"), text);
+    let _ = crate::platform::write_text(format!("{binary}/CMakeCache.txt"), text);
     // `cmSystemTools::Message` terminates the output with a newline.
     eprintln!("{warning}");
 }
@@ -831,6 +831,7 @@ pub fn run_configure(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     }
     instrumentation.write_snippet("generate", &options.command_args, clock, code);
     if let Some(api) = &mut file_api {
+        interp.ext.generate_failed = code != 0;
         let index_for = if code != 0 {
             crate::fileapi::IndexFor::FailedGenerate
         } else {
@@ -1512,6 +1513,7 @@ pub fn try_compile_project(
     }
     let generated = crate::generator::generate(&mut inner, &options);
     if let Some(api) = &mut file_api {
+        inner.ext.generate_failed = generated != 0;
         let index_for = if generated != 0 {
             crate::fileapi::IndexFor::FailedGenerate
         } else {

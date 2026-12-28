@@ -877,7 +877,7 @@ fn write_vc_targets_probe(state: &VsGeneratorState, path: &str) -> std::io::Resu
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Project DefaultTargets=\"Build\" ToolsVersion=\"4.0\" xmlns=\"http://schemas.microsoft.com/developer/msbuild/2003\">\n\t<ItemGroup Label=\"ProjectConfigurations\">\n\t\t<ProjectConfiguration Include=\"Debug|{platform}\">\n\t\t\t<Configuration>Debug</Configuration>\n\t\t\t<Platform>{platform}</Platform>\n\t\t</ProjectConfiguration>\n\t</ItemGroup>\n\t<PropertyGroup Label=\"Globals\">\n\t\t<ProjectGuid>{{F3FC6D86-508D-3FB1-96D2-995F08B142EC}}</ProjectGuid>\n\t\t<Keyword>Win32Proj</Keyword>\n\t\t<Platform>{platform}</Platform>\n{sdk}\t</PropertyGroup>\n\t<Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.Default.props\"/>\n{host}\t<PropertyGroup Label=\"Configuration\">\n\t\t<ConfigurationType>Utility</ConfigurationType>\n\t\t<CharacterSet>MultiByte</CharacterSet>\n\t\t<PlatformToolset>{}</PlatformToolset>\n\t</PropertyGroup>\n\t<Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.props\"/>\n\t<ItemDefinitionGroup>\n\t\t<PostBuildEvent>\n\t\t\t<Command>echo VCTargetsPath=$(VCTargetsPath)</Command>\n\t\t</PostBuildEvent>\n\t</ItemDefinitionGroup>\n\t<Import Project=\"$(VCTargetsPath)\\Microsoft.Cpp.targets\"/>\n</Project>\n",
         state.platform_toolset()
     );
-    std::fs::write(path, text)
+    crate::platform::write_text(path, text)
 }
 
 fn find_vc_targets_path(interp: &mut Interp, state: &mut VsGeneratorState) -> bool {
@@ -953,7 +953,7 @@ fn find_vc_targets_path(interp: &mut Interp, state: &mut VsGeneratorState) -> bo
         );
     }
     state.vc_targets_path = crate::cache::convert_to_unix_slashes(&captures[1]);
-    let _ = std::fs::write(&txt, format!("{}\n", state.vc_targets_path));
+    let _ = crate::platform::write_text(&txt, format!("{}\n", state.vc_targets_path));
     true
 }
 

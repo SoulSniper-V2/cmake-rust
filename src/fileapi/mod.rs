@@ -401,7 +401,7 @@ impl FileApi {
         let tmp_file = format!("{}/tmp.json", self.api_v1);
         let mut text = write_json_ostream(value);
         text.push('\n');
-        if std::fs::write(&tmp_file, &text).is_err() {
+        if crate::platform::write_text(&tmp_file, &text).is_err() {
             let _ = std::fs::remove_file(&tmp_file);
             return String::new();
         }
@@ -784,10 +784,11 @@ fn build_cmake(interp: &Interp) -> Json {
     version.set("patch", juint(crate::interp::VERSION.2.into()));
     cmake.set("version", version);
     let bin_dir = crate::util::filename_path(&interp.cmake_command);
+    let exe = std::env::consts::EXE_SUFFIX;
     let mut paths = jobj();
     paths.set("cmake", jstr(&interp.cmake_command));
-    paths.set("ctest", jstr(format!("{bin_dir}/ctest")));
-    paths.set("cpack", jstr(format!("{bin_dir}/cpack")));
+    paths.set("ctest", jstr(format!("{bin_dir}/ctest{exe}")));
+    paths.set("cpack", jstr(format!("{bin_dir}/cpack{exe}")));
     paths.set("root", jstr(&interp.cmake_root));
     cmake.set("paths", paths);
     let mut generator = jobj();
@@ -796,6 +797,9 @@ fn build_cmake(interp: &Interp) -> Json {
         jstr(interp.cache.value("CMAKE_GENERATOR").unwrap_or("Ninja")),
     );
     generator.set("multiConfig", Json::Bool(interp.ext.multi_config));
+    if let Some(state) = &interp.ext.visual_studio {
+        generator.set("platform", jstr(state.platform_name()));
+    }
     cmake.set("generator", generator);
     cmake
 }

@@ -1406,6 +1406,15 @@ pub fn text_stream_bytes(data: &[u8]) -> Vec<u8> {
         data.to_vec()
     }
 }
+
+/// Writes a whole file as an `ofstream` opened without `ios::binary` does.
+pub fn write_text(
+    path: impl AsRef<std::path::Path>,
+    data: impl AsRef<[u8]>,
+) -> std::io::Result<()> {
+    std::fs::write(path, text_stream_bytes(data.as_ref()))
+}
+
 /// libuv `uv_strerror(uv_translate_sys_error(code))` for a Win32 or
 /// WinSock error code (src/win/error.c, include/uv.h).
 #[cfg(windows)]

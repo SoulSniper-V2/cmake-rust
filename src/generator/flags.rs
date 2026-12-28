@@ -466,6 +466,14 @@ impl Flags<'_, '_> {
         );
     }
 
+    /// `local_error`, unless an error came before it
+    /// (`cmSystemTools::GetErrorOccurredFlag`).
+    fn first_error(&self, text: impl Into<String>) {
+        if !self.ctx.interp.ext.generate_failed && !self.ctx.has_error() {
+            self.local_error(text);
+        }
+    }
+
     fn config_flags(&self, name: &str) -> String {
         let mut result = self.var(name).unwrap_or_default();
         if result.trim_matches(cmake_space).is_empty() {
@@ -577,7 +585,7 @@ impl Flags<'_, '_> {
                 {
                     append_options(flags, expand_list(&options, false));
                 } else if msvc_abi {
-                    self.local_error(format!(
+                    self.first_error(format!(
                         "MSVC_RUNTIME_LIBRARY value '{value}' not known for this {} compiler.",
                         self.lang
                     ));
@@ -602,7 +610,7 @@ impl Flags<'_, '_> {
                 {
                     append_options(flags, expand_list(&options, false));
                 } else if watcom_abi {
-                    self.local_error(format!(
+                    self.first_error(format!(
                         "WATCOM_RUNTIME_LIBRARY value '{value}' not known for this {} compiler.",
                         self.lang
                     ));
@@ -642,7 +650,7 @@ impl Flags<'_, '_> {
                 {
                     append_options(flags, expand_list(&options, false));
                 } else if msvc_abi {
-                    self.local_error(format!(
+                    self.first_error(format!(
                         "MSVC_RUNTIME_CHECKS value '{check}' not known for this {} compiler.",
                         self.lang
                     ));
@@ -659,7 +667,7 @@ impl Flags<'_, '_> {
             )) {
                 append_options(flags, expand_list(&options, false));
             } else if msvc_abi {
-                self.local_error(format!(
+                self.first_error(format!(
                     "MSVC_DEBUG_INFORMATION_FORMAT value '{format_name}' not known for this {} compiler.",
                     self.lang
                 ));

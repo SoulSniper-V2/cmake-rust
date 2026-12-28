@@ -1658,7 +1658,11 @@ impl<'a> NinjaGenerator<'a> {
         let mut infos: Vec<TestInfo> = Vec::new();
         let mut working_dirs: HashMap<String, String> = HashMap::default();
         // AddGlobalTarget_Package / AddGlobalTarget_PackageSource.
-        let cpack = format!("{}/cpack", util::filename_path(&interp.cmake_command));
+        let cpack = format!(
+            "{}/cpack{}",
+            util::filename_path(&interp.cmake_command),
+            crate::configure::host_executable_suffix()
+        );
         // GetCMakeCFGIntDir when it is not "." (multi-config only).
         let cfg_int_dir = self.ctx.multi_config.then_some("${CONFIGURATION}");
         let root_binary = interp.makefiles[0].binary_dir.clone();
@@ -6375,10 +6379,18 @@ impl<'a> NinjaGenerator<'a> {
                     }
                 }
                 if cfg!(windows) {
-                    content.push_str("goto :EOF\n:ABORT\nexit /b %FAIL_LINE%\n");
+                    content.push_str(
+                        "goto :EOF\n\n\
+                         :ABORT\n\
+                         set ERROR_CODE=%ERRORLEVEL%\n\
+                         echo Batch file failed at line %FAIL_LINE% \
+                         with errorcode %ERRORLEVEL%\n\
+                         exit /b %ERROR_CODE%",
+                    );
                 }
-                let _ = std::fs::write(&script, &*crate::bytes::encode(&content));
-                let digest = <sha2::Sha256 as sha2::Digest>::digest(content.as_bytes());
+                let written = crate::platform::text_stream_bytes(&crate::bytes::encode(&content));
+                let _ = std::fs::write(&script, &written);
+                let digest = <sha2::Sha256 as sha2::Digest>::digest(&written);
                 let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
                 let script = format!("{} {}", self.shell(&self.ninja_path(&script)), &hash[..16]);
                 return if cfg!(windows) {

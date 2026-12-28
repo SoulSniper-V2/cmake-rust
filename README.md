@@ -14,7 +14,7 @@ Configure LLVM + Clang 20.1.8 with it, build with Ninja, and `clang-20` comes ou
 
 ```sh
 name=cmake-rust-linux-x86_64    # or cmake-rust-macos-arm64, cmake-rust-macos-x86_64
-curl -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.2.0/$name.tar.gz
+curl -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.3.0/$name.tar.gz
 tar xzf $name.tar.gz
 export PATH="$PWD/$name/bin:$PATH"
 cmake -S path/to/project -B build -G Ninja
@@ -22,7 +22,17 @@ cmake --build build
 ctest --test-dir build
 ```
 
-The Linux build needs glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, RHEL 9+), the macOS builds need macOS 11 or newer. The archive has the Rust `cmake`, `ctest` and `cpack`, so the `test` and `package` targets work too. There is no Windows download yet; see [Known gaps](#known-gaps).
+On Windows, in a Visual Studio developer PowerShell:
+
+```powershell
+curl.exe -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.3.0/cmake-rust-windows-x86_64.zip
+Expand-Archive cmake-rust-windows-x86_64.zip .
+$env:PATH = "$PWD\cmake-rust-windows-x86_64\bin;$env:PATH"
+cmake -S path\to\project -B build
+cmake --build build --config Release
+```
+
+The Linux build needs glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, RHEL 9+), the macOS builds need macOS 11 or newer, and the Windows build runs on 64-bit Windows 10 or newer with any Visual Studio generator, Ninja or NMake. The archive has the Rust `cmake`, `ctest` and `cpack`, so the `test` and `package` targets work too.
 
 On Linux, downloads (`file(DOWNLOAD)`, FetchContent) and archive commands (`cmake -E tar`, ExternalProject) load the system's `libcurl.so.4` and `libarchive.so.13` when first used. Desktop installs usually have both; minimal containers may need their distribution's libcurl and libarchive packages (`libcurl4 libarchive13` on Debian and Ubuntu 22.04, `libcurl libarchive` on Fedora and RHEL). Configuring also needs a build tool (Ninja or make) and compilers, as with Kitware's CMake.
 
@@ -63,7 +73,7 @@ The [paired build record](compatibility/linux-paired-build.json) and [RunCMake c
 | **`cpack`** (Rust port) | Kitware's RunCMake CPack suites scored with the Rust `cpack`; packaging CMake itself and zlib | **421 / 421** cases pass; the extracted packages are identical (3,995 entries for CMake 4.1.0) |
 | **Unix Makefiles** generator | RunCMake with the Makefiles-configured reference; LLVM and Kitware configure trees; Kitware self-build; zlib; project fuzzing | **5,567 / 5,567** scored RunCMake cases pass, including the `<IDE> - Unix Makefiles` extra generators; the LLVM 20.1.8 + clang configure tree matches in 22,010 of 22,011 files (the other differs only in CMake-root module paths); CMake configured by the candidate builds itself with `make -j6` and passes **683 / 683** tests; zlib builds, tests, installs and rebuilds identically (74/74 tree files) |
 | **`ctest`** (Rust port) | ctest differential suite; Kitware's CTest RunCMake suites scored with the Rust `ctest`; every RunCMake suite driven by the Rust `ctest` | **349 / 349** differential cases; **296 / 296** scored suite cases (submit, command line, test, fixtures, environment, resource allocation, labels); with the Rust `ctest` installed as `bin/ctest` and driving every suite, **6,720 / 6,720** scored RunCMake cases pass with Ninja and **6,003 / 6,003** with Unix Makefiles (26 memcheck cases need a memory checker the oracle lane lacks) |
-| **Windows** (x86_64, Windows Server 2025) | Kitware 4.1.0 release, generated files, build exits and CTest output | MinGW, MSYS, NMake, JOM and Ninja at `2a5fc6b1` matched **65 / 65** comparisons (44 successful, 21 shared failures). Four Visual Studio versions at `567a435b` matched **52 / 52** comparisons (10 successful, 42 shared failures including absent toolchains). See [Windows results and exclusions](docs/windows-status.md). |
+| **Windows** (x86_64, Windows Server 2025) | whole build trees of 243 test projects against Kitware's 4.1.0 release; 20 open-source projects (curl, SDL, Abseil, fmt, libpng, ...) with Visual Studio 2022 | Visual Studio 2022: **238 / 243** identical (four of the others use Fortran, which the Visual Studio generators here don't support, and one is broken on purpose); Ninja: **243 / 243**; NMake: **243 / 243**; the open-source projects: **20 / 20** identical, and the 18 that Kitware's CMake can build also build here. See [Windows results](docs/windows-status.md). |
 | **macOS** (arm64, macOS 27.2, Xcode 27.0) | Kitware's RunCMake suite on a Namespace devbox, scored against Kitware CMake 4.1.0 configured with the same generator | **Xcode** generator: **5,709 / 5,709** eligible cases; **Ninja**: **6,106 / 6,106** (both at `cfd8b7c1`, with libarchive 3.7.9 — the version CMake bundles — installed next to the binary); CPack `DragNDrop`, `Bundle` and `productbuild` are ported; see [docs/macos-status.md](docs/macos-status.md) |
 
 The Linux Ninja results above come from the paired run at `b4e19163` and the two-pass audited RunCMake run at `efec1d55`. Other generators, projects and standalone tools have their own measurement histories. The reference is Kitware CMake 4.1.0 (`2a2c2e0b`). Ninja ran the builds, LLVM lit ran Clang tests and the pinned Kitware CTest ran CMake’s own tests.
@@ -189,7 +199,7 @@ The candidate is staged as an installed CMake: `bin/cmake`, plus `share/cmake-4.
 
 ## Known gaps
 
-- Windows: with the Visual Studio generators, projects that generate sources with `add_custom_command` can be missing the rule that makes them, and some other project settings differ from Kitware's. Until that is fixed there is no Windows download. If you build from source on Windows, use Ninja or NMake.
+- Windows: the Visual Studio generators write C, C++, resource, MASM and NASM projects. C#, CUDA, Fortran, Android and Windows Store projects stop with an error that says so. The Ninja and NMake generators don't have that limit.
 - Unix Makefiles: Kitware's own configured tree matches the reference file for file except `Makefile.cmake` (CMake-root module paths, because the reference reads its modules from its source tree) and the configure log (random try-compile names). All 194 `tests/projects` cases match in both the Ninja and Unix Makefiles lanes; `Makefile2` dependency lines, which upstream orders by object pointer value, are compared sorted. [`docs/unix-makefiles-status.md`](docs/unix-makefiles-status.md) has the details.
 
 Some upstream outputs are ordered by pointer or hash value and can't be reproduced exactly: the file-API `dependencies` order, the order of some reserved-name build-database errors, and the order of multiple linked Swift module dependencies in one target.

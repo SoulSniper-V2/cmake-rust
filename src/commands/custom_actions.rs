@@ -365,7 +365,11 @@ fn generate_rule_file(interp: &Interp, output: &str) -> String {
             filename_name(output)
         )
     } else {
-        format!("{output}.rule")
+        let rule = format!("{output}.rule");
+        match interp.get_def("CMAKE_CFG_INTDIR") {
+            Some(dir) if dir.starts_with('$') => rule.replace(dir, "/CMakeFiles"),
+            _ => rule,
+        }
     }
 }
 

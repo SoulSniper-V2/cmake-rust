@@ -375,7 +375,7 @@ fn launcher_xml(report: &LaunchReport) {
     }
     xml.push_str("\t\t</Failure>");
     let kind = if error { "error" } else { "warning" };
-    let _ = std::fs::write(log_dir.join(format!("{kind}-{hash}.xml")), xml);
+    let _ = crate::platform::write_text(log_dir.join(format!("{kind}-{hash}.xml")), xml);
 }
 
 fn instrument_launch(

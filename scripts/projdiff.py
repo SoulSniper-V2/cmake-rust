@@ -55,8 +55,10 @@ import time
 from pathlib import Path
 
 sys.dont_write_bytecode = True
+from treediff import canonical_fileapi_target, sort_fileapi_dependencies
 from difftest import DATA_ROOT, DATA_ROOT_ALIASES, ORACLE, ROOT, TEST_PATH
 OPENWATCOM = Path("/tmp/cmake-rust-validation.hSLgEZHR/toolchains/openwatcom")
+FILE_API = False
 VOLATILE_CACHE = re.compile(
     r"^(CMAKE_COMMAND|CMAKE_CTEST_COMMAND|CMAKE_CPACK_COMMAND|CMAKE_ROOT|CMAKE_CACHEFILE_DIR"
     r"|CMAKE_PLATFORM_INFO_INITIALIZED)[:=]")
@@ -86,6 +88,8 @@ def normalize(text, work, binary, oracle):
     # try_compile scratch directories and generated test targets carry random
     # names (mkdtemp / cmSystemTools::RandomNumber).
     text = re.sub(r"TryCompile-[0-9A-Za-z]+", "TryCompile-<RAND>", text)
+    # A long command's script holds absolute paths, and so does its hash.
+    text = re.sub(r"(?m)^(  COMMAND = /bin/sh \S+\.sh) [0-9a-f]{16}$", r"\1 <HASH>", text)
     text = re.sub(r"cmTC_[0-9a-f]+", "cmTC_<RAND>", text)
     # Configure-log compiler output mentions gcc/nvcc temporary files.
     text = re.sub(r"/tmp/cc[A-Za-z0-9]{6}\.", "/tmp/cc<TMP>.", text)
@@ -163,25 +167,6 @@ def gather(build_dir):
                 or name.startswith(("cmake_pch", "unity_", ".kateproject", "copy_idb_pdb_")) or rel.startswith(".settings/")):
             files[rel] = path.read_text(errors="replace")
     return files
-
-
-def sort_fileapi_dependencies(text):
-    """Sort the objects of a codemodel target's top-level "dependencies"
-    array by id.  cmFileAPICodemodel reports GetTargetDirectDepends, a
-    cmTargetDependSet ordered by cmGeneratorTarget pointer value (see
-    sort_makefile2_target_depends), so Kitware's own CMake changes that order
-    between runs.  Each object keeps its backtrace and the layout stays
-    byte-compared."""
-    m = re.search(r'\n\t"dependencies" : \n\t\[\n(.*?)\n\t\]', text, re.S)
-    if not m:
-        return text
-    objects = re.split(r"(?<=\n\t\t\}),\n(?=\t\t\{)", m.group(1))
-
-    def key(obj):
-        found = re.search(r'"id" : "([^"]*)"', obj)
-        return found.group(1) if found else obj
-
-    return text[:m.start(1)] + ",\n".join(sorted(objects, key=key)) + text[m.end(1):]
 
 
 def sort_makefile2_target_depends(text):
@@ -315,8 +300,10 @@ def xcode_tree_file(key):
 
 
 def produced_files(build):
-    return "\n".join(sorted(p.relative_to(build).as_posix() for p in build.rglob("*")
-                             if p.is_file() and "CMakeFiles" not in p.parts and not p.name.startswith(".ninja")))
+    files = (p.relative_to(build) for p in build.rglob("*")
+             if p.is_file() and "CMakeFiles" not in p.parts and not p.name.startswith(".ninja"))
+    # The names of the file API replies contain a hash of their contents.
+    return "\n".join(sorted(p.as_posix() for p in files if p.parts[:2] != (".cmake", "api")))
 
 
 def build_invocation(generator, build, target="", config="", verbose=False):
@@ -388,6 +375,9 @@ def touch_rebuild_path(path, coarse_mtime=False):
         # newer than prior build products, and advance again afterwards so
         # products remade by the next build are strictly newer than the input.
         wait_next_second()
+    else:
+        # Get past the clock tick in which the previous build ended.
+        time.sleep(0.02)
     path.touch()
     if coarse_mtime:
         wait_next_second()
@@ -452,10 +442,13 @@ def run_side(binary, case, work, oracle, *, configure_only=False):
     }
     # fileapi.txt lists file-API query kinds (e.g. codemodel-v2) to request.
     fileapi_file = case / "fileapi.txt"
-    if fileapi_file.exists():
+    kinds = fileapi_file.read_text().split() if fileapi_file.exists() else []
+    if FILE_API and not kinds:
+        kinds = ["codemodel-v2", "cache-v2", "cmakeFiles-v1", "toolchains-v1"]
+    if kinds:
         query = build / ".cmake/api/v1/query"
         query.mkdir(parents=True)
-        for kind in fileapi_file.read_text().split():
+        for kind in kinds:
             (query / kind).touch()
     generator_file = case / "generator.txt"
     cli_generator = getattr(run_side, "generator", None)
@@ -521,7 +514,7 @@ def run_side(binary, case, work, oracle, *, configure_only=False):
             # hashed references between reply objects are hidden.
             text = path.read_text()
             if key.startswith("target-"):
-                text = sort_fileapi_dependencies(text)
+                text = canonical_fileapi_target(text) if FILE_API else sort_fileapi_dependencies(text)
             result[f"fileapi:{key}"] = re.sub(r'"jsonFile" ?: "[^"]*"', '"jsonFile" : "<HASH>"', text)
     if not configure_only and (case / "build.txt").exists() and proc.returncode == 0:
         b = run_build(generator, build, env, work)
@@ -568,8 +561,12 @@ def main():
                         help="generator for cases without generator.txt (default: Ninja)")
     parser.add_argument("-j", type=int, default=4)
     parser.add_argument("-v", action="store_true")
+    parser.add_argument("--file-api", action="store_true",
+                        help="request the file API's replies from every case")
     parser.add_argument("cases", nargs="*")
     args = parser.parse_args()
+    global FILE_API
+    FILE_API = args.file_api
     oracle = args.oracle.absolute()
     # Stage the candidate as <prefix>/bin/cmake (with the oracle's ctest and
     # cpack beside it) so tool paths normalize identically on both sides.

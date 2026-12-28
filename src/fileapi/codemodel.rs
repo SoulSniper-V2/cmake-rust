@@ -1,6 +1,8 @@
 //! `cmFileAPICodemodel.cxx`: the codemodel-v2 object kind.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
 
 use md5::Digest as Md5Digest;
 use sha3::Digest;
@@ -9,6 +11,10 @@ use super::{FileApi, JsonExt, jarr, jobj, jstr, juint};
 use crate::commands::string::json::Json;
 use crate::generator::ctx::GenCtx;
 use crate::generator::install::{generates_for_config, genex_at};
+use crate::generator::source_groups::{GroupNode, find_source_group, source_groups};
+use crate::generator::visualstudio::generate::{
+    ProvidedTarget, depends_on_check, provided_targets,
+};
 use crate::generator::{flags, link, pch, target as gt};
 use crate::install_model::{CopyKind, InstallAction};
 use crate::interp::Interp;
@@ -115,9 +121,13 @@ fn jbt(graph: &mut BtGraph, object: &mut Json, frames: &[Frame]) {
     }
 }
 
-/// `TargetId`: name + "::@" + sha3_256(rel binary dir)[..20].
 fn target_id(top_build: &str, interp: &Interp, target: &Target) -> String {
-    let binary = &interp.makefiles[target.makefile].binary_dir;
+    named_target_id(top_build, interp, &target.name, target.makefile)
+}
+
+/// `TargetId`: name + "::@" + sha3_256(rel binary dir)[..20].
+fn named_target_id(top_build: &str, interp: &Interp, name: &str, makefile: usize) -> String {
+    let binary = &interp.makefiles[makefile].binary_dir;
     let path = relative_if_under(top_build, binary);
     let mut hasher = sha3::Sha3_256::new();
     hasher.update(path.as_bytes());
@@ -127,7 +137,7 @@ fn target_id(top_build: &str, interp: &Interp, target: &Target) -> String {
         .map(|b| format!("{b:02x}"))
         .collect::<String>()[..20]
         .to_owned();
-    format!("{}::@{hash}", target.name)
+    format!("{name}::@{hash}")
 }
 
 fn fragment(graph: &mut BtGraph, value: &str, bt: &[Frame], role: Option<&str>) -> Json {
@@ -180,6 +190,8 @@ pub(super) struct Codemodel<'a, 'i> {
     projects: Vec<ProjectData>,
     target_index: HashMap<usize, u32>,
     target_ids: HashMap<usize, String>,
+    /// The source groups of a directory.
+    source_groups: RefCell<HashMap<usize, Rc<Vec<GroupNode>>>>,
 }
 
 impl<'a, 'i> Codemodel<'a, 'i> {
@@ -280,7 +292,14 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             })
             .collect();
         targets.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut provided = provided_targets(self.ctx);
+        provided.sort_by_key(|target| target.name);
+        let mut provided = provided.into_iter().peekable();
         for target in targets {
+            while let Some(extra) = provided.next_if(|extra| extra.name < target.name.as_str()) {
+                let entry = self.dump_provided_index(&extra, result_index(&result));
+                result.push(entry);
+            }
             let ti = result_index(&result);
             self.target_index.insert(target as *const _ as usize, ti);
             self.target_ids.insert(
@@ -290,21 +309,43 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             let entry = self.dump_target_index(target, ti);
             result.push(entry);
         }
+        for extra in provided {
+            let entry = self.dump_provided_index(&extra, result_index(&result));
+            result.push(entry);
+        }
         result
     }
 
     fn dump_target_index(&mut self, target: &Target, ti: u32) -> Json {
-        let mut prefix = format!("target-{}", target.name);
+        let object = self.dump_target(target);
+        let id = self.target_ids[&(target as *const _ as usize)].clone();
+        self.index_entry(&object, &target.name, &id, target.makefile, ti)
+    }
+
+    fn dump_provided_index(&mut self, target: &ProvidedTarget, ti: u32) -> Json {
+        let object = self.dump_provided_target(target);
+        let id = self.provided_id(target.name, target.makefile);
+        self.index_entry(&object, target.name, &id, target.makefile, ti)
+    }
+
+    fn index_entry(
+        &mut self,
+        object: &Json,
+        name: &str,
+        id: &str,
+        makefile: usize,
+        ti: u32,
+    ) -> Json {
+        let mut prefix = format!("target-{name}");
         if !self.config.is_empty() {
             prefix += &format!("-{}", self.config);
         }
-        let object = self.dump_target(target);
-        let file = self.api.write_json_file(&object, &prefix, false);
+        let file = self.api.write_json_file(object, &prefix, false);
         let mut entry = jobj();
         entry.set("jsonFile", jstr(file));
-        entry.set("name", jstr(&target.name));
-        entry.set("id", jstr(&self.target_ids[&(target as *const _ as usize)]));
-        let di = self.dir_index[&target.makefile];
+        entry.set("name", jstr(name));
+        entry.set("id", jstr(id));
+        let di = self.dir_index[&makefile];
         entry.set("directoryIndex", juint(di as u64));
         let pi = self.dirs[di as usize].project_index;
         entry.set("projectIndex", juint(pi as u64));
@@ -756,16 +797,12 @@ impl<'a, 'i> Codemodel<'a, 'i> {
     // -----------------------------------------------------------------
     // Target object (Target::Dump).
 
-    fn dump_target(&mut self, target: &Target) -> Json {
-        let mut graph = BtGraph {
-            top_source: self.top_source.clone(),
-            ..Default::default()
-        };
-        let mut t = jobj();
-        t.set("name", jstr(&target.name));
-        t.set("type", jstr(type_name(target.kind)));
-        t.set("id", jstr(self.id_of(target)));
-        let m = &self.ctx.interp.makefiles[target.makefile];
+    fn provided_id(&self, name: &str, makefile: usize) -> String {
+        named_target_id(&self.top_build, self.ctx.interp, name, makefile)
+    }
+
+    fn dump_paths(&self, makefile: usize) -> Json {
+        let m = &self.ctx.interp.makefiles[makefile];
         let mut paths = jobj();
         paths.set(
             "source",
@@ -775,7 +812,82 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             "build",
             jstr(relative_if_under(&self.top_build, &m.binary_dir)),
         );
-        t.set("paths", paths);
+        paths
+    }
+
+    /// `ALL_BUILD` or `ZERO_CHECK`, which only the generator knows.
+    fn dump_provided_target(&self, target: &ProvidedTarget) -> Json {
+        let mut graph = BtGraph {
+            top_source: self.top_source.clone(),
+            ..Default::default()
+        };
+        let mut t = jobj();
+        t.set("name", jstr(target.name));
+        t.set("type", jstr(type_name(TargetKind::Utility)));
+        t.set("id", jstr(self.provided_id(target.name, target.makefile)));
+        t.set("paths", self.dump_paths(target.makefile));
+        t.set("isGeneratorProvided", Json::Bool(true));
+        let makefile = &self.ctx.interp.makefiles[target.makefile];
+        let list_file = match makefile.list_files.first() {
+            Some(file) => file.clone(),
+            None => format!("{}/CMakeLists.txt", makefile.source_dir),
+        };
+        let backtrace = [Frame::directory(
+            std::rc::Rc::from(list_file.as_str()),
+            target.makefile,
+        )];
+        jbt(&mut graph, &mut t, &backtrace);
+        if target.name == "ALL_BUILD" {
+            let ids = target.depends.iter().map(|depend| self.id_of(depend));
+            let check = provided_targets(self.ctx)
+                .iter()
+                .any(|target| target.name == "ZERO_CHECK")
+                .then(|| self.provided_id("ZERO_CHECK", 0));
+            let depends: Vec<Json> = ids
+                .chain(check)
+                .map(|id| {
+                    let mut depend = jobj();
+                    depend.set("id", jstr(id));
+                    depend
+                })
+                .collect();
+            if !depends.is_empty() {
+                t.set("dependencies", Json::Array(depends));
+            }
+        }
+        let mut sources = jarr();
+        if let Some(rule) = &target.rule_file {
+            let mut source = jobj();
+            source.set("path", jstr(relative_if_under(&self.top_source, rule)));
+            source.set("isGenerated", Json::Bool(true));
+            source.set("sourceGroupIndex", juint(0));
+            jbt(&mut graph, &mut source, &backtrace);
+            sources.push(source);
+            let mut group = jobj();
+            group.set("name", jstr("CMake Rules"));
+            group.set("sourceIndexes", Json::Array(vec![juint(0)]));
+            t.set("sourceGroups", Json::Array(vec![group]));
+        }
+        t.set("sources", sources);
+        if let Some(name) = &target.folder {
+            let mut folder = jobj();
+            folder.set("name", jstr(name));
+            t.set("folder", folder);
+        }
+        t.set("backtraceGraph", graph.dump());
+        t
+    }
+
+    fn dump_target(&mut self, target: &Target) -> Json {
+        let mut graph = BtGraph {
+            top_source: self.top_source.clone(),
+            ..Default::default()
+        };
+        let mut t = jobj();
+        t.set("name", jstr(&target.name));
+        t.set("type", jstr(type_name(target.kind)));
+        t.set("id", jstr(self.id_of(target)));
+        t.set("paths", self.dump_paths(target.makefile));
         if target.generator_provided {
             t.set("isGeneratorProvided", Json::Bool(true));
         }
@@ -829,7 +941,14 @@ impl<'a, 'i> Codemodel<'a, 'i> {
                 t.set("launchers", launchers);
             }
         }
-        if let Some(wd) = target.props.get("DEBUGGER_WORKING_DIRECTORY") {
+        let own_directory = match self.ctx.interp.get_def("CMAKE_GENERATOR") {
+            Some("Xcode") => target.props.get("XCODE_SCHEME_WORKING_DIRECTORY"),
+            Some(name) if name.starts_with("Visual Studio ") => {
+                target.props.get("VS_DEBUGGER_WORKING_DIRECTORY")
+            }
+            _ => None,
+        };
+        if let Some(wd) = own_directory.or_else(|| target.props.get("DEBUGGER_WORKING_DIRECTORY")) {
             let mut debugger = jobj();
             debugger.set("workingDirectory", jstr(wd));
             t.set("debugger", debugger);
@@ -859,6 +978,12 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         let mut groups: Vec<(String, Vec<u32>)> = Vec::new();
         let mut compile_groups: Vec<(CompileData, Vec<u32>)> = Vec::new();
         let mut out_sources = jarr();
+        let source_groups = self
+            .source_groups
+            .borrow_mut()
+            .entry(target.makefile)
+            .or_insert_with(|| Rc::new(source_groups(self.ctx, target.makefile)))
+            .clone();
         for (si, source) in sources.iter().enumerate() {
             out_sources.push(self.dump_source(
                 &mut graph,
@@ -866,6 +991,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
                 source,
                 si as u32,
                 &fsdb,
+                &source_groups,
                 &mut groups,
                 &mut compile_groups,
                 &lang_data,
@@ -991,6 +1117,15 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         }
     }
 
+    /// Evaluates a source file's property for output, where objects are in
+    /// the directory of the configuration.
+    fn genex(&self, text: &str, target: Option<&Target>, language: Option<&str>) -> String {
+        let dir = target.map_or(0, |target| target.makefile);
+        let key = target.map(|target| self.ctx.target_key(target));
+        self.ctx
+            .genex_full(text, dir, key.as_deref(), language, false, &[])
+    }
+
     /// Per-source CompileData (`Target::BuildCompileData`).
     fn source_compile_data(
         &self,
@@ -1006,7 +1141,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         };
         let prop = |name: &str| gt::source_prop(self.ctx, mf, &source.path, name);
         if let Some(flags_raw) = prop("COMPILE_FLAGS") {
-            let evaluated = self.ctx.genex(&flags_raw, Some(target), Some(lang));
+            let evaluated = self.genex(&flags_raw, Some(target), Some(lang));
             data.flags.push((evaluated, Vec::new()));
         }
         // cmSourceFile::GetCompileOptions: one fragment per backtraced entry,
@@ -1014,7 +1149,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         for (options, bt) in gt::source_prop_entries(self.ctx, mf, &source.path, "COMPILE_OPTIONS")
         {
             let mut tmp = String::new();
-            for option in expand_list(&self.ctx.genex(&options, Some(target), Some(lang)), false) {
+            for option in expand_list(&self.genex(&options, Some(target), Some(lang)), false) {
                 crate::generator::flags::append(&mut tmp, &flags::shell_flag(&option));
             }
             graph.add(&bt);
@@ -1037,7 +1172,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
                     }
                     None => pch::pch_use_options(self.ctx, target, &self.config, lang, ""),
                 };
-                let evaluated = self.ctx.genex(&options, Some(target), Some(lang));
+                let evaluated = self.genex(&options, Some(target), Some(lang));
                 let mut tmp = String::new();
                 for option in expand_list(&evaluated, false) {
                     crate::generator::flags::append(&mut tmp, &flags::shell_flag(&option));
@@ -1054,7 +1189,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             gt::source_prop_entries(self.ctx, mf, &source.path, "INCLUDE_DIRECTORIES")
         {
             let mut unique = std::collections::HashSet::new();
-            for dir in expand_list(&self.ctx.genex(&includes, Some(target), Some(lang)), false) {
+            for dir in expand_list(&self.genex(&includes, Some(target), Some(lang)), false) {
                 let dir = if crate::util::is_off(&dir) {
                     dir
                 } else {
@@ -1079,7 +1214,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         for (defines, bt) in
             gt::source_prop_entries(self.ctx, mf, &source.path, "COMPILE_DEFINITIONS")
         {
-            for define in expand_list(&self.ctx.genex(&defines, Some(target), Some(lang)), false) {
+            for define in expand_list(&self.genex(&defines, Some(target), Some(lang)), false) {
                 if !flags::check_definition(&define) {
                     continue;
                 }
@@ -1098,7 +1233,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         let config_prop = format!("COMPILE_DEFINITIONS_{}", self.config.to_ascii_uppercase());
         let mut config_file_defines = BTreeSet::new();
         if let Some(defines) = prop(&config_prop) {
-            for define in expand_list(&self.ctx.genex(&defines, Some(target), Some(lang)), false) {
+            for define in expand_list(&self.genex(&defines, Some(target), Some(lang)), false) {
                 if !flags::check_definition(&define) {
                     continue;
                 }
@@ -1218,6 +1353,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         source: &gt::SourceInfo,
         si: u32,
         fsdb: &BTreeMap<String, u32>,
+        source_groups: &[GroupNode],
         groups: &mut Vec<(String, Vec<u32>)>,
         compile_groups: &mut Vec<(CompileData, Vec<u32>)>,
         _lang_data: &BTreeMap<String, CompileData>,
@@ -1236,34 +1372,22 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         }
         // cmMakefile::AddTargetObject files the object in the reserved
         // "Object Libraries" group, which wins over the "Object Files" regex.
-        let group_name = if source.object_library.is_some() {
-            Some("Object Libraries".to_owned())
-        } else if let Some(name) = self.explicit_source_group(target, &source.path) {
-            Some(name)
+        let name = if source.object_library.is_some() {
+            "Object Libraries".to_owned()
         } else {
-            // addFileSetEntry files HEADERS set members in "Header Files"
-            // unless an explicit source_group() assignment claimed them.
-            let headers = fsdb
-                .get(&source.path)
-                .and_then(|i| target.file_sets.iter().nth(*i as usize))
-                .is_some_and(|(_, set)| set.kind == "HEADERS");
-            if headers {
-                Some("Header Files".to_owned())
-            } else {
-                self.source_group(target, &source.path)
-            }
+            find_source_group(source_groups, &source.path)
+                .full_name
+                .clone()
         };
-        if let Some(name) = group_name {
-            let pos = groups
-                .iter()
-                .position(|(n, _)| *n == name)
-                .unwrap_or_else(|| {
-                    groups.push((name.clone(), Vec::new()));
-                    groups.len() - 1
-                });
-            groups[pos].1.push(si);
-            s.set("sourceGroupIndex", juint(pos as u64));
-        }
+        let pos = groups
+            .iter()
+            .position(|(n, _)| *n == name)
+            .unwrap_or_else(|| {
+                groups.push((name, Vec::new()));
+                groups.len() - 1
+            });
+        groups[pos].1.push(si);
+        s.set("sourceGroupIndex", juint(pos as u64));
         if matches!(
             source.kind,
             gt::SourceKind::ObjectSource | gt::SourceKind::CxxModuleSource
@@ -1281,72 +1405,6 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             s.set("compileGroupIndex", juint(pos as u64));
         }
         s
-    }
-
-    /// The explicit-file pass of `cmMakefile::FindSourceGroup`
-    /// (`MatchChildrenFiles`): a `source_group()`-assigned group for `path`.
-    fn explicit_source_group(&self, target: &Target, path: &str) -> Option<String> {
-        let groups = self.ctx.interp.ext.source_groups.get(&target.makefile);
-        let mut named: Vec<(&String, &crate::state::SourceGroup)> =
-            groups.map(|g| g.iter().collect()).unwrap_or_default();
-        named.sort_by_key(|(_, group)| group.seq);
-        for (name, group) in named.iter().rev() {
-            if group.files.contains(path)
-                || group.files.iter().any(|f| path.ends_with(&format!("/{f}")))
-            {
-                return Some((*name).clone());
-            }
-        }
-        None
-    }
-
-    /// `cmMakefile::FindSourceGroup`.
-    fn source_group(&self, target: &Target, path: &str) -> Option<String> {
-        let groups = self.ctx.interp.ext.source_groups.get(&target.makefile);
-        let mut named: Vec<(&String, &crate::state::SourceGroup)> =
-            groups.map(|g| g.iter().collect()).unwrap_or_default();
-        named.sort_by_key(|(_, group)| group.seq);
-        // Check explicit file lists first (reverse order), then regexes.
-        if let Some(name) = self.explicit_source_group(target, path) {
-            return Some(name);
-        }
-        let check = |name: &str, regex: &str| -> Option<String> {
-            crate::cmregex::Regex::new(regex)
-                .ok()
-                .and_then(|r| r.find(path).map(|_| name.to_owned()))
-        };
-        for (name, group) in named.iter().rev() {
-            if let Some(regex) = &group.regex
-                && let Some(found) = check(name, regex)
-            {
-                return Some(found);
-            }
-        }
-        let _ = &mut named;
-        // cmMakefile's default groups, in constructor order; FindSourceGroup
-        // scans them in reverse.
-        const DEFAULTS: &[(&str, &str)] = &[
-            ("Object Libraries", "^MATCH_NO_SOURCES$"),
-            ("Object Files", "\\.(lo|o|obj)$"),
-            (
-                "Resources",
-                "\\.(pdf|plist|png|jpeg|jpg|storyboard|xcassets)$",
-            ),
-            ("CMake Rules", "\\.rule$"),
-            ("Precompile Header File", "cmake_pch(_[^.]+)?\\.(h|hxx)$"),
-            ("Header Files", "\\.(h|hh|h\\+\\+|hm|hpp|hxx|in|txx|inl)$"),
-            (
-                "Source Files",
-                "\\.(C|F|M|c|c\\+\\+|cc|cpp|mpp|cxx|ixx|cppm|ccm|cxxm|c\\+\\+m|cu|f|f90|for|fpp|ftn|m|mm|rc|def|r|odl|idl|hpj|bat)$",
-            ),
-            ("", ".*"),
-        ];
-        for (name, regex) in DEFAULTS {
-            if let Some(found) = check(name, regex) {
-                return Some(found);
-            }
-        }
-        None
     }
 
     fn dump_compile_data(&self, graph: &mut BtGraph, data: &CompileData) -> Json {
@@ -1446,13 +1504,10 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             if !bts.is_empty() {
                 let mut bt_nodes = jarr();
                 for frames in bts {
-                    if let Some(index) = graph.add(frames) {
-                        bt_nodes.push(juint(index as u64));
-                    }
+                    // JBTIndex: no backtrace is the largest index.
+                    bt_nodes.push(juint(graph.add(frames).unwrap_or(u32::MAX).into()));
                 }
-                if !bt_nodes.is_empty_container() {
-                    standard.set("backtraces", bt_nodes);
-                }
+                standard.set("backtraces", bt_nodes);
             }
             out.set("languageStandard", standard);
         }
@@ -1577,20 +1632,7 @@ impl<'a, 'i> Codemodel<'a, 'i> {
             out.push(fragment(graph, value.trim(), bt, Some("flags")));
         }
         if target.kind != TargetKind::StaticLibrary {
-            // `gg->CreateLinkLineComputer(lg, ...)`: the Ninja generators
-            // use cmNinjaLinkLineComputer (paths relative to the top build
-            // directory); every other generator the base cmLinkLineComputer
-            // relative to the target's own directory.
-            let ninja = self
-                .ctx
-                .interp
-                .get_def("CMAKE_GENERATOR")
-                .is_some_and(|generator| generator.starts_with("Ninja"));
-            let line = if ninja {
-                link::link_line(self.ctx, target, &self.config, language)
-            } else {
-                link::base_link_line(self.ctx, target, &self.config, language)
-            };
+            let line = link::codemodel_link_line(self.ctx, target, &self.config, language);
             let framework_path = line.framework_path.trim();
             if !framework_path.is_empty() {
                 out.push(fragment(graph, framework_path, &[], Some("frameworkPath")));
@@ -1625,6 +1667,11 @@ impl<'a, 'i> Codemodel<'a, 'i> {
                 jstr(self.id_of(&self.ctx.interp.ext.targets[&depend.key])),
             );
             jbt(graph, &mut dep, &depend.backtrace);
+            out.push(dep);
+        }
+        if depends_on_check(self.ctx, target) {
+            let mut dep = jobj();
+            dep.set("id", jstr(self.provided_id("ZERO_CHECK", 0)));
             out.push(dep);
         }
         out
@@ -1684,22 +1731,42 @@ impl<'a, 'i> Codemodel<'a, 'i> {
         let _ = &mut path;
         install.set("prefix", prefix);
         let mut destinations = jarr();
-        for rule in self.ctx.interp.ext.install.rules.values().flatten() {
-            if let InstallAction::Target { name, .. } = &rule.action
-                && name == &target.name
-            {
-                let mut dest = jobj();
-                dest.set(
-                    "path",
-                    jstr(genex_at(
-                        self.ctx,
-                        target.makefile,
-                        &rule.options.destination,
-                    )),
-                );
-                jbt(graph, &mut dest, &rule.backtrace);
-                destinations.push(dest);
+        let mut rules: Vec<_> = self
+            .ctx
+            .interp
+            .ext
+            .install
+            .rules
+            .values()
+            .flatten()
+            .filter_map(|rule| match &rule.action {
+                InstallAction::Target { name, implib, .. } if name == &target.name => {
+                    Some((rule, *implib))
+                }
+                _ => None,
+            })
+            .collect();
+        if target.kind == TargetKind::Executable {
+            // install() makes the rule of an executable's import library after
+            // that of the program, though it is run first.
+            for index in 1..rules.len() {
+                if rules[index - 1].1 && !rules[index].1 {
+                    rules.swap(index - 1, index);
+                }
             }
+        }
+        for (rule, _) in rules {
+            let mut dest = jobj();
+            dest.set(
+                "path",
+                jstr(genex_at(
+                    self.ctx,
+                    target.makefile,
+                    &rule.options.destination,
+                )),
+            );
+            jbt(graph, &mut dest, &rule.backtrace);
+            destinations.push(dest);
         }
         install.set("destinations", destinations);
         install
@@ -1845,11 +1912,42 @@ fn merge_compile_data(
     merged
 }
 
+/// `cmGeneratorTarget::GetLanguageStandardProperty`: a language without a
+/// standard of its own takes the one of the language it is paired with
+/// (`cmLocalGenerator::ComputeTargetCompileFeatures`).
+fn language_standard(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    lang: &str,
+) -> Option<(String, Vec<Vec<Frame>>)> {
+    let own = own_language_standard(ctx, target, config, lang);
+    let paired = match lang {
+        "OBJC" => "C",
+        "OBJCXX" | "CUDA" | "HIP" => "CXX",
+        _ => return own,
+    };
+    if own.is_some()
+        || target.props.get(&format!("{lang}_STANDARD")).is_some()
+        || !flags::features_computed(ctx, target, config)
+    {
+        return own;
+    }
+    let mut standard = own_language_standard(ctx, target, config, paired).or_else(|| {
+        let name = format!("CMAKE_{paired}_STANDARD_DEFAULT");
+        Some((ctx.var(target.makefile, &name)?, vec![Vec::new()]))
+    })?;
+    if lang == "CUDA" && standard.0 == "98" {
+        "03".clone_into(&mut standard.0);
+    }
+    (!standard.0.is_empty()).then_some(standard)
+}
+
 /// `cmGeneratorTarget::GetLanguageStandardProperty`: the feature-derived
 /// `LanguageStandardMap` entry (whose backtraces accumulate one entry per
 /// compile feature that set or maintained the required standard), falling
 /// back to the target's `<LANG>_STANDARD` LanguageStandardProperties entry.
-fn language_standard(
+fn own_language_standard(
     ctx: &GenCtx,
     target: &Target,
     config: &str,
@@ -2026,6 +2124,7 @@ pub(super) fn build(api: &mut FileApi, interp: &Interp) -> Json {
             projects: Vec::new(),
             target_index: HashMap::new(),
             target_ids: HashMap::new(),
+            source_groups: RefCell::default(),
         };
         let dumped = model.dump();
         if let Some(Json::Array(mut one)) = dumped.get("configurations").cloned() {

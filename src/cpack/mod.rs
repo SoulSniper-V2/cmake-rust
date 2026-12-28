@@ -1025,7 +1025,7 @@ impl Generator {
         let top =
             option(interp, "CPACK_TOPLEVEL_DIRECTORY").unwrap_or_else(|| self.toplevel.clone());
         let tmp = format!("{top}/InstallOutput.log");
-        let _ = fs::write(
+        let _ = crate::platform::write_text(
             &tmp,
             format!("# Run command: {command}\n# Output:\n{output}\n"),
         );
@@ -1379,7 +1379,7 @@ impl Generator {
         let top =
             option(interp, "CPACK_TOPLEVEL_DIRECTORY").unwrap_or_else(|| self.toplevel.clone());
         let tmp = format!("{top}/PreinstallOutput.log");
-        let _ = fs::write(
+        let _ = crate::platform::write_text(
             &tmp,
             format!(
                 "# Run command: {display}\n# Directory: {install_directory}\n# Output:\n{text}\n"
@@ -1702,7 +1702,7 @@ impl Generator {
             log.error(&format!("Cannot create checksum file: {hash_file}"));
             return false;
         };
-        if fs::write(&hash_file, format!("{hash}  {filename}\n")).is_err() {
+        if crate::platform::write_text(&hash_file, format!("{hash}  {filename}\n")).is_err() {
             log.error(&format!("Cannot create checksum file: {hash_file}"));
             return false;
         }
@@ -1898,7 +1898,7 @@ fn documentation(args: &[String]) -> Option<i32> {
                 print!("\n\n");
             }
             print!("{out}");
-        } else if std::fs::write(&item.filename, out).is_err() {
+        } else if crate::platform::write_text(&item.filename, out).is_err() {
             result = false;
         }
         result &= ok;

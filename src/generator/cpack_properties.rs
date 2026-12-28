@@ -77,7 +77,7 @@ pub fn generate(ctx: &GenCtx) {
             text.push_str(&file_lines(ctx, filename, properties, ""));
         }
     }
-    if let Err(error) = std::fs::write(&path, text) {
+    if let Err(error) = crate::platform::write_text(&path, text) {
         ctx.error(
             Vec::new(),
             format!("Could not write CPack properties file.\n{error}"),

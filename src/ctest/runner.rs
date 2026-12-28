@@ -87,7 +87,7 @@ impl CostFile {
             let _ = writeln!(text, "{name}");
         }
         let temp = path.with_extension("txt.tmp");
-        if std::fs::write(&temp, text).is_ok() {
+        if crate::platform::write_text(&temp, text).is_ok() {
             let _ = std::fs::rename(&temp, path);
         }
     }
@@ -982,7 +982,7 @@ pub(super) fn summarize(
         log.output(&format!(
             "\nThe following tests did not run:\n{disabled_text}"
         ));
-        let _ = std::fs::write(temporary.join("LastTestsDisabled.log"), disabled_log);
+        let _ = crate::platform::write_text(temporary.join("LastTestsDisabled.log"), disabled_log);
     }
     if !failed_log.is_empty() {
         log.output(&format!("\nThe following tests FAILED:\n{failed_text}"));
@@ -991,7 +991,7 @@ pub(super) fn summarize(
         } else {
             format!("LastTestsFailed_{}.log", options.dashboard_tag)
         };
-        let _ = std::fs::write(temporary.join(name), failed_log);
+        let _ = crate::platform::write_text(temporary.join(name), failed_log);
     }
     failed == 0
 }

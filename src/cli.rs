@@ -2110,7 +2110,7 @@ fn check_stamp_file_up_to_date(cwd: &str, displayed: &str) -> bool {
             return false;
         }
     }
-    if std::fs::write(
+    if crate::platform::write_text(
         &stamp,
         "# CMake generation timestamp file for this directory.\n",
     )

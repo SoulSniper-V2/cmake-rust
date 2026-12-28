@@ -27,7 +27,7 @@ pub(crate) fn encoded_byte(ch: char) -> Option<u8> {
     let code = ch as u32;
     (BYTE_CHAR_FIRST..=BYTE_CHAR_LAST)
         .contains(&code)
-        .then_some((code - BYTE_CHAR_BASE) as u8)
+        .then(|| (code - BYTE_CHAR_BASE) as u8)
 }
 
 /// Decode external bytes into CMake's internal string representation.

@@ -250,12 +250,16 @@ fn apply(interp: &mut Interp, caches: &mut Caches, key: &str, changes: Changes) 
     for (path, _) in &changes.add_sources {
         crate::commands::target::get_or_create_source(interp, dir, path);
     }
+    // The rule that copies a reused compiler PDB comes before the PCH header.
+    for (config, language, reuse_name, extensions) in &changes.pch_pdb_copies {
+        copy_pch_compile_pdb(interp, key, config, language, reuse_name, extensions);
+    }
     let target = interp.ext.targets.get_mut(key).expect("target");
     for (name, value, as_string) in changes.target_appends {
         target.props.append(&name, &value, as_string);
     }
     target.unity_batched.extend(changes.unity_batched);
-    let sources_added = !changes.add_sources.is_empty();
+    let sources_added = !changes.add_sources.is_empty() || !changes.pch_pdb_copies.is_empty();
     for (path, before) in changes.add_sources {
         // cmTarget::AddSource: only if no entry already names the file.
         // The generator target's AddSource inserts unconditionally, so a
@@ -290,9 +294,6 @@ fn apply(interp: &mut Interp, caches: &mut Caches, key: &str, changes: Changes) 
         with_shared_caches(interp, caches, |ctx| {
             gt::clear_sources_cache(ctx, &ctx.interp.ext.targets[key]);
         });
-    }
-    for (config, language, reuse_name, extensions) in &changes.pch_pdb_copies {
-        copy_pch_compile_pdb(interp, key, config, language, reuse_name, extensions);
     }
     if changes.pch_object_outputs.is_empty() {
         return;
@@ -895,7 +896,10 @@ fn add_unity_build(ctx: &GenCtx, target: &Target) -> Changes {
                     &base,
                 );
             }
-            let _ = crate::fsutil::write_if_different(Path::new(name), &text);
+            let _ = crate::fsutil::write_if_different_bytes(
+                Path::new(name),
+                &super::makefile::encoded_makefile_bytes(ctx, &text),
+            );
             changes.add_sources.push((name.clone(), true));
             for (prop_name, value) in [
                 ("SKIP_UNITY_BUILD_INCLUSION", "ON"),

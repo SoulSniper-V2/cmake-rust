@@ -1590,7 +1590,11 @@ pub(crate) fn source_prop(
     }) {
         return value;
     }
-    if matches!(name, "GENERATED" | "EXTERNAL_OBJECT")
+    // cmMakefile::AddTargetObject marks only the sources it creates itself as
+    // generated.
+    if (name == "EXTERNAL_OBJECT"
+        || name == "GENERATED"
+            && crate::commands::target::find_known_source(ctx.interp, dir_index, path).is_none())
         && target_object_library(ctx, dir_index, path).is_some()
     {
         return Some("1".to_owned());

@@ -49,8 +49,8 @@ pub fn generate(
         normal.push(VsTarget::new(ctx, &target.name, Some(target), dir));
     }
 
-    let zero = (!ctx.is_per_config_false("CMAKE_SUPPRESS_REGENERATION"))
-        .then(|| VsTarget::new(ctx, "ZERO_CHECK", None, root_bin.clone()));
+    let zero =
+        has_check_target(ctx).then(|| VsTarget::new(ctx, "ZERO_CHECK", None, root_bin.clone()));
     // cmGlobalVisualStudioGenerator::AddExtraIDETargets gives the first
     // directory of every project an ALL_BUILD.
     let projects = crate::generator::ghs::project_map(ctx.interp);
@@ -282,6 +282,71 @@ pub fn generate(
         write_solution(ctx, &state, &configs, name, root_dir, &sln)?;
     }
     Ok(())
+}
+
+/// A target that the generator adds, as the File API describes it.
+pub(crate) struct ProvidedTarget<'a> {
+    pub name: &'static str,
+    /// The directory it is in.
+    pub makefile: usize,
+    /// The project's targets it depends on, besides `ZERO_CHECK`.
+    pub depends: Vec<&'a crate::state::Target>,
+    /// The file that stands for its custom command.
+    pub rule_file: Option<String>,
+    pub folder: Option<String>,
+}
+
+/// `ZERO_CHECK`, if CMake reruns on its own, and an `ALL_BUILD` for every
+/// project, in the order of their directories.
+pub(crate) fn provided_targets<'a>(ctx: &GenCtx<'a>) -> Vec<ProvidedTarget<'a>> {
+    if ctx.interp.ext.visual_studio.is_none() {
+        return Vec::new();
+    }
+    let folder = use_folder_property(ctx).then(|| predefined_targets_folder(ctx));
+    let mut provided: Vec<ProvidedTarget> = crate::generator::ghs::project_map(ctx.interp)
+        .values()
+        .map(|dirs| ProvidedTarget {
+            name: "ALL_BUILD",
+            makefile: dirs[0],
+            depends: ctx
+                .targets_in_order()
+                .into_iter()
+                .filter(|target| {
+                    target.kind != TargetKind::GlobalTarget
+                        && crate::generator::ninja::is_in_build_system(target)
+                        && dirs.contains(&target.makefile)
+                        && !target::is_excluded(ctx, dirs[0], target)
+                        && chain_ends(ctx, target).0
+                })
+                .collect(),
+            rule_file: None,
+            folder: folder.clone(),
+        })
+        .collect();
+    if has_check_target(ctx) {
+        let root = &ctx.interp.home_binary;
+        provided.push(ProvidedTarget {
+            name: "ZERO_CHECK",
+            makefile: 0,
+            depends: Vec::new(),
+            rule_file: Some(rule_path(
+                root,
+                &format!("{root}/CMakeFiles/generate.stamp"),
+            )),
+            folder,
+        });
+    }
+    provided.sort_by_key(|target| target.makefile);
+    provided
+}
+
+fn has_check_target(ctx: &GenCtx) -> bool {
+    !ctx.is_per_config_false("CMAKE_SUPPRESS_REGENERATION")
+}
+
+/// Whether the target depends on `ZERO_CHECK`.
+pub(crate) fn depends_on_check(ctx: &GenCtx, target: &crate::state::Target) -> bool {
+    ctx.interp.ext.visual_studio.is_some() && has_check_target(ctx) && chain_ends(ctx, target).1
 }
 
 /// `cmGlobalVisualStudioGenerator::GetStartupProjectName`.

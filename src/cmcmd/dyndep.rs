@@ -354,6 +354,18 @@ struct CxxObject {
     requires: Vec<CxxReq>,
 }
 
+impl CxxObject {
+    /// The primary output as the collation information spells it, with
+    /// forward slashes.
+    fn output_path(&self) -> String {
+        if cfg!(windows) {
+            self.primary.replace('\\', "/")
+        } else {
+            self.primary.clone()
+        }
+    }
+}
+
 /// `cmScanDepFormat_P1689_Parse` for a `.ddi` file.
 fn parse_p1689(path: &str) -> Result<CxxObject, String> {
     let ddi = read_json("cmake_ninja_dyndep", path)
@@ -902,7 +914,7 @@ fn write_dyndep_metadata(
     let mut public_source_requires: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for object in objects {
-        let output_path = &object.primary;
+        let output_path = &object.output_path();
         if let (Some(src), Some((db, lookup, _))) =
             (export.object_to_source.get(output_path), build_db.as_mut())
         {
@@ -1226,7 +1238,7 @@ fn collate_cxx(tdi: &Value, dd: &str, paths: &[&String], modmapfmt: &str) -> Res
         for p in &object.provides {
             let bmi_only = export
                 .object_to_file_set
-                .get(&object.primary)
+                .get(&object.output_path())
                 .is_some_and(|f| f.bmi_only);
             let mod_path = if bmi_only {
                 object.primary.clone()
@@ -1250,7 +1262,7 @@ fn collate_cxx(tdi: &Value, dd: &str, paths: &[&String], modmapfmt: &str) -> Res
                 json!({
                     "bmi": mod_path,
                     "is-private": cxx_is_private(
-                        export.object_to_file_set.get(&object.primary)),
+                        export.object_to_file_set.get(&object.output_path())),
                 }),
             );
         }

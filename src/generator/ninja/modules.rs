@@ -348,6 +348,8 @@ fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &
     };
     // `cmMakefile::AddSynthesizedTarget(INTERFACE_LIBRARY, name)`.
     let mut target = Target::new(name, crate::state::TargetKind::InterfaceLibrary, makefile);
+    let backtrace = GenCtx::new(interp).dir_backtrace(makefile);
+    target.backtrace = backtrace.clone();
     target.synthetic = true;
     target.template_name = Some(
         interp
@@ -408,7 +410,7 @@ fn synthesize_cxx_module_target(interp: &mut Interp, imported_key: &str, name: &
     target.insert_entry(
         "LINK_LIBRARIES",
         &format!("$<COMPILE_ONLY:{model}>"),
-        &[],
+        &backtrace,
         false,
     );
 
@@ -650,7 +652,7 @@ impl<'a> NinjaGenerator<'a> {
         let dyndep = self.ninja_path(&self.cxx_dyndep_path(target));
         obj.order_only_deps.push(dyndep.clone());
         obj.variables
-            .insert("dyndep".into(), dyndep_binding(&dyndep));
+            .insert("dyndep".into(), unconverted_path(&dyndep));
         let modmap_format = self
             .ctx
             .var_safe(target.makefile, "CMAKE_CXX_MODULE_MAP_FORMAT");
@@ -805,7 +807,7 @@ impl<'a> NinjaGenerator<'a> {
         build.order_only_deps.push(dyndep.clone());
         build
             .variables
-            .insert("dyndep".into(), dyndep_binding(&dyndep));
+            .insert("dyndep".into(), unconverted_path(&dyndep));
         let modmap_format = self
             .ctx
             .var_safe(target.makefile, "CMAKE_CXX_MODULE_MAP_FORMAT");
@@ -1086,7 +1088,7 @@ impl<'a> NinjaGenerator<'a> {
                         continue;
                     };
                     visited.insert(full.clone());
-                    let obj_path = if bmi_only {
+                    let obj_path = unconverted_path(&if bmi_only {
                         self.ninja_path(&self.cxx_bmi_path(target, source))
                     } else {
                         self.ninja_path(&format!(
@@ -1094,7 +1096,7 @@ impl<'a> NinjaGenerator<'a> {
                             self.object_dir(target),
                             source.object_name
                         ))
-                    };
+                    });
                     tdi_modules[obj_path] = json!({
                         "source": full,
                         "bmi-only": bmi_only,
@@ -1117,11 +1119,11 @@ impl<'a> NinjaGenerator<'a> {
             if !modules.need_dyndep_for_source(source) {
                 continue;
             }
-            let obj_path = self.ninja_path(&format!(
+            let obj_path = unconverted_path(&self.ninja_path(&format!(
                 "{}/{}",
                 self.object_dir(target),
                 source.object_name
-            ));
+            )));
             let _ = path;
             tdi_sources[obj_path] = json!({"source": source.path, "language": source.language});
         }
@@ -1324,9 +1326,9 @@ fn experimental_enabled_ctx_key(ctx: &GenCtx, target_key: &str, feature: &str) -
     experimental_enabled_ctx(ctx, dir, feature)
 }
 
-/// The `dyndep` binding of a build statement, which upstream writes without
-/// a conversion to Ninja's path format.
-pub(super) fn dyndep_binding(path: &str) -> String {
+/// A path that upstream writes without a conversion to Ninja's path format,
+/// such as the `dyndep` binding of a build statement.
+pub(super) fn unconverted_path(path: &str) -> String {
     if cfg!(windows) {
         path.replace('\\', "/")
     } else {

@@ -11,8 +11,7 @@ use std::rc::Rc;
 use super::options::{FlagTableEntry, Options, Tool, load_flag_table};
 use super::project::{
     CXX_USER_PROPS, MSBUILD_NAMESPACE, ProjectWriter, VsTarget, XML_START, add_filter_with_parents,
-    batch_script, condition, escape_comment, filter_groups, find_filter_group, in_directory,
-    shell_command_line,
+    batch_script, condition, escape_comment, in_directory, shell_command_line,
 };
 use super::xml::Elem;
 use super::{windows_slashes, write_if_different};
@@ -22,6 +21,7 @@ use crate::generator::custom;
 use crate::generator::flags;
 use crate::generator::module_support::{CxxSupportLevel, ModuleSupport};
 use crate::generator::pch;
+use crate::generator::source_groups::{find_source_group, source_groups};
 use crate::generator::target::{self, ArtifactType, SourceInfo, SourceKind};
 use crate::messages::MessageType;
 use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_VSIDE, escape_for_shell};
@@ -2267,7 +2267,7 @@ impl<'w, 'a> TargetGenerator<'w, 'a> {
     fn write_groups(&self) -> std::io::Result<()> {
         let writer = self.writer;
         let makefile = self.target.makefile;
-        let groups = filter_groups(writer.ctx, makefile);
+        let groups = source_groups(writer.ctx, makefile);
         let object_libraries: BTreeSet<&str> = self
             .sources
             .iter()
@@ -2278,7 +2278,7 @@ impl<'w, 'a> TargetGenerator<'w, 'a> {
             if object_libraries.contains(path) {
                 "Object Libraries".to_owned()
             } else {
-                find_filter_group(&groups, path).full_name.clone()
+                find_source_group(&groups, path).full_name.clone()
             }
         };
         let list_file = writer
@@ -2470,7 +2470,7 @@ impl<'a> ProjectWriter<'a> {
         // does not exist.
         if is_on_opt(source.props.get("__CMAKE_RULE")) && !std::path::Path::new(&path).exists() {
             std::fs::create_dir_all(filename_path(&path))?;
-            std::fs::write(&path, "# generated from CMake\n")?;
+            crate::platform::write_text(&path, "# generated from CMake\n")?;
             // ForceOld: a very old time prevents dependent rebuilds.
             let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(978_307_200);
             std::fs::File::options()

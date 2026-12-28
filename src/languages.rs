@@ -271,7 +271,13 @@ fn reject_in_visual_studio(interp: &mut Interp, languages: &[String]) -> bool {
 /// The part of these languages and the target system that the Visual Studio
 /// generators here cannot write projects for.
 fn missing_in_visual_studio(interp: &Interp, languages: &[String]) -> Option<String> {
-    interp.ext.visual_studio.as_ref()?;
+    // The generator's own state is made while its first language is enabled.
+    if !interp
+        .get_def("CMAKE_GENERATOR")?
+        .starts_with("Visual Studio ")
+    {
+        return None;
+    }
     let system = interp.get_def("CMAKE_SYSTEM_NAME").unwrap_or_default();
     if matches!(
         system,

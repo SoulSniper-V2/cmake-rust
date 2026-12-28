@@ -203,6 +203,52 @@ def canonical_target_reply(data: bytes) -> bytes:
     return json.dumps(obj, indent=1, sort_keys=True).encode()
 
 
+def sort_fileapi_dependencies(text):
+    """Sort the objects of a codemodel target's top-level "dependencies"
+    array by id.  cmFileAPICodemodel reports GetTargetDirectDepends, a
+    cmTargetDependSet ordered by cmGeneratorTarget pointer value (see
+    sort_makefile2_target_depends), so Kitware's own CMake changes that order
+    between runs.  Each object keeps its backtrace and the layout stays
+    byte-compared."""
+    m = re.search(r'\n\t"dependencies" : \n\t\[\n(.*?)\n\t\]', text, re.S)
+    if not m:
+        return text
+    objects = re.split(r"(?<=\n\t\t\}),\n(?=\t\t\{)", m.group(1))
+
+    def key(obj):
+        found = re.search(r'"id" : "([^"]*)"', obj)
+        return found.group(1) if found else obj
+
+    return text[:m.start(1)] + ",\n".join(sorted(objects, key=key)) + text[m.end(1):]
+
+
+def canonical_fileapi_target(text):
+    """The contents of a codemodel target whose "dependencies" have no fixed
+    order.  That order also numbers the nodes of the backtrace graph, so every
+    backtrace is written out in full."""
+    target = json.loads(text)
+    graph = target.pop("backtraceGraph")
+
+    def stack(index):
+        frames = []
+        while index is not None:
+            node = graph["nodes"][index]
+            command = node.get("command")
+            frames.append([graph["files"][node["file"]], node.get("line"),
+                           None if command is None else graph["commands"][command]])
+            index = node.get("parent")
+        return frames
+
+    def resolve(value):
+        if isinstance(value, dict):
+            return {key: stack(item) if key == "backtrace" else resolve(item) for key, item in value.items()}
+        return [resolve(item) for item in value] if isinstance(value, list) else value
+
+    target = resolve(target)
+    target.get("dependencies", []).sort(key=lambda item: item["id"])
+    return json.dumps(target, indent=1)
+
+
 def sort_makefile2_target_depends(text):
     """Sort each run of consecutive `<target>/all: <dependency>` or
     `<target>/codegen: <dependency>` lines that share one target in a

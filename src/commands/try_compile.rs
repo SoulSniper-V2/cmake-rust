@@ -2223,7 +2223,7 @@ fn try_compile_code(
             &tc.binary_directory,
             &mut cmake_variables,
         )?;
-        if let Err(error) = std::fs::write(&out_file_name, &cmakelists) {
+        if let Err(error) = crate::platform::write_text(&out_file_name, &cmakelists) {
             fatal(
                 interp,
                 format!("Failed to open\n  {out_file_name}\n{error}"),
@@ -2232,7 +2232,7 @@ fn try_compile_code(
         }
         if let Some(content) = targets_file {
             let fname = format!("{}/{target_name}Targets.cmake", tc.binary_directory);
-            if std::fs::write(&fname, content).is_err() {
+            if crate::platform::write_text(&fname, content).is_err() {
                 fatal(interp, "could not write export file.".to_owned());
                 return None;
             }
@@ -3033,7 +3033,7 @@ impl TryRun {
                 ));
             }
             let mode = if first_try_run {
-                std::fs::write(&result_file_name, &text)
+                crate::platform::write_text(&result_file_name, &text)
             } else {
                 use std::io::Write;
                 std::fs::OpenOptions::new()

@@ -607,7 +607,7 @@ pub(super) fn junit(
         );
     }
     xml.push_str("</testsuite>\n");
-    std::fs::write(path, xml)
+    crate::platform::write_text(path, xml)
 }
 
 fn base64(data: &[u8]) -> String {
@@ -1153,7 +1153,7 @@ pub(super) fn test_xml(
     let directory = binary.join("Testing").join(&options.dashboard_tag);
     std::fs::create_dir_all(&directory)?;
     if options.memcheck_type.is_empty() {
-        std::fs::write(directory.join("Test.xml"), xml)
+        crate::platform::write_text(directory.join("Test.xml"), xml)
     } else {
         let dynamic = xml
             .replacen(
@@ -1165,8 +1165,8 @@ pub(super) fn test_xml(
                 1,
             )
             .replacen("\t</Testing>", "\t</DynamicAnalysis>", 1);
-        std::fs::write(directory.join("DynamicAnalysis.xml"), dynamic)?;
-        std::fs::write(directory.join("DynamicAnalysis-Test.xml"), xml)
+        crate::platform::write_text(directory.join("DynamicAnalysis.xml"), dynamic)?;
+        crate::platform::write_text(directory.join("DynamicAnalysis-Test.xml"), xml)
     }
 }
 
@@ -1275,7 +1275,7 @@ fn write_step_xml(
     xml.push_str(&subprojects_xml(options));
     xml.push_str(&body);
     xml.push_str("</Site>\n");
-    std::fs::write(xml_file, xml)
+    crate::platform::write_text(xml_file, xml)
 }
 
 fn snippet_xml(path: &Path, indent: &str) -> Option<String> {

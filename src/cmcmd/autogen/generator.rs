@@ -166,7 +166,7 @@ pub(crate) fn file_write(filename: &str, content: &[u8], error: Option<&mut Stri
     if !make_parent_directory(filename) {
         return fail(error, "Could not create parent directory.");
     }
-    match std::fs::write(filename, content) {
+    match crate::platform::write_text(filename, content) {
         Ok(()) => true,
         Err(_) => fail(error, "Opening file for writing failed."),
     }

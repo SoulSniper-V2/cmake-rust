@@ -267,7 +267,7 @@ pub(super) fn package_files(
     if let Some(parent) = std::path::Path::new(&filename).parent() {
         let _ = fs::create_dir_all(parent);
     }
-    if fs::write(&filename, text).is_err() {
+    if crate::platform::write_text(&filename, text).is_err() {
         return false;
     }
 

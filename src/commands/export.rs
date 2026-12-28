@@ -290,7 +290,7 @@ fn package(interp: &mut Interp, args: &[String]) -> CmdResult {
             if path.exists() {
                 return Ok(());
             }
-            std::fs::write(&path, format!("{binary}\n"))
+            crate::platform::write_text(&path, format!("{binary}\n"))
         }) {
             Ok(()) => {}
             Err(error) => interp.issue(

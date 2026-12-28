@@ -561,6 +561,8 @@ pub struct Ext {
     /// finished: the File API's codemodel reads the same
     /// `cmGeneratorTarget` objects, so it continues with these caches.
     pub generation_caches: std::cell::RefCell<GenerationCaches>,
+    /// Generation reported an error; the File API replies come after it.
+    pub generate_failed: bool,
     /// `cmSourceFile::FindFullPathFailed`: full path resolution failures
     /// are reported only once per source across the whole generation.
     pub reported_missing_sources: std::cell::RefCell<BTreeSet<String>>,

@@ -427,7 +427,7 @@ fn ctest_update(interp: &mut Interp, args: &[String]) -> CmdResult {
     ));
     let directory = binary.join("Testing").join(&tag);
     let _ = std::fs::create_dir_all(&directory);
-    if std::fs::write(directory.join("Update.xml"), xml).is_err() {
+    if crate::platform::write_text(directory.join("Update.xml"), xml).is_err() {
         return err("cannot create resulting XML file: Update.xml");
     }
     if let Some(variable) = values.get("RETURN_VALUE") {
@@ -456,7 +456,7 @@ fn ctest_coverage(interp: &mut Interp, args: &[String]) -> CmdResult {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |duration| duration.as_nanos());
-    let _ = std::fs::write(
+    let _ = crate::platform::write_text(
         temporary.join(format!("LastCoverage_{tag}.log")),
         format!("Performing coverage: {stamp}\n"),
     );
@@ -1074,7 +1074,7 @@ fn ctest_upload(interp: &mut Interp, args: &[String]) -> CmdResult {
     xml.push_str("\t</Upload>\n</Site>\n");
     let directory = binary.join("Testing").join(&tag);
     let _ = std::fs::create_dir_all(&directory);
-    if std::fs::write(directory.join("Upload.xml"), xml).is_err() {
+    if crate::platform::write_text(directory.join("Upload.xml"), xml).is_err() {
         handler_error(interp, "Cannot open Upload.xml file\n");
         interp.ext.ctest_script.as_mut().unwrap().had_error = true;
     }
@@ -1558,7 +1558,7 @@ fn ctest_submit(interp: &mut Interp, args: &[String]) -> CmdResult {
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Done>\n\t<buildId></buildId>\n\t<time>{}</time>\n</Done>\n",
                 epoch_now()
             );
-            let _ = std::fs::write(directory.join("Done.xml"), done);
+            let _ = crate::platform::write_text(directory.join("Done.xml"), done);
         }
         let remote_name = Path::new(file)
             .file_name()
@@ -1645,7 +1645,7 @@ fn ctest_submit(interp: &mut Interp, args: &[String]) -> CmdResult {
         );
         handler_error(interp, &text);
         log.push_str(&text);
-        let _ = std::fs::write(temporary.join(format!("LastSubmit_{tag}.log")), log);
+        let _ = crate::platform::write_text(temporary.join(format!("LastSubmit_{tag}.log")), log);
         if let Some(variable) = &parsed.return_value {
             interp.set_def(variable, "-1");
         }
@@ -1655,7 +1655,7 @@ fn ctest_submit(interp: &mut Interp, args: &[String]) -> CmdResult {
         interp.ext.ctest_script.as_mut().unwrap().had_error = true;
         return Ok(());
     }
-    let _ = std::fs::write(temporary.join(format!("LastSubmit_{tag}.log")), log);
+    let _ = crate::platform::write_text(temporary.join(format!("LastSubmit_{tag}.log")), log);
     if let Some(variable) = &parsed.return_value {
         interp.set_def(variable, "0");
     }
@@ -1915,7 +1915,7 @@ fn ctest_start(interp: &mut Interp, args: &[String]) -> CmdResult {
     let testing = PathBuf::from(&binary_dir).join("Testing");
     let _ = std::fs::create_dir_all(&testing);
     if !append {
-        let _ = std::fs::write(
+        let _ = crate::platform::write_text(
             testing.join("TAG"),
             format!("{tag}\n{group_name}\n{model_name}\n"),
         );
@@ -3458,7 +3458,9 @@ fn create_step_tag(interp: &mut Interp, binary: &Path, model: &str, group: &str)
     if std::fs::create_dir_all(&testing).is_err() {
         return false;
     }
-    if std::fs::write(testing.join("TAG"), format!("{tag}\n{group}\n{model}\n")).is_err() {
+    if crate::platform::write_text(testing.join("TAG"), format!("{tag}\n{group}\n{model}\n"))
+        .is_err()
+    {
         return false;
     }
     let state = interp.ext.ctest_script.as_mut().unwrap();
