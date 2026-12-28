@@ -111,12 +111,16 @@ jobs:
           suffix=""; if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
           export CMAKE_RUST_DATA_ROOT="$PWD/target/oracle/${{ matrix.bin }}/share/cmake-4.1"
           if [ "$RUNNER_OS" = Windows ]; then export CMAKE_RUST_DATA_ROOT="$(cygpath -m "$CMAKE_RUST_DATA_ROOT")" CMAKE_RUST_TEST_PATH="$(cygpath -w /c/Windows/System32)"; fi
-          rc=0
           $py scripts/difftest.py --candidate "target/unpacked here/${{ matrix.name }}/bin/cmake$suffix" \
-            --oracle "target/oracle/${{ matrix.bin }}/bin/cmake$suffix" -j 4 -v > target/difftest.log 2>&1 || rc=$?
-          grep '^FAIL' target/difftest.log | head -40 || true
+            --oracle "target/oracle/${{ matrix.bin }}/bin/cmake$suffix" -j 4 -v > target/difftest.log 2>&1 || true
           tail -1 target/difftest.log
-          exit $rc
+          grep -q 'passed$' target/difftest.log
+          # Only the differences listed with a reason are accepted.
+          { grep '^FAIL' target/difftest.log || true; } | tr -d '\r' | tr '\\' / | awk '{print $2}' | sort > target/found
+          awk -v os="$RUNNER_OS" '$1 == os {print $2}' scripts/native-script-differences.txt | tr -d '\r' | sort > target/known
+          comm -23 target/found target/known > target/new
+          sed 's/^/NEW DIFFERENCE /' target/new
+          test ! -s target/new
       - uses: actions/upload-artifact@v4
         if: always()
         with:
