@@ -184,15 +184,7 @@ pub(super) struct Codemodel<'a, 'i> {
 
 impl<'a, 'i> Codemodel<'a, 'i> {
     fn project_name(&self, mf: usize) -> String {
-        let mut index = Some(mf);
-        while let Some(i) = index {
-            let m = &self.ctx.interp.makefiles[i];
-            if let Some(name) = m.props.get("PROJECT_NAME") {
-                return name.to_owned();
-            }
-            index = m.parent;
-        }
-        String::new()
+        self.ctx.interp.makefiles[mf].project_name.clone()
     }
 
     /// `ProcessDirectories` + `AddProject`.

@@ -201,6 +201,9 @@ pub struct Makefile {
     pub binary_dir: String,
     pub parent: Option<usize>,
     pub props: Props,
+    /// `cmStateSnapshot::GetProjectName`: the last `project()` name, at first
+    /// the parent directory's.
+    pub project_name: String,
     pub policies: Vec<PolicyFrame>,
     pub list_files: Vec<String>,
     /// `cmMakefile::OutputFiles` (`AddCMakeOutputFile`): configure_file and
@@ -440,6 +443,7 @@ impl Interp {
             binary_dir: home_binary.to_owned(),
             parent: None,
             props: Props::default(),
+            project_name: String::new(),
             policies: vec![PolicyFrame {
                 map: PolicyMap::default(),
                 weak: false,
@@ -998,6 +1002,7 @@ impl Interp {
             binary_dir: binary.to_owned(),
             parent: Some(parent),
             props,
+            project_name: self.makefiles[parent].project_name.clone(),
             policies: Vec::new(),
             list_files: Vec::new(),
             output_files: Vec::new(),

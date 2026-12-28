@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 4.1)
+project(Top C)
+# The startup project comes first in the solution, and a directory without a
+# project() call belongs to its parent's project.
+set_property(GLOBAL PROPERTY USE_FOLDERS ON)
+add_executable(zeta main.c)
+add_executable(beta main.c)
+set_target_properties(beta PROPERTIES FOLDER "Tools/Small")
+add_dependencies(zeta beta)
+add_subdirectory(nested)
+add_subdirectory(plain)
+add_subdirectory(missing)
+add_subdirectory(builtin)
+set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT zeta)
+get_directory_property(name PROJECT_NAME)
+message(STATUS "[${name}]")

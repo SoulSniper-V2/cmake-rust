@@ -1148,28 +1148,20 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(super) fn project_name(ctx: &GenCtx, dir: usize) -> String {
-    ctx.interp.makefiles[dir]
-        .props
-        .get("PROJECT_NAME")
-        .unwrap_or("")
-        .to_owned()
-}
-
 /// `cmGlobalGenerator::FillProjectMap`: each local generator belongs to the
 /// project of every buildsystem parent whose project name changes.
-pub(super) fn project_map(ctx: &GenCtx) -> BTreeMap<String, Vec<usize>> {
+pub(super) fn project_map(interp: &Interp) -> BTreeMap<String, Vec<usize>> {
     let mut result: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for dir in 0..ctx.interp.makefiles.len() {
+    for dir in 0..interp.makefiles.len() {
         let mut current = Some(dir);
         let mut name = String::new();
         while let Some(index) = current {
-            let project = project_name(ctx, index);
-            if name != project {
-                name = project;
+            let project = &interp.makefiles[index].project_name;
+            if name != *project {
+                name.clone_from(project);
                 result.entry(name.clone()).or_default().push(dir);
             }
-            current = ctx.interp.makefiles[index].parent;
+            current = interp.makefiles[index].parent;
         }
     }
     result
@@ -1516,7 +1508,7 @@ pub(crate) fn generate_directory(
 /// projects and the custom rule/target BOD files.
 pub(crate) fn finish(ctx: &GenCtx) -> std::io::Result<()> {
     write_target_directories(ctx)?;
-    for (project, dirs) in project_map(ctx) {
+    for (project, dirs) in project_map(ctx.interp) {
         if dirs.is_empty() {
             continue;
         }
@@ -1770,24 +1762,7 @@ pub(crate) fn add_extra_ide_targets(interp: &mut Interp) {
     // AddAllTarget: one ALL_BUILD utility in the first local generator of
     // each ProjectMap entry, depending on every non-excluded non-global
     // target of that project.
-    let mut projects: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for dir in 0..interp.makefiles.len() {
-        let mut current = Some(dir);
-        let mut name = String::new();
-        while let Some(index) = current {
-            let project = interp.makefiles[index]
-                .props
-                .get("PROJECT_NAME")
-                .unwrap_or("")
-                .to_owned();
-            if name != project {
-                name = project.clone();
-                projects.entry(project).or_default().push(dir);
-            }
-            current = interp.makefiles[index].parent;
-        }
-    }
-    for (_, dirs) in projects {
+    for dirs in project_map(interp).into_values() {
         let Some(&root) = dirs.first() else {
             continue;
         };

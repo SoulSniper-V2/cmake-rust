@@ -53,7 +53,7 @@ pub fn generate(
         .then(|| VsTarget::new(ctx, "ZERO_CHECK", None, root_bin.clone()));
     // cmGlobalVisualStudioGenerator::AddExtraIDETargets gives the first
     // directory of every project an ALL_BUILD.
-    let projects = crate::generator::ghs::project_map(ctx);
+    let projects = crate::generator::ghs::project_map(ctx.interp);
     let mut all_builds: BTreeMap<usize, VsTarget> = BTreeMap::new();
     let mut last_all_build = 0;
     for dirs in projects.values() {
@@ -276,11 +276,33 @@ pub fn generate(
                 active_configs(ctx, project.target, root, &configs, &depended)
             };
         }
-        // Projects are ordered by name, with ALL_BUILD first.
-        sln[1..].sort_by(|a, b| a.target.name.cmp(&b.target.name));
+        // Projects are ordered by name after the startup project.
+        let first = startup_project(ctx, root, &sln);
+        sln.sort_by_key(|project| (project.target.name != first, project.target.name.clone()));
         write_solution(ctx, &state, &configs, name, root_dir, &sln)?;
     }
     Ok(())
+}
+
+/// `cmGlobalVisualStudioGenerator::GetStartupProjectName`.
+fn startup_project(ctx: &GenCtx, root: usize, projects: &[SlnProject]) -> String {
+    let directory = &ctx.interp.makefiles[root];
+    if let Some(startup) = directory
+        .props
+        .get("VS_STARTUP_PROJECT")
+        .filter(|name| !name.is_empty())
+    {
+        if ctx.target(startup).is_some() || projects.iter().any(|p| p.target.name == startup) {
+            return startup.to_owned();
+        }
+        ctx.warning(
+            directory.backtrace.clone(),
+            format!(
+                "Directory property VS_STARTUP_PROJECT specifies target '{startup}' that does not exist.  Ignoring."
+            ),
+        );
+    }
+    "ALL_BUILD".to_owned()
 }
 
 /// A target does not repeat the custom commands of the targets it depends on

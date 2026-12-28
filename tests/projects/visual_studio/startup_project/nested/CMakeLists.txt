@@ -1,0 +1,5 @@
+project(Nested C)
+add_library(core STATIC ../main.c)
+add_library(alias::core ALIAS core)
+add_subdirectory(deep)
+set_property(DIRECTORY PROPERTY VS_STARTUP_PROJECT alias::core)

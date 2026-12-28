@@ -226,7 +226,14 @@ fn find_make_program(interp: &mut Interp) -> bool {
 /// language, which runs even when enabling stopped early.  The IDE
 /// generators (Visual Studio, Xcode, Green Hills MULTI) do not.
 pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool) {
+    if reject_in_visual_studio(interp, languages) {
+        return;
+    }
     enable_language_common(interp, languages, optional);
+    // A toolchain file may have named the system.
+    if reject_in_visual_studio(interp, &[]) {
+        return;
+    }
     // cmGlobalXCodeGenerator::EnableLanguage: ComputeArchitectures.
     if interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
         crate::generator::xcode::update_object_arch(interp);
@@ -244,6 +251,38 @@ pub fn enable_language(interp: &mut Interp, languages: &[String], optional: bool
             resolve_language_compiler(interp, lang, optional);
         }
     }
+}
+
+/// Reports a language or target system that the Visual Studio generators
+/// here cannot write projects for.
+fn reject_in_visual_studio(interp: &mut Interp, languages: &[String]) -> bool {
+    let Some(missing) = missing_in_visual_studio(interp, languages) else {
+        return false;
+    };
+    interp.issue(
+        MessageType::FatalError,
+        &format!(
+            "cmake-rust does not support {missing} with the Visual Studio generators yet.  Use the Ninja generator in a Visual Studio developer prompt, or Kitware CMake 4.1."
+        ),
+    );
+    true
+}
+
+/// The part of these languages and the target system that the Visual Studio
+/// generators here cannot write projects for.
+fn missing_in_visual_studio(interp: &Interp, languages: &[String]) -> Option<String> {
+    interp.ext.visual_studio.as_ref()?;
+    let system = interp.get_def("CMAKE_SYSTEM_NAME").unwrap_or_default();
+    if matches!(
+        system,
+        "Android" | "WindowsCE" | "WindowsPhone" | "WindowsStore"
+    ) {
+        return Some(format!("CMAKE_SYSTEM_NAME \"{system}\""));
+    }
+    languages
+        .iter()
+        .find(|lang| matches!(lang.as_str(), "CSharp" | "CUDA" | "Fortran"))
+        .map(|lang| format!("the language {lang}"))
 }
 
 /// `cmGlobalGenerator::EnableLanguage`.

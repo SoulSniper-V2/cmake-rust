@@ -140,6 +140,7 @@ fn subdirectory(interp: &mut Interp, parent: usize, name: &str, exclude: bool) -
         binary_dir,
         parent: Some(parent),
         props: Props::default(),
+        project_name: String::new(),
         policies,
         list_files: Vec::new(),
         output_files: Vec::new(),

@@ -1677,7 +1677,7 @@ fn supported(ctx: &GenCtx, target: &Target) -> bool {
 
 /// `cmGlobalXCodeGenerator::Generate`: one project per `ProjectMap` entry.
 pub(crate) fn generate(ctx: &GenCtx) -> io::Result<()> {
-    let map = project_map(ctx);
+    let map = crate::generator::ghs::project_map(ctx.interp);
     for dirs in map.values() {
         let root = dirs[0];
         if ctx.interp.makefiles[root].parent.is_some()
@@ -1704,7 +1704,9 @@ pub(crate) fn add_extra_targets(interp: &mut Interp) {
     let regenerate = !interp.is_on("CMAKE_SUPPRESS_REGENERATION");
     let projects: Vec<Vec<usize>> = {
         let ctx = GenCtx::new(interp);
-        project_map(&ctx).into_values().collect()
+        crate::generator::ghs::project_map(ctx.interp)
+            .into_values()
+            .collect()
     };
     for dirs in projects {
         let root = dirs[0];
@@ -1792,41 +1794,11 @@ pub(crate) fn add_extra_targets(interp: &mut Interp) {
     }
 }
 
-/// `cmGlobalGenerator::FillProjectMap`.
-fn project_map(ctx: &GenCtx) -> BTreeMap<String, Vec<usize>> {
-    let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for dir in 0..ctx.interp.makefiles.len() {
-        let mut name = None;
-        let mut current = Some(dir);
-        while let Some(index) = current {
-            let level = directory_project_name(ctx, index);
-            if name.as_ref() != Some(&level) {
-                map.entry(level.clone()).or_default().push(dir);
-                name = Some(level);
-            }
-            current = ctx.interp.makefiles[index].parent;
-        }
-    }
-    map
-}
-
-/// `cmStateSnapshot::GetProjectName`.
-fn directory_project_name(ctx: &GenCtx, dir: usize) -> String {
-    let mut current = Some(dir);
-    while let Some(index) = current {
-        if let Some(name) = ctx.interp.makefiles[index].props.get("PROJECT_NAME") {
-            return name.to_owned();
-        }
-        current = ctx.interp.makefiles[index].parent;
-    }
-    String::new()
-}
-
 /// `OutputXCodeProject(root, generators)`.
 fn generate_project(ctx: &GenCtx, project_root: usize, dirs: &[usize]) -> io::Result<()> {
     let source = &ctx.interp.makefiles[project_root].source_dir;
     let directory = &ctx.interp.makefiles[project_root].binary_dir;
-    let mut name = directory_project_name(ctx, project_root);
+    let mut name = ctx.interp.makefiles[project_root].project_name.clone();
     let top = project_root == 0;
     if top && name.is_empty() {
         name = ctx.interp.get_safe("CMAKE_PROJECT_NAME");

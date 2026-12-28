@@ -207,7 +207,7 @@ impl PackageInfoArguments {
         } else {
             // No project was specified; check if the package name is also a
             // project.
-            let project = project_name(interp);
+            let project = interp.mf().project_name.clone();
             if self.package_name == project {
                 self.project_name = project;
             }
@@ -269,14 +269,4 @@ pub(crate) fn check_project_name(interp: &Interp, name: &str) -> bool {
                 .iter()
                 .any(|n| n == name)
         })
-}
-
-/// `cmStateSnapshot::GetProjectName`.
-pub(crate) fn project_name(interp: &Interp) -> String {
-    interp
-        .mf()
-        .props
-        .get("PROJECT_NAME")
-        .unwrap_or_default()
-        .to_owned()
 }

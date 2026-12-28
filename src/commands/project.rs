@@ -257,7 +257,7 @@ fn project(interp: &mut Interp, args: &[String]) -> CmdResult {
     }
     include_by_variable(interp, "CMAKE_PROJECT_INCLUDE_BEFORE")?;
     include_by_variable(interp, &format!("CMAKE_PROJECT_{name}_INCLUDE_BEFORE"))?;
-    interp.mf_mut().props.set("PROJECT_NAME", name.clone());
+    interp.mf_mut().project_name = name.clone();
     crate::package_info::record_project(interp, &name);
     let cmp0180 = interp.policy_status("CMP0180");
     let binary = interp.current_binary_dir();

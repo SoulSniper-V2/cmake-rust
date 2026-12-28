@@ -1480,6 +1480,7 @@ pub(super) fn depends(args: &[String]) -> i32 {
         binary_dir: start_out_dir.clone(),
         parent: None,
         props: crate::props::Props::default(),
+        project_name: String::new(),
         policies: interp.makefiles[0].policies.clone(),
         list_files: Vec::new(),
         output_files: Vec::new(),

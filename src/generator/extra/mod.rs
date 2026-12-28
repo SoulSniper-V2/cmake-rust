@@ -244,35 +244,14 @@ impl<'a> Shared<'a> {
         self.ctx.interp.makefiles.len()
     }
 
-    /// `cmStateSnapshot::GetProjectName`: the directory's own project name
-    /// or the nearest ancestor's.
+    /// `cmStateSnapshot::GetProjectName`.
     pub fn project_name(&self, dir: usize) -> String {
-        let mut current = Some(dir);
-        while let Some(index) = current {
-            if let Some(name) = self.ctx.interp.makefiles[index].props.get("PROJECT_NAME") {
-                return name.to_owned();
-            }
-            current = self.ctx.interp.makefiles[index].parent;
-        }
-        String::new()
+        self.ctx.interp.makefiles[dir].project_name.clone()
     }
 
     /// `cmGlobalGenerator::FillProjectMap`.
     pub fn project_map(&self) -> BTreeMap<String, Vec<usize>> {
-        let mut map: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for dir in 0..self.makefile_count() {
-            let mut name = String::new();
-            let mut current = Some(dir);
-            while let Some(index) = current {
-                let level_name = self.project_name(index);
-                if name != level_name {
-                    name = level_name;
-                    map.entry(name.clone()).or_default().push(dir);
-                }
-                current = self.ctx.interp.makefiles[index].parent;
-            }
-        }
-        map
+        crate::generator::ghs::project_map(self.ctx.interp)
     }
 
     pub fn source_dir(&self, dir: usize) -> &str {

@@ -1279,17 +1279,13 @@ impl<'a> NinjaGenerator<'a> {
 }
 
 impl<'a> NinjaGenerator<'a> {
-    fn project_name(&self, makefile: usize) -> String {
-        self.ctx.interp.makefiles[makefile]
-            .props
-            .get("PROJECT_NAME")
-            .unwrap_or("Project")
-            .to_owned()
-    }
-
     fn write_project_header(&self, out: &mut String, makefile: usize) {
         write_divider(out);
-        let _ = writeln!(out, "# Project: {}", self.project_name(makefile));
+        let _ = writeln!(
+            out,
+            "# Project: {}",
+            self.ctx.interp.makefiles[makefile].project_name
+        );
         let _ = writeln!(out, "# Configurations: {}", self.ctx.configs.join(", "));
         write_divider(out);
     }
@@ -1775,6 +1771,13 @@ impl<'a> NinjaGenerator<'a> {
                 true,
             ));
         }
+        let mut warning_flags = Vec::new();
+        if self.ctx.interp.ignore_compile_warning_as_error {
+            warning_flags.push("--compile-no-warning-as-error".to_owned());
+        }
+        if self.ctx.interp.ignore_link_warning_as_error {
+            warning_flags.push("--link-no-warning-as-error".to_owned());
+        }
         if let Some(cmake_gui) = self
             .ctx
             .interp
@@ -1782,15 +1785,14 @@ impl<'a> NinjaGenerator<'a> {
             .value("CMAKE_EDIT_COMMAND")
             .filter(|path| !path.is_empty())
         {
-            let cmake_gui = cmake_gui.to_owned();
+            let mut edit = vec![cmake_gui.to_owned()];
+            edit.extend(warning_flags.iter().cloned());
+            edit.push("-S$(CMAKE_SOURCE_DIR)".into());
+            edit.push("-B$(CMAKE_BINARY_DIR)".into());
             infos.push((
                 "edit_cache".into(),
                 "Running CMake cache editor...".into(),
-                vec![vec![
-                    cmake_gui,
-                    "-S$(CMAKE_SOURCE_DIR)".into(),
-                    "-B$(CMAKE_BINARY_DIR)".into(),
-                ]],
+                vec![edit],
                 Vec::new(),
                 true,
             ));
@@ -1809,12 +1811,7 @@ impl<'a> NinjaGenerator<'a> {
             ));
         }
         let mut rebuild = vec![cmake.clone(), "--regenerate-during-build".into()];
-        if self.ctx.interp.ignore_compile_warning_as_error {
-            rebuild.push("--compile-no-warning-as-error".into());
-        }
-        if self.ctx.interp.ignore_link_warning_as_error {
-            rebuild.push("--link-no-warning-as-error".into());
-        }
+        rebuild.extend(warning_flags);
         rebuild.push("-S$(CMAKE_SOURCE_DIR)".into());
         rebuild.push("-B$(CMAKE_BINARY_DIR)".into());
         infos.push((
@@ -6441,6 +6438,11 @@ impl<'a> NinjaGenerator<'a> {
         build.workdir_outs = outputs.workdir;
         build.explicit_deps = explicit_deps;
         build.order_only_deps = order_only_deps;
+        let command = if cfg!(windows) && command.is_empty() {
+            "cmd.exe /c"
+        } else {
+            command
+        };
         build.variables.insert("COMMAND".into(), command.to_owned());
         build
             .variables

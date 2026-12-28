@@ -640,8 +640,7 @@ impl<'a> ProjectWriter<'a> {
             "--vs-solution-file".to_owned(),
             format!(
                 "{}/{}.sln",
-                interp.home_binary,
-                crate::generator::ghs::project_name(self.ctx, 0)
+                interp.home_binary, interp.makefiles[0].project_name
             ),
         ]);
         self.write_custom_build(

@@ -111,13 +111,19 @@ fn create_cd_commands(
     }
     let cd = if flavor().mingw_make { "cd /d " } else { "cd " };
     if flavor().unix_cd {
-        let prefix = format!("{cd}{} && ", shell_path(ctx, target_dir));
+        let prefix = format!("{cd}{} && ", shell_path_for_existing(ctx, target_dir));
         for command in &mut commands {
             *command = format!("{prefix}{command}");
         }
     } else {
-        commands.insert(0, format!("{cd}{}", shell_path(ctx, target_dir)));
-        commands.push(format!("{cd}{}", shell_path(ctx, relative_dir)));
+        commands.insert(
+            0,
+            format!("{cd}{}", shell_path_for_existing(ctx, target_dir)),
+        );
+        commands.push(format!(
+            "{cd}{}",
+            shell_path_for_existing(ctx, relative_dir)
+        ));
     }
     commands
 }
@@ -167,6 +173,15 @@ fn shell_path(ctx: &GenCtx<'_>, path: &str) -> String {
         &shell_separators(&crate::cache::convert_to_unix_slashes(path)),
         false,
     )
+}
+
+/// `cmOutputConverter::ConvertToOutputForExisting`: Windows shells refer to an
+/// existing path with a space by its short name.
+fn shell_path_for_existing(ctx: &GenCtx<'_>, path: &str) -> String {
+    if flavor().windows_shell && path.contains([' ', '#']) && crate::platform::file_exists(path) {
+        return shell_path(ctx, &crate::platform::short_path(path));
+    }
+    shell_path(ctx, path)
 }
 
 /// `ConvertToOutputFormat(path, SHELL, useWatcomQuote)`.
@@ -808,24 +823,6 @@ fn makefile_path(path: &str) -> String {
                 result.push(ch);
             }
             _ => result.push(ch),
-        }
-    }
-    result
-}
-
-/// kwsys `SystemTools::ConvertToUnixOutputPath` for Makefile comments and
-/// include paths: only unescaped spaces are escaped on Unix.
-fn unix_output_path(path: &str) -> String {
-    let mut result = String::with_capacity(path.len());
-    let mut escaped = false;
-    for ch in path.chars() {
-        if ch == ' ' && !escaped {
-            result.push('\\');
-        }
-        result.push(ch);
-        escaped = ch == '\\' && !escaped;
-        if ch != '\\' {
-            escaped = false;
         }
     }
     result
@@ -2004,6 +2001,8 @@ impl<'a> MakefileGenerator<'a> {
             &template,
             &vars,
         );
+        // The compile database leaves out every launcher and wrapper below.
+        let mut exported = command.clone();
         if depinfo.is_some()
             && self
                 .ctx
@@ -2059,7 +2058,6 @@ impl<'a> MakefileGenerator<'a> {
                 .is_some_and(is_on)
         {
             let target_vars = self.target_vars(target, &self.ctx.config, lang, "");
-            let mut exported = command.clone();
             let replacements = [
                 (format!("$({lang}_FLAGS)"), &target_vars.flags_untrimmed),
                 (format!("$({lang}_DEFINES)"), &target_vars.defines),
@@ -2617,6 +2615,27 @@ impl<'a> MakefileGenerator<'a> {
         (codegen_outputs, custom_clean)
     }
 
+    /// `cmLocalUnixMakefileGenerator3::AppendCustomCommand`: collapse "/./",
+    /// and make the program relative to the current binary directory only when
+    /// that is the working directory; a path that lands in it gets a leading
+    /// "./".
+    fn custom_command_program(
+        &self,
+        evaluated: &custom::EvaluatedCommand,
+        makefile: usize,
+        program: &str,
+    ) -> String {
+        let mut program = program.replace("/./", "/");
+        let had_slash = program.contains('/');
+        if evaluated.working_directory.is_empty() {
+            program = maybe_relative_cur(self.ctx, makefile, &program);
+        }
+        if had_slash && !program.contains('/') {
+            program = format!("./{program}");
+        }
+        program
+    }
+
     /// The rule-content input to `cmGlobalGenerator::AddRuleHash`: the
     /// working directory followed by each shell-converted command without a
     /// launcher, before the directory-change wrapper and jobserver prefix.
@@ -2636,7 +2655,8 @@ impl<'a> MakefileGenerator<'a> {
             if argv.first().is_none_or(|program| program.is_empty()) {
                 continue;
             }
-            let mut line = shell_path(self.ctx, &argv[0]);
+            let program = self.custom_command_program(evaluated, makefile, &argv[0]);
+            let mut line = shell_path(self.ctx, &program);
             evaluated.append_arguments(self.ctx, index, shell_flags(true), &mut line);
             content.push_str(&line);
         }
@@ -2700,18 +2720,7 @@ impl<'a> MakefileGenerator<'a> {
             if argv.first().is_none_or(|program| program.is_empty()) {
                 continue;
             }
-            // cmLocalUnixMakefileGenerator3::AppendCustomCommand: collapse
-            // "/./", and make the program relative to the current binary
-            // directory only when that is the working directory; a path that
-            // lands in it gets a leading "./".
-            let mut program = argv[0].replace("/./", "/");
-            let had_slash = program.contains('/');
-            if evaluated.working_directory.is_empty() {
-                program = maybe_relative_cur(self.ctx, makefile, &program);
-            }
-            if had_slash && !program.contains('/') {
-                program = format!("./{program}");
-            }
+            let program = self.custom_command_program(evaluated, makefile, &argv[0]);
             let use_call = flavor().windows_shell
                 && program.len() > 4
                 && matches!(
@@ -5455,7 +5464,7 @@ impl<'a> MakefileGenerator<'a> {
                 let _ = writeln!(
                     out,
                     "#=============================================================================\n# Directory level rules for directory {}\n",
-                    unix_output_path(&rel_dir)
+                    crate::commands::sysinfo::convert_to_output_path(&rel_dir)
                 );
             }
             let dir_targets = &directory_targets[dir];
@@ -5744,9 +5753,16 @@ impl<'a> MakefileGenerator<'a> {
             .value("CMAKE_EDIT_COMMAND")
             .unwrap_or_default();
         let has_cmake_gui = !cmake_gui.is_empty();
+        let mut warning_flags = String::new();
+        if self.ctx.interp.ignore_compile_warning_as_error {
+            warning_flags.push_str(" --compile-no-warning-as-error");
+        }
+        if self.ctx.interp.ignore_link_warning_as_error {
+            warning_flags.push_str(" --link-no-warning-as-error");
+        }
         let edit_cache_command = if has_cmake_gui {
             format!(
-                "{} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
+                "{}{warning_flags} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
                 shell_path(self.ctx, cmake_gui)
             )
         } else {
@@ -5760,17 +5776,27 @@ impl<'a> MakefileGenerator<'a> {
         let special =
             |out: &mut String, name: &str, echo: &str, commands: &[String], deps: &[String]| {
                 let launcher = global_custom_launcher(self.ctx, dir, name, "");
+                let mut commands: Vec<String> = commands
+                    .iter()
+                    .map(|command| format!("{launcher}{command}"))
+                    .collect();
+                if matches!(name, "package" | "package_source") {
+                    // Only these two have the top directory as their working
+                    // directory.
+                    commands = create_cd_commands(
+                        self.ctx,
+                        commands,
+                        &self.ctx.interp.home_binary,
+                        &self.ctx.interp.makefiles[dir].binary_dir,
+                    );
+                }
                 write_make_rule(
                     out,
                     Some(&format!("Special rule for the target {name}")),
                     name,
                     deps,
                     &std::iter::once(format!("@{}", self.echo(echo, "--cyan", None)))
-                        .chain(
-                            commands
-                                .iter()
-                                .map(|command| format!("{launcher}{command}")),
-                        )
+                        .chain(commands)
                         .collect::<Vec<_>>(),
                     true,
                 );
@@ -5784,13 +5810,6 @@ impl<'a> MakefileGenerator<'a> {
                     true,
                 );
             };
-        let root_binary = shell_path(self.ctx, &self.ctx.interp.home_binary);
-        let package_cd = if self.ctx.interp.makefiles[dir].binary_dir == self.ctx.interp.home_binary
-        {
-            String::new()
-        } else {
-            format!("cd {root_binary} && ")
-        };
         let (package, package_source) = package_configs(self.ctx);
         if package {
             special(
@@ -5798,7 +5817,7 @@ impl<'a> MakefileGenerator<'a> {
                 "package",
                 "Run CPack packaging tool...",
                 &[format!(
-                    "{package_cd}{} --config ./CPackConfig.cmake",
+                    "{} --config ./CPackConfig.cmake",
                     shell_path(self.ctx, &cpack)
                 )],
                 &["preinstall".into()],
@@ -5810,8 +5829,12 @@ impl<'a> MakefileGenerator<'a> {
                 "package_source",
                 "Run CPack packaging tool for source...",
                 &[format!(
-                    "{package_cd}{} --config ./CPackSourceConfig.cmake {root_binary}/CPackSourceConfig.cmake",
-                    shell_path(self.ctx, &cpack)
+                    "{} --config ./CPackSourceConfig.cmake {}",
+                    shell_path(self.ctx, &cpack),
+                    crate::outconv::escape_for_shell_old_style(&format!(
+                        "{}/CPackSourceConfig.cmake",
+                        self.ctx.interp.home_binary
+                    ))
                 )],
                 &[],
             );
@@ -5862,17 +5885,7 @@ impl<'a> MakefileGenerator<'a> {
             "rebuild_cache",
             "Running CMake to regenerate build system...",
             &[format!(
-                "{cmake} --regenerate-during-build{}{} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
-                if self.ctx.interp.ignore_compile_warning_as_error {
-                    " --compile-no-warning-as-error"
-                } else {
-                    ""
-                },
-                if self.ctx.interp.ignore_link_warning_as_error {
-                    " --link-no-warning-as-error"
-                } else {
-                    ""
-                },
+                "{cmake} --regenerate-during-build{warning_flags} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
             )],
             &[],
         );

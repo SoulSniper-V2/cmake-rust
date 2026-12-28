@@ -179,6 +179,7 @@ fn model(fixture: &Fixture) -> Interp {
                 binary_dir: format!("{ROOT}/build/{}", record.directory),
                 parent: Some(0),
                 props: Props::default(),
+                project_name: String::new(),
                 policies: interp.makefiles[0].policies.clone(),
                 list_files: Vec::new(),
                 output_files: Vec::new(),

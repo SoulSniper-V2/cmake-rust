@@ -13,6 +13,7 @@ Usage: scripts/vsdiff.py --candidate BIN --oracle BIN [--generator NAME]
 
 import argparse
 import concurrent.futures
+import ctypes
 import difflib
 import hashlib
 import os
@@ -27,33 +28,50 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 AREAS = ("basic", "targets", "install", "export", "genex", "multi_config", "custom_graph",
          "pch_unity", "link", "visual_studio")
 # Error output and temporary results that name a random directory or a time,
-# and the output of the compiler checks' own builds.
-IGNORED = re.compile(r"CMakeConfigureLog|CMakeScratch|CompilerId|\.dir[\\/]|x64[\\/]|\.bin$"
+# and the compiler checks' own builds (only Kitware's package has cmake-gui).
+IGNORED = re.compile(r"/\.git/|CMakeConfigureLog|_CMakeLTOTest|CMakeScratch|CompilerId|\.dir[\\/]|x64[\\/]|\.bin$"
                      r"|CMakeCache.txt|\.ninja_log|\.ninja_deps|cmake\.verify_globs")
+# Kitware's order of these rules follows the targets' memory addresses.
+UNORDERED = re.compile(r"(?m)(?:^\S+\\all: \S+\\all\n){2,}")
 # Kitware writes an item without a name for a project whose configuration
 # failed; Visual Studio cannot open it.
 KNOWN = {"targets/generate_errors"}
 
 
-def normalized(data, prefix):
+def short_path(path):
+    buffer = ctypes.create_unicode_buffer(1024)
+    return buffer.value if ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, 1024) else str(path)
+
+
+def normalized(data, prefix, build, short):
     text = data.decode("utf-8", "replace")
+    # Windows numbers short names in the order the directories were made.
+    text = text.replace(short, str(build))
     prefix = str(prefix)
     for path in (prefix, prefix.replace("\\", "/"), prefix.replace("\\", "\\\\")):
         # A Ninja file escapes the colon and spaces.
         for spelling in (path, path.replace(":", "$:").replace(" ", "$ ")):
             text = re.sub(re.escape(spelling), lambda _: "<CMAKE>", text, flags=re.I)
     text = re.sub(r"TryCompile-\w+", "TryCompile-X", text)
+    # Rule hashes contain the tool's path.
+    text = re.sub(r"(?m)^[0-9a-f]{32}(?= )", "<HASH>", text)
+    text = UNORDERED.sub(lambda rules: "".join(sorted(rules[0].splitlines(True))), text)
     # The tools' paths may differ in whether they need quotes.
     return re.sub(r'"(<CMAKE>[^" ]*)"', r"\1", text)
 
 
-def configure(tool, source, build, generator):
-    shutil.rmtree(build, ignore_errors=True)
+def arguments(source, generator):
     # Only Kitware's package has cmake-gui.
-    arguments = [] if generator.startswith("Visual Studio") else ["-DCMAKE_EDIT_COMMAND=edit"]
-    if (source / "args.txt").exists() and source.parent.name == "visual_studio":
-        arguments += (source / "args.txt").read_text().split()
-    done = subprocess.run([tool / "cmake.exe", "-S", source, "-B", build, "-G", generator, *arguments],
+    result = [] if generator.startswith("Visual Studio") else ["-DCMAKE_EDIT_COMMAND=edit"]
+    if (source / "args.txt").exists() and (source.parent.name == "visual_studio" or ROOT not in source.parents):
+        result += (source / "args.txt").read_text().split()
+    return result
+
+
+def configure(tool, source, build, generator):
+    """The generated files, the exit code, the error output and the short path."""
+    shutil.rmtree(build, ignore_errors=True)
+    done = subprocess.run([tool / "cmake.exe", "-S", source, "-B", build, "-G", generator, *arguments(source, generator)],
                           stdin=subprocess.DEVNULL, capture_output=True)
     files = {}
     for path in build.rglob("*"):
@@ -61,14 +79,21 @@ def configure(tool, source, build, generator):
         if path.is_file() and not IGNORED.search(name):
             data = path.read_bytes()
             # Linked programs differ in time stamps and identifiers.
-            files[name] = "<binary>" if b"\0" in data else normalized(data, tool.parent)
-    files["<exit code>"] = str(done.returncode)
-    files["<stderr>"] = normalized(done.stderr, tool.parent)
-    return files
+            files[name] = b"<binary>" if b"\0" in data else data
+    files["<exit code>"] = str(done.returncode).encode()
+    files["<stderr>"] = done.stderr
+    return files, short_path(build)
+
+
+def comparable(result, tool, build):
+    files, short = result
+    return {name: normalized(data, tool.parent, build, short)
+            for name, data in files.items() if not IGNORED.search(name)}
 
 
 def cache_entry(cache, source, build, generator):
-    digest = hashlib.sha256(f"{generator}\0{source}\0{build}".encode())
+    inputs = (generator, source, build, arguments(source, generator))
+    digest = hashlib.sha256(repr(inputs).encode())
     for path in sorted(source.rglob("*")):
         if path.is_file():
             digest.update(str(path.relative_to(source)).encode() + b"\0" + path.read_bytes() + b"\0")
@@ -84,7 +109,8 @@ def compare(args, source):
         oracle = configure(args.oracle, source, build, args.generator)
         if saved:
             saved.write_bytes(pickle.dumps(oracle))
-    candidate = configure(args.candidate, source, build, args.generator)
+    candidate = comparable(configure(args.candidate, source, build, args.generator), args.candidate, build)
+    oracle = comparable(oracle, args.oracle, build)
     differences = []
     for name in sorted(oracle.keys() | candidate.keys()):
         if name not in candidate:
