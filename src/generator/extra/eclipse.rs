@@ -1369,13 +1369,16 @@ impl<'a, 'b> Eclipse<'a, 'b> {
             // carry the directory's INCLUDE_DIRECTORIES and the
             // CMAKE_INCLUDE_CURRENT_DIR entries too.
             let entries = s.generator_targets(dir);
-            let globals: Vec<Target> = entries
-                .iter()
-                .filter_map(|entry| match entry {
-                    GeneratorTarget::Global(name) => Some(global_target(s, dir, name)),
-                    GeneratorTarget::Target(_) => None,
-                })
-                .collect();
+            let globals: Vec<Target> =
+                entries
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        GeneratorTarget::Global(name) => Some(
+                            crate::generator::target::global_target(s.ctx.interp, dir, name),
+                        ),
+                        GeneratorTarget::Target(_) => None,
+                    })
+                    .collect();
             let mut globals = globals.iter();
             let targets = entries.iter().filter_map(|entry| match entry {
                 GeneratorTarget::Target(target) => Some(*target),
@@ -1638,23 +1641,4 @@ impl<'a, 'b> Eclipse<'a, 'b> {
 pub fn generate(ctx: &GenCtx, globals: &[GlobalTarget]) {
     let s = Shared::new(ctx, globals);
     Eclipse::new(&s).generate();
-}
-
-/// The `GLOBAL_TARGET` `cmGlobalGenerator::CreateGlobalTarget` adds to
-/// `dir`: a Normal target whose INCLUDE_DIRECTORIES start from the
-/// directory property, as `cmTarget`'s constructor initializes it.
-fn global_target(s: &Shared, dir: usize, name: &str) -> Target {
-    let interp = s.ctx.interp;
-    let mut target = Target::new(name, TargetKind::GlobalTarget, dir);
-    if let Some(value) = interp.makefiles[dir].props.get("INCLUDE_DIRECTORIES") {
-        target.props.set("INCLUDE_DIRECTORIES", value.to_owned());
-        target.provenance.insert(
-            "INCLUDE_DIRECTORIES".to_owned(),
-            crate::commands::target::directory_entries(interp, dir, "INCLUDE_DIRECTORIES"),
-        );
-    }
-    if let Some(system) = interp.ext.directory_system_includes.get(&dir) {
-        target.system_include_directories.clone_from(system);
-    }
-    target
 }

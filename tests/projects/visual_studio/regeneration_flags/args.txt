@@ -1,0 +1,2 @@
+--compile-no-warning-as-error
+--link-no-warning-as-error

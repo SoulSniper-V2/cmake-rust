@@ -799,57 +799,6 @@ fn add_link_build_phase(
     Ok(())
 }
 
-/// `cmGlobalGenerator::IsExcluded(root, target)`.
-fn is_excluded(ctx: &GenCtx, root: usize, target: &Target) -> bool {
-    if !super::super::ninja::is_in_build_system(target) {
-        return true;
-    }
-    if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
-        // Expand the property value per configuration.
-        let (mut true_count, mut false_count) = (0, 0);
-        for config in &ctx.configs {
-            let evaluated = ctx.for_config(config).for_directory(root).genex_with_dag(
-                value,
-                target,
-                target,
-                "EXCLUDE_FROM_ALL",
-                None,
-            );
-            if crate::util::is_on(&evaluated) {
-                true_count += 1;
-            } else {
-                false_count += 1;
-            }
-        }
-        if true_count > 0 && false_count > 0 {
-            ctx.error(
-                ctx.dir_backtrace(root),
-                format!(
-                    "The EXCLUDE_FROM_ALL property of target \"{}\" varies by configuration. This is not supported by the \"Xcode\" generator.",
-                    target.name
-                ),
-            );
-        }
-        return true_count > 0;
-    }
-    // The target is included in its directory; check the directory.
-    let mut at = Some(target.makefile);
-    while let Some(dir) = at {
-        if dir == root {
-            return false;
-        }
-        if ctx.interp.makefiles[dir]
-            .props
-            .get("EXCLUDE_FROM_ALL")
-            .is_some_and(crate::util::is_on)
-        {
-            return true;
-        }
-        at = ctx.interp.makefiles[dir].parent;
-    }
-    false
-}
-
 /// `GetTargetLinkFlagsVar`.
 fn link_flags_var(target: &Target) -> &'static str {
     if matches!(
@@ -1820,7 +1769,7 @@ pub(crate) fn add_extra_targets(interp: &mut Interp) {
                         (
                             key.clone(),
                             target.name.clone(),
-                            is_excluded(&ctx, root, target),
+                            super::super::target::is_excluded(&ctx, root, target),
                         )
                     })
                 })

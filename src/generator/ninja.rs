@@ -1804,15 +1804,19 @@ impl<'a> NinjaGenerator<'a> {
                 false,
             ));
         }
+        let mut rebuild = vec![cmake.clone(), "--regenerate-during-build".into()];
+        if self.ctx.interp.ignore_compile_warning_as_error {
+            rebuild.push("--compile-no-warning-as-error".into());
+        }
+        if self.ctx.interp.ignore_link_warning_as_error {
+            rebuild.push("--link-no-warning-as-error".into());
+        }
+        rebuild.push(format!("-S{}", self.home_source));
+        rebuild.push(format!("-B{}", self.home_binary));
         infos.push((
             "rebuild_cache".into(),
             "Running CMake to regenerate build system...".into(),
-            vec![vec![
-                cmake.clone(),
-                "--regenerate-during-build".into(),
-                format!("-S{}", self.home_source),
-                format!("-B{}", self.home_binary),
-            ]],
+            vec![rebuild],
             Vec::new(),
             true,
         ));
@@ -3530,51 +3534,12 @@ impl<'a> NinjaGenerator<'a> {
     /// for compilation).
     fn check_cxx_module_status(&mut self, target: &Target, sources: &[gt::SourceInfo]) {
         let modules = ModuleSupport::new(&self.ctx, target, &self.config);
-        let scannable = gt::have_cxx20_module_sources(target)
-            || sources
-                .iter()
-                .any(|source| source.language == "CXX" && modules.need_dyndep_for_source(source));
-        if !scannable {
+        // Ninja has module support; only the toolchain level can fail.
+        if !modules.check_status(sources) {
             return;
         }
-        // Ninja has module support; only the toolchain level can fail.
         let module_files = modules.files();
         let level = modules.level();
-        match level {
-            CxxSupportLevel::MissingCxx => self.ctx.error(
-                self.ctx.dir_backtrace(target.makefile),
-                format!(
-                    "The target named \"{}\" has C++ sources that use modules, but the \"CXX\" language has not been enabled.",
-                    target.name
-                ),
-            ),
-            CxxSupportLevel::NoCxx20 => {
-                let effective = match flags::standard::effective_standard(
-                    &self.ctx,
-                    target,
-                    &self.config,
-                    "CXX",
-                ) {
-                    Some(standard) => format!("; found \"cxx_std_{standard}\""),
-                    None => "; no C++ standard found".to_owned(),
-                };
-                self.ctx.error(
-                    self.ctx.dir_backtrace(target.makefile),
-                    format!(
-                        "The target named \"{}\" has C++ sources that use modules, but does not include \"cxx_std_20\" (or newer) among its `target_compile_features`{effective}.",
-                        target.name
-                    ),
-                );
-            }
-            CxxSupportLevel::MissingRule => self.ctx.error(
-                self.ctx.dir_backtrace(target.makefile),
-                format!(
-                    "The target named \"{}\" has C++ sources that may use modules, but the compiler does not provide a way to discover the import graph dependencies.  See the cmake-cxxmodules(7) manual for details.  Use the CMAKE_CXX_SCAN_FOR_MODULES variable to enable or disable scanning.",
-                    target.name
-                ),
-            ),
-            CxxSupportLevel::Supported => {}
-        }
         for file in module_files {
             match sources
                 .iter()
@@ -5919,8 +5884,8 @@ impl<'a> NinjaGenerator<'a> {
             return;
         }
         let language = &source.language;
-        let source_shell = self.shell(&source.path);
-        let object_shell = self.shell(object);
+        let source_shell = self.shell_path(&source.path);
+        let object_shell = self.shell_path(object);
         let cuda_mode = if language == "CUDA" {
             self.cuda_compile_mode(target)
         } else {

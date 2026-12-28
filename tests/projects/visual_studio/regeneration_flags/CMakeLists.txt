@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.30)
+project(RegenerationFlags C)
+set(CMAKE_COMPILE_WARNING_AS_ERROR ON)
+set(CMAKE_LINK_WARNING_AS_ERROR ON)
+add_executable(app main.c)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/main.c")

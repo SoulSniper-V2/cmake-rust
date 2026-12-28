@@ -680,7 +680,7 @@ pub fn usage_origin(
     let mut ctx = EvalContext {
         config,
         language: Some(language),
-        evaluate_for_buildsystem: true,
+        evaluate_for_buildsystem: is_sources(property),
         ..EvalContext::default()
     };
     let mut evaluator = Evaluator {
@@ -766,6 +766,12 @@ pub fn target_usage(
     usage_requirements(host, target, property, &mut ctx)
 }
 
+/// Only source lists may refer to objects through the build system's
+/// configuration placeholder.
+fn is_sources(property: &str) -> bool {
+    matches!(property, "SOURCES" | "INTERFACE_SOURCES")
+}
+
 /// Like [`target_usage`], reading the configuration, language, device-link
 /// mode and output flags from `ctx`. Warnings (e.g. CMP0081) are appended to
 /// `ctx.warnings`.
@@ -782,7 +788,7 @@ pub fn usage_requirements(
         language,
     };
     let previous = evaluator.ctx.evaluate_for_buildsystem;
-    evaluator.ctx.evaluate_for_buildsystem = true;
+    evaluator.ctx.evaluate_for_buildsystem = is_sources(property);
     let result = evaluator.collect_usage(target, property);
     evaluator.ctx.evaluate_for_buildsystem = previous;
     result

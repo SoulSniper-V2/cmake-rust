@@ -1,6 +1,13 @@
 //! cmVisualStudioGeneratorOptions and the cmIDEOptions flag-table parser.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
+
+use super::VsGeneratorState;
+use super::xml::Elem;
+use crate::generator::ctx::GenCtx;
+use crate::outconv::{FLAG_ALLOW_MAKE_VARIABLES, FLAG_VSIDE, shell_get_argument};
+use crate::util::{CompareOp, version_compare};
 
 const USER_VALUE: u32 = 1;
 const USER_IGNORED: u32 = 2;
@@ -47,15 +54,8 @@ impl FlagValue {
             self.0[0].push_str(value);
         }
     }
-    #[allow(dead_code)]
     pub fn single(&self) -> Option<&str> {
         (self.0.len() == 1).then_some(self.0[0].as_str())
-    }
-    pub fn joined(&self) -> String {
-        self.0.join(";")
-    }
-    pub fn values(&self) -> &[String] {
-        &self.0
     }
 }
 
@@ -64,13 +64,11 @@ pub enum Tool {
     Compiler,
     ResourceCompiler,
     Linker,
-    #[allow(dead_code)]
-    Librarian,
 }
 
 pub struct Options {
     pub tool: Tool,
-    table: Vec<FlagTableEntry>,
+    table: Rc<Vec<FlagTableEntry>>,
     pub defines: Vec<String>,
     pub includes: Vec<String>,
     pub flags: BTreeMap<String, FlagValue>,
@@ -81,7 +79,7 @@ pub struct Options {
 }
 
 impl Options {
-    pub fn new(tool: Tool, table: Vec<FlagTableEntry>) -> Self {
+    pub fn new(tool: Tool, table: Rc<Vec<FlagTableEntry>>) -> Self {
         Self {
             tool,
             table,
@@ -143,7 +141,8 @@ impl Options {
             }
             let body = &flag[1..];
             let mut handled = false;
-            for (index, entry) in self.table.clone().iter().enumerate() {
+            let table = self.table.clone();
+            for (index, entry) in table.iter().enumerate() {
                 if entry.name.is_empty() {
                     break;
                 }
@@ -207,10 +206,12 @@ impl Options {
     }
 
     fn store_unknown_flag(&mut self, flag: &str) {
-        self.append_flag_string(&self.unknown_field.clone(), &escape_vshell(flag));
+        self.append_flag_string(
+            &self.unknown_field.clone(),
+            &shell_get_argument(flag, FLAG_ALLOW_MAKE_VARIABLES | FLAG_VSIDE),
+        );
     }
 
-    #[allow(dead_code)]
     pub fn add_define(&mut self, define: impl Into<String>) {
         self.defines.push(define.into());
     }
@@ -226,7 +227,6 @@ impl Options {
             .or_default()
             .set(value.to_owned());
     }
-    #[allow(dead_code)]
     pub fn append_flag(&mut self, key: &str, value: &str) {
         self.flags
             .entry(key.to_owned())
@@ -245,11 +245,9 @@ impl Options {
     pub fn has_flag(&self, key: &str) -> bool {
         self.flags.contains_key(key)
     }
-    #[allow(dead_code)]
     pub fn get_flag(&self, key: &str) -> Option<&str> {
         self.flags.get(key).and_then(FlagValue::single)
     }
-    #[allow(dead_code)]
     pub fn prepend_inherited_string(&mut self, key: &str) {
         if let Some(value) = self.flags.get_mut(key)
             && value.0.len() == 1
@@ -257,110 +255,238 @@ impl Options {
             value.0[0] = format!("%({key}) {}", value.0[0]);
         }
     }
+    pub fn set_flag(&mut self, key: &str, values: Vec<String>) {
+        self.flags.insert(key.to_owned(), FlagValue(values));
+    }
+
+    /// Whether `name` is defined, with or without a value.
+    pub fn has_define(&self, name: &str) -> bool {
+        self.defines.iter().any(|define| {
+            define
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+        })
+    }
+
+    /// `FixManifestUACFlags`.
+    pub fn fix_manifest_uac_flags(&mut self) {
+        let Some(flag) = self.get_flag("EnableUAC").map(str::to_owned) else {
+            return;
+        };
+        let options: Vec<&str> = flag
+            .split(' ')
+            .filter(|option| !option.is_empty())
+            .collect();
+        if options == ["NO"] {
+            self.add_flag("EnableUAC", "false");
+            return;
+        }
+        for option in options {
+            let Some((key, value)) = option.split_once('=') else {
+                continue;
+            };
+            let value = value
+                .strip_prefix('\'')
+                .and_then(|value| value.strip_suffix('\''))
+                .unwrap_or(value);
+            match (key, value) {
+                ("level", "asInvoker") => self.add_flag("UACExecutionLevel", "AsInvoker"),
+                ("level", "highestAvailable") => {
+                    self.add_flag("UACExecutionLevel", "HighestAvailable");
+                }
+                ("level", "requireAdministrator") => {
+                    self.add_flag("UACExecutionLevel", "RequireAdministrator");
+                }
+                ("uiAccess", "true" | "false") => self.add_flag("UACUIAccess", value),
+                _ => {}
+            }
+        }
+        self.add_flag("EnableUAC", "true");
+    }
+
+    /// `OutputPreprocessorDefinitions`.
+    pub fn output_defines(&self, element: &mut Elem<'_>, lang: &str, condition: Option<&str>) {
+        if self.defines.is_empty() {
+            return;
+        }
+        let mut value = String::from("%(PreprocessorDefinitions)");
+        let mut seen = HashSet::new();
+        for define in self.defines.iter().filter(|define| seen.insert(*define)) {
+            let define = escape_msbuild(define);
+            value.push(';');
+            if lang == "RC" {
+                value.push_str(&define.replace('"', "\\\""));
+            } else {
+                value.push_str(&define);
+            }
+        }
+        output_flag(element, "PreprocessorDefinitions", &value, condition);
+    }
+
+    /// `OutputAdditionalIncludeDirectories`.
+    pub fn output_includes(&self, element: &mut Elem<'_>, lang: &str, condition: Option<&str>) {
+        if self.includes.is_empty() {
+            return;
+        }
+        let tag = if matches!(lang, "ASM_MASM" | "ASM_NASM") {
+            "IncludePaths"
+        } else {
+            "AdditionalIncludeDirectories"
+        };
+        let mut value = String::new();
+        for include in &self.includes {
+            let mut include = include.replace('/', "\\");
+            if lang == "ASM_NASM" {
+                include.push('\\');
+            }
+            value.push_str(&escape_msbuild(&include));
+            value.push(';');
+        }
+        value.push_str(&format!("%({tag})"));
+        output_flag(element, tag, &value, condition);
+    }
+
+    /// `OutputFlagMap`.
+    pub fn output_flag_map(&self, element: &mut Elem<'_>, condition: Option<&str>) {
+        for (name, values) in &self.flags {
+            let values: Vec<String> = values.0.iter().map(|value| escape_msbuild(value)).collect();
+            output_flag(element, name, &values.join(";"), condition);
+        }
+    }
+
     pub fn using_debug_info(&self) -> bool {
         self.flags.contains_key("DebugInformationFormat")
     }
 }
 
-fn escape_vshell(flag: &str) -> String {
-    // cmOutputConverter::EscapeWindowsShellArgument with Shell_Flag_VSIDE.
-    if flag.is_empty() {
-        return "\"\"".to_owned();
+/// `OutputFlag`: `condition` is set for the options of one source.
+fn output_flag(element: &mut Elem<'_>, tag: &str, value: &str, condition: Option<&str>) {
+    match condition {
+        Some(condition) => element.platform_config_tag(tag, condition, value),
+        None => element.element(tag, value),
     }
-    if !flag.bytes().any(|b| matches!(b, b' ' | b'\t' | b'"')) {
-        return flag.to_owned();
-    }
-    let mut out = String::from("\"");
-    let mut backslashes = 0;
-    for ch in flag.chars() {
-        if ch == '\\' {
-            backslashes += 1;
-        } else {
-            if ch == '"' {
-                out.push_str(&"\\".repeat(backslashes * 2 + 1));
-                out.push('"');
-            } else {
-                out.push_str(&"\\".repeat(backslashes));
-                out.push(ch);
-            }
-            backslashes = 0;
-        }
-    }
-    out.push_str(&"\\".repeat(backslashes * 2));
-    out.push('"');
-    out
 }
 
 pub fn escape_msbuild(value: &str) -> String {
     value.replace(';', "%3B")
 }
 
-pub fn load_flag_table(cmake_root: &str, toolset: &str, table: &str) -> Vec<FlagTableEntry> {
-    let mut candidates = Vec::new();
-    if table == "LIB" || table == "RC" || table == "MASM" {
-        let major = match toolset {
-            "v140" => "v14",
-            "v141" => "v14",
-            "v142" => "v14",
-            "v143" => "v14",
-            other => other,
+/// `cmLoadFlagTableJson`.
+fn read_flag_table(path: &str, instance_version: &str) -> Option<Vec<FlagTableEntry>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let json = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let mut result = Vec::new();
+    for item in json.as_array()? {
+        let string = |name: &str| {
+            item.get(name)
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+                .to_owned()
         };
-        candidates.push(format!(
-            "{cmake_root}/Templates/MSBuild/FlagTables/{major}_{table}.json"
-        ));
-    }
-    candidates.push(format!(
-        "{cmake_root}/Templates/MSBuild/FlagTables/{toolset}_{table}.json"
-    ));
-    for path in candidates {
-        let Ok(text) = std::fs::read_to_string(&path) else {
+        let minimum = string("vsmin");
+        if !minimum.is_empty()
+            && (instance_version.is_empty()
+                || version_compare(CompareOp::Less, instance_version, &minimum))
+        {
             continue;
-        };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
-        };
-        let mut result = Vec::new();
-        for item in json.as_array().into_iter().flatten() {
-            let mut special = 0;
-            for flag in item
-                .get("flags")
-                .and_then(|v| v.as_array())
-                .into_iter()
-                .flatten()
-            {
-                special |= match flag.as_str().unwrap_or_default() {
-                    "UserValue" => USER_VALUE,
-                    "UserIgnored" => USER_IGNORED,
-                    "UserRequired" => USER_REQUIRED,
-                    "Continue" => CONTINUE,
-                    "SemicolonAppendable" => SEMICOLON_APPENDABLE,
-                    "UserFollowing" => USER_FOLLOWING,
-                    "CaseInsensitive" => CASE_INSENSITIVE,
-                    "SpaceAppendable" => SPACE_APPENDABLE,
-                    "CommaAppendable" => COMMA_APPENDABLE,
-                    _ => 0,
-                };
-            }
-            result.push(FlagTableEntry {
-                name: item
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                switch: item
-                    .get("switch")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                value: item
-                    .get("value")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-                special,
-            });
         }
-        return result;
+        let mut special = 0;
+        for flag in item
+            .get("flags")
+            .and_then(|value| value.as_array())
+            .into_iter()
+            .flatten()
+        {
+            special |= match flag.as_str().unwrap_or_default() {
+                "UserValue" => USER_VALUE,
+                "UserIgnored" => USER_IGNORED,
+                "UserRequired" => USER_REQUIRED,
+                "Continue" => CONTINUE,
+                "SemicolonAppendable" => SEMICOLON_APPENDABLE,
+                "UserFollowing" => USER_FOLLOWING,
+                "CaseInsensitive" => CASE_INSENSITIVE,
+                "SpaceAppendable" => SPACE_APPENDABLE,
+                "CommaAppendable" => COMMA_APPENDABLE,
+                _ => 0,
+            };
+        }
+        result.push(FlagTableEntry {
+            name: string("name"),
+            switch: string("switch"),
+            value: string("value"),
+            special,
+        });
     }
-    Vec::new()
+    Some(result)
+}
+
+/// The table name for a known toolset, or an empty string
+/// (`GetClFlagTableName` and its siblings).
+fn toolset_table_name(toolset: &str, table: &str) -> &'static str {
+    let canonical = toolset.strip_suffix("_xp").unwrap_or(toolset);
+    // Only CL compares the newer toolsets without removing the suffix.
+    let newer = if table == "CL" { toolset } else { canonical };
+    match table {
+        "CL" | "Link" if newer == "v142" => "v142",
+        "CL" | "Link" if newer == "v141" => "v141",
+        "CL" | "Link" if canonical == "v140" => "v140",
+        "RC" | "LIB" | "MASM" if matches!(canonical, "v140" | "v141" | "v142") => "v14",
+        "CL" | "Link" | "RC" | "LIB" | "MASM" => match canonical {
+            "v120" => "v12",
+            "v110" => "v11",
+            "v100" => "v10",
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+/// `cmGlobalVisualStudio10Generator::LoadFlagTable`.
+pub fn load_flag_table(
+    ctx: &GenCtx<'_>,
+    state: &VsGeneratorState,
+    table: &str,
+) -> Result<Vec<FlagTableEntry>, String> {
+    let find = |name: &str| {
+        let platform = state.platform_name();
+        let custom = &state.custom_flag_table_dir;
+        let mut candidates = Vec::new();
+        if !custom.is_empty() {
+            candidates.push(format!("{custom}/{platform}_{name}_{table}.json"));
+            candidates.push(format!("{custom}/{platform}_{table}.json"));
+        }
+        let root = ctx.var_safe(0, "CMAKE_ROOT");
+        candidates.push(format!(
+            "{root}/Templates/MSBuild/FlagTables/{name}_{table}.json"
+        ));
+        candidates
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists())
+    };
+    let toolset = state.platform_toolset();
+    let specific = toolset_table_name(toolset, table);
+    let path = if specific.is_empty() {
+        let generic = toolset.strip_suffix("_xp").unwrap_or(toolset);
+        let default = match (table, state.version) {
+            ("MARMASM" | "NASM", _) => "v10",
+            ("RC" | "LIB" | "MASM", _) | (_, 14) => "v14",
+            (_, 15) => "v141",
+            (_, 16) => "v142",
+            _ => "v143",
+        };
+        let default = if state.version == 14 && matches!(table, "CL" | "Link") {
+            "v140"
+        } else {
+            default
+        };
+        find(generic).or_else(|| find(default)).ok_or_else(|| {
+            format!("JSON flag table for {table} not found for toolset {generic} {default}")
+        })?
+    } else {
+        find(specific).ok_or_else(|| {
+            format!("JSON flag table for {table} not found for toolset {specific}")
+        })?
+    };
+    read_flag_table(&path, &state.instance_version)
+        .ok_or_else(|| format!("JSON flag table could not be loaded:\n  {path}"))
 }

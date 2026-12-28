@@ -48,6 +48,8 @@ pub struct TargetDepend {
 pub(crate) struct DepGraph<'i> {
     pub targets: Vec<&'i Target>,
     pub edges: Vec<Vec<DepEdge>>,
+    /// The targets of each dependency cycle, from its tail to its head.
+    pub chains: Vec<Vec<usize>>,
     /// `cmComputeTargetDepends::Compute` returned false (a cycle that
     /// cannot be broken).
     pub failed: bool,
@@ -66,6 +68,22 @@ pub(crate) fn compute_target_depends(ctx: &GenCtx) -> bool {
     !failed
 }
 
+/// `cmComputeTargetDepends::ComputeFinalDepends` orders the targets of a
+/// dependency cycle in a chain.  Only its head is a dependee of targets
+/// outside of the cycle, and only its tail depends on them.  Returns whether
+/// `target` is the head and the tail of its chain.
+pub(crate) fn chain_ends(ctx: &GenCtx, target: &Target) -> (bool, bool) {
+    compute_target_depends(ctx);
+    let graph = ctx.dep_graph.borrow().clone().expect("the graph");
+    let target = std::ptr::from_ref(target) as usize;
+    graph
+        .cycles
+        .get(&target)
+        .map_or((true, true), |(head, tail)| {
+            (*head == target, *tail == target)
+        })
+}
+
 /// `cmGlobalGenerator::GetTargetDirectDepends`: `head`'s dependees in the
 /// global generator's target order. The graph unites all configurations.
 pub(crate) fn direct_depends(ctx: &GenCtx, head: &Target) -> Rc<Vec<TargetDepend>> {
@@ -76,12 +94,13 @@ pub(crate) fn direct_depends(ctx: &GenCtx, head: &Target) -> Rc<Vec<TargetDepend
         graph
     });
     graph
+        .depends
         .get(&(std::ptr::from_ref(head) as usize))
         .cloned()
         .unwrap_or_default()
 }
 
-fn compute_all(ctx: &GenCtx) -> (HashMap<usize, Rc<Vec<TargetDepend>>>, bool) {
+fn compute_all(ctx: &GenCtx) -> (crate::generator::ctx::DepGraph, bool) {
     let contexts: Vec<GenCtx> = if ctx.multi_config {
         ctx.configs
             .iter()
@@ -133,7 +152,23 @@ fn compute_all(ctx: &GenCtx) -> (HashMap<usize, Rc<Vec<TargetDepend>>>, bool) {
             Rc::new(depends.into_values().collect()),
         );
     }
-    (result, graph.failed)
+    let address = |index: usize| std::ptr::from_ref(graph.targets[index]) as usize;
+    let cycles = graph
+        .chains
+        .iter()
+        .flat_map(|chain| {
+            let ends = chain.first().zip(chain.last());
+            let (tail, head) = ends.expect("a chain has targets");
+            let ends = (address(*head), address(*tail));
+            chain.iter().map(move |&index| (address(index), ends))
+        })
+        .collect();
+    let graph_failed = graph.failed;
+    let depends = result;
+    (
+        crate::generator::ctx::DepGraph { depends, cycles },
+        graph_failed,
+    )
 }
 
 /// `cmComputeTargetDepends::Compute`, with one query per configuration.
@@ -250,6 +285,7 @@ fn compute_with<'i>(
         return DepGraph {
             targets,
             edges: Vec::new(),
+            chains: Vec::new(),
             failed: true,
         };
     }
@@ -334,6 +370,7 @@ fn compute_with<'i>(
     }
     let mut heads = vec![0; components.members.len()];
     let mut tails = vec![0; components.members.len()];
+    let mut chains = Vec::new();
     let mut result: Vec<Vec<DepEdge>> = vec![Vec::new(); targets.len()];
     for (component, nodes) in components.members.iter().enumerate() {
         let mut linear = LinearComponent {
@@ -359,6 +396,7 @@ fn compute_with<'i>(
                 return DepGraph {
                     targets,
                     edges: Vec::new(),
+                    chains: Vec::new(),
                     failed: true,
                 };
             }
@@ -369,7 +407,8 @@ fn compute_with<'i>(
         if let Some(&head) = linear.order.last() {
             heads[component] = head;
         }
-        for pair in linear.order.windows(2) {
+        let order = linear.order;
+        for pair in order.windows(2) {
             // The linking edges that linearize a component carry no
             // backtrace (`cmListFileBacktrace()` in IntraComponent).
             result[pair[1]].push(DepEdge {
@@ -378,6 +417,9 @@ fn compute_with<'i>(
                 cross: false,
                 backtrace: Rc::default(),
             });
+        }
+        if order.len() > 1 {
+            chains.push(order);
         }
     }
     for (node, edges) in intermediate.iter().enumerate() {
@@ -400,6 +442,7 @@ fn compute_with<'i>(
     DepGraph {
         targets,
         edges: result,
+        chains,
         failed: false,
     }
 }

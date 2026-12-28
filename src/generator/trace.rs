@@ -146,7 +146,8 @@ impl<'c, 'a> Tracer<'c, 'a> {
             queue: VecDeque::new(),
             queued: HashSet::new(),
             name_map: BTreeMap::new(),
-            record_source_edges: ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode"),
+            record_source_edges: ctx.interp.get_def("CMAKE_GENERATOR") == Some("Xcode")
+                || ctx.interp.ext.visual_studio.is_some(),
             current_source: None,
             traced: Traced::default(),
         };

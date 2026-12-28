@@ -610,8 +610,13 @@ pub fn xcode_link_options(ctx: &GenCtx, target: &Target, config: &str, language:
     {
         append(&mut flags, value);
     }
-    // LINK_OPTIONS are escaped.
-    let options: Vec<String> = inputs
+    append_options_gen(&inputs, &mut flags, host_link_options(&inputs));
+    flags
+}
+
+/// `LINK_OPTIONS` without the options of the device link step.
+fn host_link_options(inputs: &Flags<'_, '_>) -> Vec<String> {
+    inputs
         .usage("LINK_OPTIONS")
         .into_iter()
         .scan(false, |device_only, item| {
@@ -623,9 +628,57 @@ pub fn xcode_link_options(ctx: &GenCtx, target: &Target, config: &str, language:
             }
         })
         .flatten()
-        .collect();
-    append_options_gen(&inputs, &mut flags, options);
+        .collect()
+}
+
+/// The flags that `cmVisualStudio10TargetGenerator::ComputeLinkOptions`
+/// parses for the `Link` element.
+pub fn visual_studio_link_flags(
+    ctx: &GenCtx,
+    target: &Target,
+    config: &str,
+    language: &str,
+) -> String {
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang: language,
+    };
+    let kind = match target.kind {
+        TargetKind::Executable => "EXE",
+        TargetKind::ModuleLibrary => "MODULE",
+        _ => "SHARED",
+    };
+    let mut flags = String::new();
+    let variable = inputs.config_flags(&format!("CMAKE_{kind}_LINKER_FLAGS"));
+    append_link_variable(&inputs, &mut flags, &variable);
+    let configured = format!("LINK_FLAGS_{}", config.to_ascii_uppercase());
+    for value in ["LINK_FLAGS", &configured]
+        .into_iter()
+        .filter_map(|name| inputs.prop(name))
+    {
+        flags.push(' ');
+        flags.push_str(value);
+    }
+    append_options_gen(&inputs, &mut flags, host_link_options(&inputs));
+    warning_as_error(&inputs, &mut flags);
     flags
+}
+
+/// `cmGeneratorTarget::GetLinkerTool` for the Visual Studio generators.
+pub fn visual_studio_linker_tool(ctx: &GenCtx, target: &Target, config: &str) -> String {
+    let language = crate::generator::target::linker_language(ctx, target, config);
+    let inputs = Flags {
+        ctx,
+        target,
+        config,
+        lang: &language,
+    };
+    if inputs.lang_var("LINK_MODE").as_deref() != Some("LINKER") {
+        return inputs.var("CMAKE_LINKER").unwrap_or_default();
+    }
+    selected_linker(&inputs).unwrap_or_default()
 }
 
 fn unix_makefiles_link_script(ctx: &GenCtx) -> bool {
@@ -637,7 +690,10 @@ fn unix_makefiles_link_script(ctx: &GenCtx) -> bool {
 /// `cmGlobalGenerator::GetEncodedLiteral`: Ninja encodes `$` and newlines;
 /// Unix Makefiles has no additional build-file encoding inside link.txt.
 fn encode_literal_gen(inputs: &Flags<'_, '_>, value: &str) -> String {
-    if unix_makefiles_link_script(inputs.ctx) || xcode(inputs.ctx) {
+    if unix_makefiles_link_script(inputs.ctx)
+        || xcode(inputs.ctx)
+        || inputs.ctx.interp.ext.visual_studio.is_some()
+    {
         value.to_owned()
     } else {
         encode_literal(value)

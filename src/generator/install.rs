@@ -584,7 +584,7 @@ pub(super) fn bmi_script(ctx: &GenCtx, target: &Target) -> String {
     };
     format!(
         "{}/install-cxx-module-bmi-{config}.cmake",
-        target::support_directory(ctx, target)
+        target::cmf_support_directory(ctx, target)
     )
 }
 

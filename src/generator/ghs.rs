@@ -541,7 +541,7 @@ fn ordered_custom_commands<'a>(
 
 /// The HEADERS file-set files of the directory's build-system targets
 /// (`eval_file_set_dirs`/`eval_file_set_files` as in the codemodel).
-fn header_file_set_files(ctx: &GenCtx, dir: usize) -> BTreeSet<String> {
+pub(super) fn header_file_set_files(ctx: &GenCtx, dir: usize) -> BTreeSet<String> {
     let mut paths = BTreeSet::new();
     for key in &ctx.interp.makefiles[dir].targets {
         let Some(target) = ctx.interp.ext.targets.get(key) else {

@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.30)
+project(GlobVerify C)
+file(GLOB sources CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.c")
+add_executable(glob_verify ${sources})
+add_subdirectory(sub)

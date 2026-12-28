@@ -2493,7 +2493,7 @@ fn write_build_export(ctx: &GenCtx, file: &str, export: &BuildExport) -> std::io
                 out,
                 "include $(CLEAR_VARS)\nLOCAL_MODULE := {}\nLOCAL_SRC_FILES := {}\n",
                 record.name,
-                crate::commands::sysinfo::convert_to_unix_output_path(&path)
+                crate::commands::sysinfo::convert_to_output_path(&path)
             )
             .unwrap();
             let props = ex.populate_interface_props(record);
@@ -2883,16 +2883,15 @@ pub(super) fn write_install_export(
     }
     // C++ module include files.
     if !module_dir.is_empty() {
-        let modules = Path::new(&temp).join(module_dir);
+        let modules = format!("{temp}/{module_dir}");
         let set_name = &export.set;
-        let main = modules.join(format!("cxx-modules-{set_name}.cmake"));
+        let main = format!("{modules}/cxx-modules-{set_name}.cmake");
         let module_destination = format!("{dest}/{module_dir}");
         let installed_dir = format!("$ENV{{DESTDIR}}{}/", absolute_dest(&module_destination));
         let content = "# Load information for each installed configuration.\nfile(GLOB _cmake_cxx_module_includes \"${CMAKE_CURRENT_LIST_DIR}/cxx-modules-".to_owned()
             + set_name
             + "-*.cmake\")\nforeach(_cmake_cxx_module_include IN LISTS _cmake_cxx_module_includes)\n  include(\"${_cmake_cxx_module_include}\")\nendforeach()\nunset(_cmake_cxx_module_include)\nunset(_cmake_cxx_module_includes)\n";
-        write_if_different(&main, &content)?;
-        let main = main.to_string_lossy().into_owned();
+        write_if_different(Path::new(&main), &content)?;
         replacement_check(
             config_rules,
             config_indent,
@@ -2922,12 +2921,11 @@ pub(super) fn write_install_export(
                         );
                         writeln!(content, "include(\"${{CMAKE_CURRENT_LIST_DIR}}/{name}\")")
                             .unwrap();
-                        target_files.push(modules.join(name).to_string_lossy().into_owned());
+                        target_files.push(format!("{modules}/{name}"));
                     }
                 }
-                let per_config = modules.join(format!("cxx-modules-{set_name}-{suffix}.cmake"));
-                write_if_different(&per_config, &content)?;
-                let per_config = per_config.to_string_lossy().into_owned();
+                let per_config = format!("{modules}/cxx-modules-{set_name}-{suffix}.cmake");
+                write_if_different(Path::new(&per_config), &content)?;
                 module_files.insert(config, (per_config, target_files));
             }
             for (config, (per_config, _)) in &module_files {

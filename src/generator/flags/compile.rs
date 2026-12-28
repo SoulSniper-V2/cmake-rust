@@ -3,7 +3,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use super::{
-    Flags, append, append_options, cmake_space, output_path_for_existing, shell, shell_flag,
+    Flags, append, append_options, cmake_space, output_path, shell, shell_flag,
     shell_with_make_vars, unix_command_line,
 };
 use crate::cache::convert_to_unix_slashes as unix_slashes;
@@ -1066,17 +1066,7 @@ fn system_include_dirs(inputs: &Flags<'_, '_>) -> HashSet<String> {
         .iter()
         .map(|dir| unix_slashes(dir))
         .collect();
-    // cmGlobalGenerator::FinalizeTargetConfiguration marks the standard
-    // include paths for every enabled language as system paths.
-    for language in &inputs.ctx.interp.langs.enabled {
-        if let Some(value) = inputs.var(&format!("CMAKE_{language}_STANDARD_INCLUDE_DIRECTORIES")) {
-            system.extend(
-                expand_list(&value, false)
-                    .iter()
-                    .map(|dir| unix_slashes(dir)),
-            );
-        }
-    }
+    system.extend(standard_include_directories(inputs));
     // cmTarget::GetSystemIncludeDirectories: include_directories(SYSTEM) and
     // target_include_directories(SYSTEM) entries of the target itself.
     for entry in &inputs.target.system_include_directories {
@@ -1089,6 +1079,22 @@ fn system_include_dirs(inputs: &Flags<'_, '_>) -> HashSet<String> {
     // their frameworks): cmGeneratorTarget::IsSystemIncludeDirectory.
     system.extend(inputs.system_include_cache().iter().cloned());
     system
+}
+
+/// `cmGlobalGenerator::FinalizeTargetConfiguration` marks the standard
+/// include paths for every enabled language as system paths.
+pub(super) fn standard_include_directories(inputs: &Flags<'_, '_>) -> Vec<String> {
+    let mut dirs = Vec::new();
+    for language in &inputs.ctx.interp.langs.enabled {
+        if let Some(value) = inputs.var(&format!("CMAKE_{language}_STANDARD_INCLUDE_DIRECTORIES")) {
+            dirs.extend(
+                expand_list(&value, false)
+                    .iter()
+                    .map(|dir| unix_slashes(dir)),
+            );
+        }
+    }
+    dirs
 }
 
 fn includes(inputs: &Flags<'_, '_>, source: &SourceInfo, properties: &Props) -> String {
@@ -1366,6 +1372,14 @@ fn include_flags_in(
         .then(|| inputs.var(&format!("CMAKE_INCLUDE_SYSTEM_FLAG_{}", inputs.lang)))
         .flatten();
     let quote_paths = inputs.var("CMAKE_QUOTE_INCLUDE_PATHS").is_some();
+    // cmLocalNinjaGenerator::ConvertToIncludeReference does not shorten
+    // paths with spaces.
+    let ninja = inputs
+        .ctx
+        .interp
+        .get_def("CMAKE_GENERATOR")
+        .is_none_or(|generator| generator.starts_with("Ninja"));
+    let include_reference = |dir: &str| output_path(dir, response, !ninja);
     let fw_flag = if is_on_opt(inputs.var("APPLE").as_deref()) {
         inputs
             .lang_var("FRAMEWORK_SEARCH_FLAG")
@@ -1396,7 +1410,7 @@ fn include_flags_in(
                 } else {
                     flags.push_str(fw_flag);
                 }
-                flags.push_str(&output_path_for_existing(&fw_dir, response));
+                flags.push_str(&include_reference(&fw_dir));
                 flags.push(' ');
             }
             continue;
@@ -1410,7 +1424,7 @@ fn include_flags_in(
             }
             flag_used = true;
         }
-        let path = output_path_for_existing(dir, response);
+        let path = include_reference(dir);
         if quote_paths && !path.starts_with('"') {
             flags.push('"');
             flags.push_str(&path);

@@ -282,8 +282,8 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
         }
     }
     // cmMakefile::EnableLanguage: cmGlobalGenerator::GetCMakeCFGIntDir is "."
-    // for single-configuration generators and "${CONFIGURATION}" for
-    // multi-configuration generators.
+    // for single-configuration generators and the build tool's own
+    // configuration variable for multi-configuration generators.
     let multi_config = interp.ext.multi_config;
     let xcode = interp.get_def("CMAKE_GENERATOR") == Some("Xcode");
     if xcode && let Some((version, _)) = interp.langs.xcode_version.clone() {
@@ -296,6 +296,8 @@ fn enable_language_common(interp: &mut Interp, languages: &[String], optional: b
             "CMAKE_CFG_INTDIR",
             if xcode {
                 crate::generator::xcode::CONFIGURATION
+            } else if interp.ext.visual_studio.is_some() {
+                "$(Configuration)"
             } else {
                 "${CONFIGURATION}"
             },

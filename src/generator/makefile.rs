@@ -1434,7 +1434,8 @@ impl<'a> MakefileGenerator<'a> {
         let support_rel_top = format!("{rel_home}{support_rel_cur}");
         let mut impl_depends = ImplicitDepends::default();
         let sources = gt::sources(self.ctx, target, &config);
-        self.check_cxx_module_status(target, &sources);
+        // Makefiles cannot scan C++ modules: this rejects such targets.
+        ModuleSupport::new(self.ctx, target, &self.ctx.config).check_status(&sources);
         let mut build = build_file_header("");
         apply_verbose_default(self.ctx, &mut build);
         build = build
@@ -1628,26 +1629,6 @@ impl<'a> MakefileGenerator<'a> {
         );
         self.write_clean_files(target, &object_paths, &custom_clean, &extra_clean);
         self.implicit.insert(target.name.clone(), impl_depends);
-    }
-
-    /// Unix Makefiles have no C++ module scanning support; upstream rejects
-    /// scannable module targets before writing their rules.
-    fn check_cxx_module_status(&self, target: &Target, sources: &[gt::SourceInfo]) {
-        let modules = ModuleSupport::new(self.ctx, target, &self.ctx.config);
-        let scannable = gt::have_cxx20_module_sources(target)
-            || sources
-                .iter()
-                .any(|source| source.language == "CXX" && modules.need_dyndep_for_source(source));
-        if scannable {
-            self.ctx.error(
-                self.ctx.dir_backtrace(target.makefile),
-                format!(
-                    "The target named \"{}\" has C++ sources that may use modules, but modules are not supported by this generator:\n  {}\nModules are supported only by Ninja, Ninja Multi-Config, and Visual Studio generators for VS 17.4 and newer.  See the cmake-cxxmodules(7) manual for details.  Use the CMAKE_CXX_SCAN_FOR_MODULES variable to enable or disable scanning.",
-                    target.name,
-                    flavor().name
-                ),
-            );
-        }
     }
 
     fn compiler_depends_enabled(&self, target: &Target) -> bool {
@@ -5881,7 +5862,17 @@ impl<'a> MakefileGenerator<'a> {
             "rebuild_cache",
             "Running CMake to regenerate build system...",
             &[format!(
-                "{cmake} --regenerate-during-build -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)"
+                "{cmake} --regenerate-during-build{}{} -S$(CMAKE_SOURCE_DIR) -B$(CMAKE_BINARY_DIR)",
+                if self.ctx.interp.ignore_compile_warning_as_error {
+                    " --compile-no-warning-as-error"
+                } else {
+                    ""
+                },
+                if self.ctx.interp.ignore_link_warning_as_error {
+                    " --link-no-warning-as-error"
+                } else {
+                    ""
+                },
             )],
             &[],
         );

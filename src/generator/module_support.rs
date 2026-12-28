@@ -119,6 +119,73 @@ impl<'c, 'i> ModuleSupport<'c, 'i> {
             .get_or_init(|| support_level(self.ctx, self.target, self.config))
     }
 
+    /// `cmGlobalGenerator::CheckCxxModuleSupport`.
+    fn generator_supports_modules(&self) -> bool {
+        match &self.ctx.interp.ext.visual_studio {
+            Some(state) => state.version >= 17,
+            None => matches!(
+                self.ctx.interp.get_def("CMAKE_GENERATOR"),
+                Some("Ninja" | "Ninja Multi-Config")
+            ),
+        }
+    }
+
+    /// Whether the target's C++ sources are scanned by default.
+    pub(super) fn scans_by_default(&self) -> bool {
+        self.need_cxx_dyndep() == CxxModuleSupport::Enabled
+    }
+
+    /// `cmGeneratorTarget::CheckCxxModuleStatus`.  Returns whether the
+    /// target has sources to scan and the generator can do that.
+    pub(super) fn check_status(&self, sources: &[SourceInfo]) -> bool {
+        let scannable = super::target::have_cxx20_module_sources(self.target)
+            || sources
+                .iter()
+                .any(|source| source.language == "CXX" && self.need_dyndep_for_source(source));
+        if !scannable {
+            return false;
+        }
+        let name = &self.target.name;
+        let error = |message| {
+            self.ctx
+                .error(self.ctx.dir_backtrace(self.target.makefile), message);
+        };
+        if !self.generator_supports_modules() {
+            error(format!(
+                "The target named \"{name}\" has C++ sources that may use modules, but modules are not supported by this generator:\n  {}\nModules are supported only by Ninja, Ninja Multi-Config, and Visual Studio generators for VS 17.4 and newer.  See the cmake-cxxmodules(7) manual for details.  Use the CMAKE_CXX_SCAN_FOR_MODULES variable to enable or disable scanning.",
+                self.ctx
+                    .interp
+                    .get_def("CMAKE_GENERATOR")
+                    .unwrap_or_default()
+            ));
+            return false;
+        }
+        match self.level() {
+            CxxSupportLevel::MissingCxx => error(format!(
+                "The target named \"{name}\" has C++ sources that use modules, but the \"CXX\" language has not been enabled."
+            )),
+            CxxSupportLevel::NoCxx20 => {
+                let effective = match super::flags::standard::effective_standard(
+                    self.ctx,
+                    self.target,
+                    self.config,
+                    "CXX",
+                ) {
+                    Some(standard) => format!("; found \"cxx_std_{standard}\""),
+                    None => "; no C++ standard found".to_owned(),
+                };
+                error(format!(
+                    "The target named \"{name}\" has C++ sources that use modules, but does not include \"cxx_std_20\" (or newer) among its `target_compile_features`{effective}."
+                ));
+            }
+            CxxSupportLevel::MissingRule => error(format!(
+                "The target named \"{name}\" has C++ sources that may use modules, but the compiler does not provide a way to discover the import graph dependencies.  See the cmake-cxxmodules(7) manual for details.  Use the CMAKE_CXX_SCAN_FOR_MODULES variable to enable or disable scanning."
+            )),
+            CxxSupportLevel::Supported => {}
+        }
+        true
+    }
+
     /// `cmGeneratorTarget::NeedCxxDyndep`.
     fn need_cxx_dyndep(&self) -> CxxModuleSupport {
         *self.dyndep.get_or_init(|| {
@@ -133,10 +200,7 @@ impl<'c, 'i> ModuleSupport<'c, 'i> {
                 Some(prop) => util::is_on(prop),
                 None => {
                     have_rule
-                        && matches!(
-                            self.ctx.interp.get_def("CMAKE_GENERATOR"),
-                            Some("Ninja" | "Ninja Multi-Config")
-                        )
+                        && self.generator_supports_modules()
                         && self
                             .ctx
                             .interp

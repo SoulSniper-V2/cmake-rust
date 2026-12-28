@@ -6,11 +6,20 @@ use md5::{Digest, Md5};
 
 use super::project::{ProjectWriter, UtilityRule, VsTarget};
 use super::sln::{SlnProject, write_solution};
+use super::vcxproj::{SourcesVisited, TargetGenerator};
 use super::write_if_different;
 use crate::generator::ctx::GenCtx;
+use crate::generator::link::target_graph::chain_ends;
+use crate::generator::target;
 use crate::state::TargetKind;
 
-pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
+/// Writes every project and solution.  `after_directory` runs after the
+/// targets of a directory, and `after_directories` after those of the last.
+pub fn generate(
+    ctx: &GenCtx,
+    after_directory: &mut dyn FnMut(usize),
+    after_directories: &mut dyn FnMut(),
+) -> std::io::Result<()> {
     let Some(state) = ctx.interp.ext.visual_studio.clone() else {
         return Ok(());
     };
@@ -19,28 +28,22 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     } else {
         ctx.configs.clone()
     };
+    crate::generator::flags::set_rule_shell_flags(crate::outconv::FLAG_VSIDE, true, false);
     write_stamps(ctx)?;
     let writer = ProjectWriter {
         ctx,
         state: &state,
         configs: &configs,
+        flag_tables: Default::default(),
     };
+    let visited = SourcesVisited::default();
     let root_bin = ctx.interp.home_binary.clone();
 
     let mut normal = Vec::new();
     for target in ctx.targets_in_order() {
-        if target.imported || target.alias_of.is_some() || target.synthetic {
-            continue;
-        }
-        if !matches!(
-            target.kind,
-            TargetKind::Executable
-                | TargetKind::StaticLibrary
-                | TargetKind::SharedLibrary
-                | TargetKind::ModuleLibrary
-                | TargetKind::ObjectLibrary
-                | TargetKind::Utility
-        ) {
+        if target.kind == TargetKind::GlobalTarget
+            || !crate::generator::ninja::is_in_build_system(target)
+        {
             continue;
         }
         let dir = ctx.interp.makefiles[target.makefile].binary_dir.clone();
@@ -68,10 +71,28 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
     };
     let globals = global_targets(ctx);
 
-    for project in &normal {
+    // Each directory writes its targets in dependency order.
+    let order = crate::generator::target_order_index(ctx);
+    let mut ordered: Vec<&VsTarget> = normal.iter().collect();
+    ordered.sort_by_cached_key(|project| {
         let target = project.target.expect("normal");
+        let index = order.get(&ctx.target_key(target)).copied();
+        (target.makefile, index.unwrap_or(usize::MAX))
+    });
+    let write_target = |project: &VsTarget| -> std::io::Result<()> {
+        if project.external().is_some() {
+            return Ok(());
+        }
+        let target = project.target.expect("normal");
+        if !matches!(
+            target.kind,
+            TargetKind::Utility | TargetKind::InterfaceLibrary
+        ) {
+            ctx.for_directory(target.makefile)
+                .report_unknown_linker_language(target);
+        }
         let mut refs = Vec::new();
-        if let Some(z) = &zero {
+        if let Some(z) = zero.as_ref().filter(|_| chain_ends(ctx, target).1) {
             refs.push(z.clone());
         }
         for candidate in direct_depends(ctx, &normal, target) {
@@ -83,17 +104,31 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         }
         sort_references(&mut refs);
         refs.dedup_by(|a, b| a.name == b.name);
-        if target.kind == TargetKind::Utility {
-            writer.write_user_utility(project, &refs)?;
-        } else {
-            writer.write_target(project, &refs)?;
-        }
+        let depends: Vec<String> = refs
+            .iter()
+            .filter_map(|reference| reference.target)
+            .filter(|dependency| dependency.makefile == target.makefile)
+            .map(|dependency| ctx.target_key(dependency))
+            .collect();
+        inherit_visited(&visited, &ctx.target_key(target), &depends);
+        TargetGenerator::new(&writer, project).generate(&refs, &visited)?;
         write_labels(
             ctx,
             target,
             &format!("{}/CMakeFiles/{}.dir", project.dir, project.name),
-        )?;
+        )
+    };
+    // cmGlobalGenerator::Generate: the targets, install rules and tests of
+    // each directory, then the build export sets.
+    for dir in 0..ctx.interp.makefiles.len() {
+        for project in &ordered {
+            if project.target.is_some_and(|target| target.makefile == dir) {
+                write_target(project)?;
+            }
+        }
+        after_directory(dir);
     }
+    after_directories();
 
     if let Some(z) = &zero {
         let stamp = format!("{}/CMakeFiles/generate.stamp", root_bin);
@@ -101,9 +136,10 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         write_rule_file(&rule_file)?;
         writer.write_utility(
             z,
+            0,
             &[],
             None,
-            UtilityRule::RegenerateZero {
+            &UtilityRule::RegenerateZero {
                 rule_file,
                 inputs: list_inputs(ctx),
             },
@@ -117,7 +153,9 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             .iter()
             .filter(|project| {
                 project.target.is_some_and(|target| {
-                    dirs.contains(&target.makefile) && !target_is_excluded(ctx, root, target)
+                    dirs.contains(&target.makefile)
+                        && !target::is_excluded(ctx, root, target)
+                        && chain_ends(ctx, target).0
                 })
             })
             .collect();
@@ -129,12 +167,10 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         sort_references(&mut refs);
         writer.write_utility(
             &all_builds[&root],
+            root,
             &refs,
             None,
-            UtilityRule::RegenerateNormal {
-                dir: root,
-                inputs: directory_list_inputs(ctx, root),
-            },
+            &UtilityRule::RegenerateNormal,
         )?;
         built.insert(root, targets);
     }
@@ -152,9 +188,10 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             sort_references(&mut refs);
             writer.write_utility(
                 &project,
+                dir,
                 &refs,
                 Some((&global.command, global.name == "INSTALL")),
-                UtilityRule::Force { rule_file, force },
+                &UtilityRule::Force { rule_file, force },
             )?;
         }
     }
@@ -175,7 +212,7 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             .filter(|project| {
                 project.target.is_some_and(|target| {
                     dirs.contains(&target.makefile)
-                        && !directory_is_excluded(ctx, root, target.makefile)
+                        && !target::directory_is_excluded(ctx, root, target.makefile)
                 })
             })
             .collect();
@@ -211,24 +248,50 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             add(zero, Vec::new());
         }
         for project in members.into_values() {
-            let depends = direct_depends(ctx, &normal, project.target.expect("normal"));
-            add(
-                project,
-                with_zero(depends.iter().map(|t| t.name.clone()).collect()),
-            );
+            let target = project.target.expect("normal");
+            // An external project names its dependencies, not all of which
+            // are targets.
+            let depends = if project.external().is_some() {
+                let utilities = target.dependencies.keys();
+                with_zero(utilities.map(|name| name.to_string()).collect())
+            } else {
+                let depends = direct_depends(ctx, &normal, target);
+                let names = depends.iter().map(|t| t.name.clone()).collect();
+                if chain_ends(ctx, target).1 {
+                    with_zero(names)
+                } else {
+                    names
+                }
+            };
+            add(project, depends);
         }
         let depended: BTreeSet<String> = sln
             .iter()
             .flat_map(|project| project.dependencies.iter().cloned())
             .collect();
         for project in &mut sln {
-            project.active_configs = active_configs(ctx, project.target, root, &configs, &depended);
+            project.active_configs = if project.target.external().is_some() {
+                configs.iter().cloned().collect()
+            } else {
+                active_configs(ctx, project.target, root, &configs, &depended)
+            };
         }
         // Projects are ordered by name, with ALL_BUILD first.
         sln[1..].sort_by(|a, b| a.target.name.cmp(&b.target.name));
         write_solution(ctx, &state, &configs, name, root_dir, &sln)?;
     }
     Ok(())
+}
+
+/// A target does not repeat the custom commands of the targets it depends on
+/// in the same directory.
+fn inherit_visited(visited: &SourcesVisited, key: &str, depends: &[String]) {
+    let mut visited = visited.borrow_mut();
+    let mut mine = std::collections::HashSet::new();
+    for depend in depends {
+        mine.extend(visited.get(depend).into_iter().flatten().cloned());
+    }
+    visited.insert(key.to_owned(), mine);
 }
 
 /// A target that cmGlobalGenerator adds to every directory.
@@ -320,44 +383,6 @@ fn direct_depends<'p, 'a>(
             })
         })
         .collect()
-}
-
-fn target_is_excluded(ctx: &GenCtx, root: usize, target: &crate::state::Target) -> bool {
-    if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
-        let mut true_count = 0;
-        let mut false_count = 0;
-        for config in &ctx.configs {
-            let evaluated = ctx.for_config(config).genex(value, Some(target), None);
-            if crate::util::is_on(&evaluated) {
-                true_count += 1;
-            } else {
-                false_count += 1;
-            }
-        }
-        if true_count > 0 && false_count == 0 {
-            return true;
-        }
-    }
-    directory_is_excluded(ctx, root, target.makefile)
-}
-
-/// `cmGlobalGenerator::IsExcluded` for a directory below a project's root.
-fn directory_is_excluded(ctx: &GenCtx, root: usize, dir: usize) -> bool {
-    let mut at = Some(dir);
-    while let Some(dir) = at {
-        if dir == root {
-            return false;
-        }
-        if ctx.interp.makefiles[dir]
-            .props
-            .get("EXCLUDE_FROM_ALL")
-            .is_some_and(crate::util::is_on)
-        {
-            return true;
-        }
-        at = ctx.interp.makefiles[dir].parent;
-    }
-    false
 }
 
 fn use_folder_property(ctx: &GenCtx) -> bool {
@@ -455,27 +480,16 @@ fn active_configs(
     active
 }
 
-fn directory_list_inputs(ctx: &GenCtx, dir: usize) -> Vec<String> {
-    let mut files: BTreeSet<String> = ctx.interp.makefiles[dir]
-        .list_files
-        .iter()
-        .cloned()
-        .collect();
-    files.remove(&format!(
-        "{}/CMakeLists.txt",
-        ctx.interp.makefiles[dir].source_dir
-    ));
-    files.into_iter().collect()
-}
-
+/// The inputs of ZERO_CHECK, which is created before generation adds more.
 fn list_inputs(ctx: &GenCtx) -> Vec<String> {
-    let mut files = BTreeSet::new();
-    for mf in &ctx.interp.makefiles {
-        for file in &mf.list_files {
-            files.insert(file.clone());
-        }
-    }
-    files.into_iter().collect()
+    let files: BTreeSet<String> = ctx
+        .interp
+        .makefiles
+        .iter()
+        .flat_map(|makefile| makefile.list_files.iter().cloned())
+        .collect();
+    let stamp = ctx.interp.ext.glob_verify.as_ref().map(|(_, stamp)| stamp);
+    files.into_iter().chain(stamp.cloned()).collect()
 }
 
 fn rule_path(root_bin: &str, output: &str) -> String {
@@ -493,16 +507,14 @@ fn write_rule_file(path: &str) -> std::io::Result<()> {
 
 fn write_stamps(ctx: &GenCtx) -> std::io::Result<()> {
     // cmLocalVisualStudio7Generator::WriteStampFiles: one stamp and one
-    // dependency list per directory.  The root stamp list then names every
-    // directory stamp for ZERO_CHECK's --check-stamp-list invocation.
-    let mut stamp_list = String::new();
-    for mf in &ctx.interp.makefiles {
+    // dependency list per directory.
+    for (dir, mf) in ctx.interp.makefiles.iter().enumerate() {
         let root = format!("{}/CMakeFiles", mf.binary_dir);
         write_if_different(
             &format!("{root}/generate.stamp"),
             b"# CMake generation timestamp file for this directory.\n",
         )?;
-        let mut inputs: Vec<String> = mf.list_files.clone();
+        let mut inputs = ctx.list_files(dir);
         inputs.sort();
         inputs.dedup();
         let mut depend = String::from("# CMake generation dependency list for this directory.\n");
@@ -511,11 +523,28 @@ fn write_stamps(ctx: &GenCtx) -> std::io::Result<()> {
             depend.push('\n');
         }
         write_if_different(&format!("{root}/generate.stamp.depend"), depend.as_bytes())?;
-        stamp_list.push_str(&format!("{root}/generate.stamp\n"));
     }
+    Ok(())
+}
+
+/// `cmGlobalVisualStudio8Generator::AddCheckTarget`: the stamp files of all
+/// directories, for ZERO_CHECK's `--check-stamp-list`.
+pub(crate) fn write_stamp_list(interp: &crate::interp::Interp) -> std::io::Result<()> {
+    if crate::util::is_on(
+        interp
+            .get_def("CMAKE_SUPPRESS_REGENERATION")
+            .unwrap_or_default(),
+    ) {
+        return Ok(());
+    }
+    let stamps: String = interp
+        .makefiles
+        .iter()
+        .map(|makefile| format!("{}/CMakeFiles/generate.stamp\n", makefile.binary_dir))
+        .collect();
     write_if_different(
-        &format!("{}/CMakeFiles/generate.stamp.list", ctx.interp.home_binary),
-        stamp_list.as_bytes(),
+        &format!("{}/CMakeFiles/generate.stamp.list", interp.home_binary),
+        stamps.as_bytes(),
     )
 }
 
@@ -627,12 +656,30 @@ fn write_summary(
     // order.  Visual Studio's global projects follow the user's targets.
     let mut out = String::new();
     for (dir, mf) in ctx.interp.makefiles.iter().enumerate() {
-        let mut names: Vec<&str> = normal
-            .iter()
-            .filter(|project| project.dir == mf.binary_dir)
-            .map(|project| project.name.as_str())
-            .collect();
+        let targets = ctx.directory_targets(dir);
+        let written = |target: &&&crate::state::Target| {
+            normal.iter().any(|project| {
+                project
+                    .target
+                    .is_some_and(|own| std::ptr::eq(own, **target))
+            })
+        };
+        let mut names: Vec<&str> = Vec::new();
+        names.extend(
+            targets
+                .configured
+                .iter()
+                .filter(written)
+                .map(|t| t.name.as_str()),
+        );
         names.extend(globals.iter().map(|global| global.name));
+        names.extend(
+            targets
+                .generated
+                .iter()
+                .filter(written)
+                .map(|t| t.name.as_str()),
+        );
         if all_builds.contains_key(&dir) {
             names.push("ALL_BUILD");
         }

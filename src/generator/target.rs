@@ -2667,57 +2667,10 @@ fn collect_sources<'a>(
             backtrace,
         });
     }
-    // cmLocalGhsMultiGenerator::ComputeObjectFilenames: MULTI object names
-    // are normally the source basename without its last extension.  Only a
-    // case-insensitive basename collision uses the target-relative object
-    // path with '/' flattened to '_'.
-    if crate::generator::ghs::is_ghs_multi(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or("")) {
-        let mut counts = std::collections::HashMap::<String, usize>::new();
-        for source in &found {
-            if source.kind == SourceKind::ObjectSource {
-                let stem = std::path::Path::new(&source.path)
-                    .file_stem()
-                    .and_then(|name| name.to_str())
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                let extension = ctx
-                    .interp
-                    .langs
-                    .output_extension
-                    .get(&source.language)
-                    .cloned()
-                    .unwrap_or_else(|| ".o".to_owned());
-                *counts.entry(format!("{stem}{extension}")).or_default() += 1;
-            }
-        }
-        for source in &mut found {
-            if source.kind != SourceKind::ObjectSource {
-                continue;
-            }
-            let stem = std::path::Path::new(&source.path)
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or_default()
-                .to_owned();
-            let extension = ctx
-                .interp
-                .langs
-                .output_extension
-                .get(&source.language)
-                .cloned()
-                .unwrap_or_else(|| ".o".to_owned());
-            let simple = format!("{stem}{extension}");
-            if counts
-                .get(&simple.to_ascii_lowercase())
-                .copied()
-                .unwrap_or(0)
-                > 1
-            {
-                source.object_name = source.object_name.replace('/', "_");
-            } else {
-                source.object_name = simple;
-            }
-        }
+    let ghs =
+        crate::generator::ghs::is_ghs_multi(ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or(""));
+    if ghs || ctx.interp.ext.visual_studio.is_some() {
+        use_short_object_names(ctx, &mut found, ghs);
     }
     if !bad_objects.is_empty() {
         ctx.error(target.backtrace.clone(), format!(
@@ -2726,6 +2679,111 @@ fn collect_sources<'a>(
         ));
     }
     (found, context_dependent)
+}
+
+/// `cmGlobalGenerator::IsExcluded(root, target)`.
+/// Only for multi-config generators that cannot vary it by configuration.
+pub fn is_excluded(ctx: &GenCtx, root: usize, target: &Target) -> bool {
+    if !super::ninja::is_in_build_system(target) {
+        return true;
+    }
+    if let Some(value) = target.props.get("EXCLUDE_FROM_ALL") {
+        // Expand the property value per configuration.
+        let (mut true_count, mut false_count) = (0, 0);
+        for config in &ctx.configs {
+            let evaluated = ctx.for_config(config).for_directory(root).genex_with_dag(
+                value,
+                target,
+                target,
+                "EXCLUDE_FROM_ALL",
+                None,
+            );
+            if crate::util::is_on(&evaluated) {
+                true_count += 1;
+            } else {
+                false_count += 1;
+            }
+        }
+        if true_count > 0 && false_count > 0 {
+            ctx.error(
+                ctx.dir_backtrace(root),
+                format!(
+                    "The EXCLUDE_FROM_ALL property of target \"{}\" varies by configuration. This is not supported by the \"{}\" generator.",
+                    target.name,
+                    ctx.interp.get_def("CMAKE_GENERATOR").unwrap_or_default()
+                ),
+            );
+        }
+        return true_count > 0;
+    }
+    // The target is included in its directory; check the directory.
+    directory_is_excluded(ctx, root, target.makefile)
+}
+
+/// `cmGlobalGenerator::IsExcluded` for a directory below a project's root.
+pub fn directory_is_excluded(ctx: &GenCtx, root: usize, dir: usize) -> bool {
+    let mut at = Some(dir);
+    while let Some(dir) = at {
+        if dir == root {
+            return false;
+        }
+        if ctx.interp.makefiles[dir]
+            .props
+            .get("EXCLUDE_FROM_ALL")
+            .is_some_and(crate::util::is_on)
+        {
+            return true;
+        }
+        at = ctx.interp.makefiles[dir].parent;
+    }
+    false
+}
+
+/// The `GLOBAL_TARGET` `cmGlobalGenerator::CreateGlobalTarget` adds to
+/// `dir`: a Normal target whose INCLUDE_DIRECTORIES start from the
+/// directory property, as `cmTarget`'s constructor initializes it.
+pub fn global_target(interp: &crate::interp::Interp, dir: usize, name: &str) -> Target {
+    let mut target = Target::new(name, TargetKind::GlobalTarget, dir);
+    if let Some(value) = interp.makefiles[dir].props.get("INCLUDE_DIRECTORIES") {
+        target.props.set("INCLUDE_DIRECTORIES", value.to_owned());
+        target.provenance.insert(
+            "INCLUDE_DIRECTORIES".to_owned(),
+            crate::commands::target::directory_entries(interp, dir, "INCLUDE_DIRECTORIES"),
+        );
+    }
+    if let Some(system) = interp.ext.directory_system_includes.get(&dir) {
+        target.system_include_directories.clone_from(system);
+    }
+    target
+}
+
+/// The object name `cmLocalVisualStudioGenerator` gives a source that has a
+/// unique base name in its target.
+pub fn short_object_name(ctx: &GenCtx, path: &str, language: &str) -> String {
+    let extensions = &ctx.interp.langs.output_extension;
+    crate::util::filename_without_last_extension(path)
+        + extensions.get(language).map_or(".o", String::as_str)
+}
+
+/// `ComputeObjectFilenames` of the Visual Studio and Green Hills MULTI
+/// generators: object names are the base name of the source.  Only a
+/// case-insensitive collision uses the target-relative object path, which
+/// MULTI flattens.
+fn use_short_object_names(ctx: &GenCtx, sources: &mut [SourceInfo], flatten: bool) {
+    let mut counts = std::collections::HashMap::<String, usize>::new();
+    let compiled = |source: &&mut SourceInfo| source.kind == SourceKind::ObjectSource;
+    for source in sources.iter_mut().filter(compiled) {
+        let name = short_object_name(ctx, &source.path, &source.language);
+        *counts.entry(name.to_ascii_lowercase()).or_default() += 1;
+    }
+    for source in sources.iter_mut().filter(compiled) {
+        let name = short_object_name(ctx, &source.path, &source.language);
+        if counts[&name.to_ascii_lowercase()] == 1 {
+            source.object_name = name;
+        } else if flatten {
+            source.object_name = source.object_name.replace('/', "_");
+        }
+    }
 }
 
 /// `GetSourceFiles` and `ComputeObjectMapping`.

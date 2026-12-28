@@ -23,7 +23,8 @@ pub use compile::{
 pub(super) use compile::{fortran_module_dir, fortran_preprocess, fortran_source_include};
 pub use link::{
     cuda_compile_language_flags, device_link_flag_vars, link_dependency_file, link_flag_vars,
-    link_language_flag_vars, makefile_link_flags, xcode_link_options, xcode_lookup_flags,
+    link_language_flag_vars, makefile_link_flags, visual_studio_link_flags,
+    visual_studio_linker_tool, xcode_link_options, xcode_lookup_flags,
 };
 pub(super) use rule::expand_placeholders;
 pub use rule::{compiler_launcher, compiler_launcher_list, expand_rule};
@@ -1209,14 +1210,15 @@ fn shell_with_make_vars(text: &str) -> String {
 /// not rewrite directory separators; cmOutputConverter performs that step
 /// only when converting a path to the shell output format.
 pub(super) fn shell_path_with_make_vars(text: &str) -> String {
-    output_path_for_existing(text, false)
+    output_path(text, false, true)
 }
 
-/// `cmLocalGenerator::ConvertToIncludeReference` (ConvertToOutputForExisting)
-/// in the SHELL format, or with `response` the RESPONSE format used for
-/// include response files: no directory separator conversion, no make
-/// variables, and hyphens are quoted (Shell_Flag_IsResponse).
-pub(super) fn output_path_for_existing(text: &str, response: bool) -> String {
+/// `cmOutputConverter::ConvertToOutputFormat`, or with `existing`
+/// `ConvertToOutputForExisting`, in the SHELL format, or with `response` the
+/// RESPONSE format used for include response files: no directory separator
+/// conversion, no make variables, and hyphens are quoted
+/// (Shell_Flag_IsResponse).
+pub(super) fn output_path(text: &str, response: bool, existing: bool) -> String {
     let mut converted = text.to_owned();
     // ConvertDirectorySeparatorsForShell applies to the SHELL format only.
     if !response && rule_msys_shell() && converted.len() > 2 && converted.as_bytes()[1] == b':' {
@@ -1226,7 +1228,8 @@ pub(super) fn output_path_for_existing(text: &str, response: bool) -> String {
     if rule_windows_shell() && !response {
         converted = converted.replace('/', "\\");
     }
-    if rule_windows_shell()
+    if existing
+        && rule_windows_shell()
         && converted.contains([' ', '#'])
         && crate::platform::file_exists(&converted)
     {
@@ -1388,15 +1391,19 @@ pub(crate) fn is_system_include_directory(
     lang: &str,
     dir: &str,
 ) -> bool {
-    Flags {
+    let inputs = Flags {
         ctx,
         target,
         config,
         lang,
-    }
-    .system_include_cache()
-    .binary_search_by(|probe| probe.as_str().cmp(dir))
-    .is_ok()
+    };
+    inputs
+        .system_include_cache()
+        .binary_search_by(|probe| probe.as_str().cmp(dir))
+        .is_ok()
+        || compile::standard_include_directories(&inputs)
+            .iter()
+            .any(|standard| standard == dir)
 }
 
 /// `cmLocalGenerator::GetMSVCDebugFormatName`.

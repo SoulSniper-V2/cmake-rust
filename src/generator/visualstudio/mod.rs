@@ -297,14 +297,18 @@ pub fn fatal(interp: &mut Interp, text: String) -> bool {
 
 /// `cmGlobalVisualStudio7Generator::GetGUID`: an RFC 4122 version-3
 /// (MD5 name-based) UUID in the CMake namespace, uppercase.
-pub fn project_guid(binary_dir: &str, name: &str) -> String {
+/// `cmGlobalVisualStudio7Generator::GetGUID`.
+pub fn project_guid(interp: &Interp, name: &str) -> String {
     use md5::{Digest, Md5};
+    if let Some(guid) = interp.cache.value(&format!("{name}_GUID_CMAKE")) {
+        return guid.to_owned();
+    }
     const NAMESPACE: [u8; 16] = [
         0xee, 0x30, 0xc4, 0xbe, 0x51, 0x92, 0x4f, 0xb0, 0xb3, 0x35, 0x72, 0x2a, 0x2d, 0xff, 0xe7,
         0x60,
     ];
     let mut input = NAMESPACE.to_vec();
-    input.extend_from_slice(binary_dir.as_bytes());
+    input.extend_from_slice(interp.home_binary.as_bytes());
     input.push(b'|');
     input.extend_from_slice(name.as_bytes());
     let digest = Md5::digest(&input);
@@ -356,6 +360,7 @@ pub mod generate;
 pub mod options;
 pub mod project;
 pub mod sln;
+pub mod vcxproj;
 pub mod xml;
 
 fn split_fields(text: &str) -> Vec<String> {
@@ -879,9 +884,14 @@ fn find_vc_targets_path(interp: &mut Interp, state: &mut VsGeneratorState) -> bo
     if !state.custom_vc_targets_path.is_empty() {
         return true;
     }
+    // A try-compile is given the outer CMakeFiles directory.
     let root_bin = format!(
-        "{}/CMakeFiles/{}",
-        interp.home_binary,
+        "{}/{}",
+        interp
+            .langs
+            .configured_files_path
+            .clone()
+            .unwrap_or_else(|| format!("{}/CMakeFiles", interp.home_binary)),
         crate::interp::VERSION_STRING
     );
     let txt = format!("{root_bin}/VCTargetsPath.txt");

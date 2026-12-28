@@ -300,6 +300,15 @@ pub fn generate(interp: &mut Interp, options: &ConfigureOptions) -> i32 {
     if xcode {
         xcode::add_extra_targets(interp);
     }
+    if interp.ext.visual_studio.is_some()
+        && let Err(error) = visualstudio::generate::write_stamp_list(interp)
+    {
+        crate::configure::system_error(
+            Some(interp),
+            &format!("Unable to write generate.stamp.list: {error}"),
+        );
+        return -1;
+    }
     // cmMakefile::GenerateAfterGeneratorTargets: the build-database merge
     // commands attach once every generator target has registered its
     // database path, and before TraceDependencies resolves their produced

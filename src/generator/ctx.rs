@@ -410,7 +410,14 @@ pub(super) type LinkInformationCache =
     HashMap<(String, String), Option<Rc<super::link::LinkInformation>>>;
 
 /// Depender target pointer -> its direct dependees.
-pub type DepGraph = HashMap<usize, Rc<Vec<super::link::TargetDepend>>>;
+#[derive(Default)]
+pub struct DepGraph {
+    /// The dependees of each target, by address.
+    pub depends: HashMap<usize, Rc<Vec<super::link::TargetDepend>>>,
+    /// The first and the last target, in build order reversed, of the
+    /// dependency cycle that a target is part of.
+    pub cycles: HashMap<usize, (usize, usize)>,
+}
 
 /// Run a computation with the persistent generation caches, then return the
 /// caches to the caller so a later mutating pre-generation phase can resume
@@ -763,6 +770,21 @@ impl<'a> GenCtx<'a> {
             .iter()
             .filter_map(|name| self.interp.ext.targets.get(name))
             .collect()
+    }
+
+    /// `cmMakefile::GetListFiles`, with the files added during generation by
+    /// `cmMakefile::AddCMakeDependFile` (file(GENERATE) inputs), which this
+    /// implementation appends to the makefiles once generation ends.
+    pub fn list_files(&self, dir: usize) -> Vec<String> {
+        let mut files = self.interp.makefiles[dir].list_files.clone();
+        files.extend(
+            self.cmake_depend_files
+                .borrow()
+                .iter()
+                .filter(|(index, _)| *index == dir)
+                .map(|(_, file)| file.clone()),
+        );
+        files
     }
 
     /// Directory `dir`'s targets of `targets_in_order`, split where the
@@ -1388,36 +1410,14 @@ impl<'a> GenCtx<'a> {
         ) {
             // cmGlobalGenerator::CreateGenerationObjects: CheckTargetProperties.
             super::check_target_properties(self);
-            // The Visual Studio project writers run after the build export
-            // sets, so the local generators' linker-language check (in
-            // directory order) is made first.  The Makefile and Ninja
-            // generators report it while generating each target.
-            for dir in 0..self.interp.makefiles.len() {
-                for target in self.directory_targets(dir).iter() {
-                    if !target.imported
-                        && target.alias_of.is_none()
-                        && matches!(
-                            target.kind,
-                            TargetKind::Executable
-                                | TargetKind::StaticLibrary
-                                | TargetKind::SharedLibrary
-                                | TargetKind::ModuleLibrary
-                                | TargetKind::ObjectLibrary
-                        )
-                    {
-                        self.for_directory(dir)
-                            .report_unknown_linker_language(target);
-                    }
-                }
-            }
-            // Local generation (install and test files) precedes the global
-            // Visual Studio project writers, matching cmGlobalGenerator.
-            for dir in 0..self.interp.makefiles.len() {
-                report(super::install::write_install_script(self, dir));
-                report(super::tests::write_test_file(self, dir));
-            }
-            report(super::export::write_build_exports(self));
-            report(super::visualstudio::generate::generate(self));
+            report(super::visualstudio::generate::generate(
+                self,
+                &mut |dir| {
+                    report(super::install::write_install_script(self, dir));
+                    report(super::tests::write_test_file(self, dir));
+                },
+                &mut || report(super::export::write_build_exports(self)),
+            ));
         } else if self.interp.get_def("CMAKE_GENERATOR") == Some("Xcode") {
             // cmGlobalGenerator::CreateGenerationObjects: CheckTargetProperties.
             super::check_target_properties(self);

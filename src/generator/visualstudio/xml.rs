@@ -1,13 +1,11 @@
 //! Indentation/escaping semantics of cmVisualStudio10TargetGenerator::Elem.
 
-#[allow(dead_code, reason = "used by the Visual Studio project writer")]
 pub fn escape_attr(value: &str) -> String {
     escape_xml(value)
         .replace('"', "&quot;")
         .replace('\n', "&#10;")
 }
 
-#[allow(dead_code, reason = "used by the Visual Studio project writer")]
 pub fn escape_xml(value: &str) -> String {
     value
         .replace('&', "&amp;")
@@ -15,7 +13,6 @@ pub fn escape_xml(value: &str) -> String {
         .replace('>', "&gt;")
 }
 
-#[allow(dead_code, reason = "used by the Visual Studio project writer")]
 pub struct Elem<'a> {
     out: &'a mut String,
     indent: usize,
@@ -24,7 +21,6 @@ pub struct Elem<'a> {
     has_content: bool,
 }
 
-#[allow(dead_code, reason = "used by the Visual Studio project writer")]
 impl<'a> Elem<'a> {
     pub fn new(out: &'a mut String, tag: &str) -> Elem<'a> {
         Self::start(out, 0, tag)
@@ -47,6 +43,10 @@ impl<'a> Elem<'a> {
             has_elements: false,
             has_content: false,
         }
+    }
+
+    pub fn tag(&self) -> &str {
+        &self.tag
     }
 
     pub fn set_has_elements(&mut self) {

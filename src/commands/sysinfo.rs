@@ -1861,6 +1861,23 @@ fn generate_cmake_build_command(
     command
 }
 
+/// `cmSystemTools::ConvertToOutputPath`.
+pub(crate) fn convert_to_output_path(path: &str) -> String {
+    if !cfg!(windows) {
+        return convert_to_unix_output_path(path);
+    }
+    // kwsys ConvertToWindowsOutputPath: remove double backslashes, but not
+    // at the beginning.
+    let mut ret = path.replace('/', "\\");
+    while let Some(found) = ret.get(1..).and_then(|rest| rest.find("\\\\")) {
+        ret.remove(found + 1);
+    }
+    if ret.contains(' ') && !ret.starts_with('"') {
+        ret = format!("\"{ret}\"");
+    }
+    ret
+}
+
 /// `kwsys::SystemTools::ConvertToUnixOutputPath`.
 pub(crate) fn convert_to_unix_output_path(path: &str) -> String {
     // Remove "//" except at the beginning.

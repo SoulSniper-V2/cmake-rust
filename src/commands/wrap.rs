@@ -237,10 +237,67 @@ fn qt_wrap_ui(interp: &mut Interp, args: &[String]) -> CmdResult {
     Ok(())
 }
 
-/// Has an effect on Windows hosts only.
-fn include_external_msproject(_interp: &mut Interp, args: &[String]) -> CmdResult {
-    if args.len() < 2 {
+/// Has an effect with the Visual Studio generators only.
+fn include_external_msproject(interp: &mut Interp, args: &[String]) -> CmdResult {
+    let [name, path, options @ ..] = args else {
         return err("INCLUDE_EXTERNAL_MSPROJECT called with incorrect number of arguments");
+    };
+    if interp.ext.visual_studio.is_none() {
+        return Ok(());
+    }
+    let (mut kind, mut guid, mut platform) = ("", "", "");
+    let mut depends = Vec::new();
+    let mut options = options.iter().map(String::as_str);
+    while let Some(option) = options.next() {
+        let value = match option {
+            "TYPE" => &mut kind,
+            "GUID" => &mut guid,
+            "PLATFORM" => &mut platform,
+            _ => {
+                depends.push(option);
+                continue;
+            }
+        };
+        // Another keyword in place of the value starts over.
+        match options.clone().next() {
+            Some("TYPE" | "GUID" | "PLATFORM") | None => {}
+            Some(next) => {
+                *value = next;
+                options.next();
+            }
+        }
+    }
+    if !guid.is_empty() {
+        interp.cache.add(
+            &format!("{name}_GUID_CMAKE"),
+            Some(guid),
+            Some("Stored GUID"),
+            crate::cache::CacheType::Internal,
+        );
+    }
+    // A utility target that stores enough information to refer to the
+    // project from the solution.
+    let exclude = crate::util::is_on_opt(interp.mf().props.get("EXCLUDE_FROM_ALL"));
+    let key = crate::commands::target::create_target(
+        interp,
+        name,
+        crate::state::TargetKind::Utility,
+        false,
+        false,
+    );
+    let target = interp.ext.targets.get_mut(&key).expect("the new target");
+    if exclude {
+        target.props.set("EXCLUDE_FROM_ALL", "TRUE".to_owned());
+    }
+    let path = crate::cache::convert_to_unix_slashes(path);
+    target.props.set("EXTERNAL_MSPROJECT", path);
+    for (property, value) in [("VS_PROJECT_TYPE", kind), ("VS_PLATFORM_MAPPING", platform)] {
+        if !value.is_empty() {
+            target.props.set(property, value.to_owned());
+        }
+    }
+    for depend in depends {
+        target.add_utility_dependency(depend, &[]);
     }
     Ok(())
 }
