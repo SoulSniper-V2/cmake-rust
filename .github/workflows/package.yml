@@ -1,0 +1,124 @@
+name: Packages
+
+# Builds the macOS and Windows packages and checks each one against Kitware's
+# official CMake 4.1.0 release on the same machine.
+on:
+  workflow_dispatch:
+  push:
+    branches: [package-native]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: cmake-rust-macos-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+            oracle: cmake-4.1.0-macos-universal.tar.gz
+            sha256: 08cbe0b807799a90216923acf457481538c8d0608a19ba9203219387427a4055
+            bin: cmake-4.1.0-macos-universal/CMake.app/Contents
+          - name: cmake-rust-macos-x86_64
+            os: macos-15-intel
+            target: x86_64-apple-darwin
+            oracle: cmake-4.1.0-macos-universal.tar.gz
+            sha256: 08cbe0b807799a90216923acf457481538c8d0608a19ba9203219387427a4055
+            bin: cmake-4.1.0-macos-universal/CMake.app/Contents
+          - name: cmake-rust-windows-x86_64
+            os: windows-2022
+            target: x86_64-pc-windows-msvc
+            oracle: cmake-4.1.0-windows-x86_64.zip
+            sha256: 5c09d23786daa89ac433a1a8237f2bdee9f420fb0f2b8a9aded7894d532c0076
+            bin: cmake-4.1.0-windows-x86_64
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Keep line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Kitware/CMake
+          ref: 2a2c2e0b2658f7c07e00fcf649882fd5578c2fc1
+          path: target/kitware
+      - uses: dtolnay/rust-toolchain@1.95.0
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Install Ninja
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then brew list ninja >/dev/null 2>&1 || brew install ninja; else choco install ninja -y --no-progress; fi
+          ninja --version
+      - name: Build
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then export RUSTFLAGS="-C target-feature=+crt-static"; fi
+          cargo build --release --locked --bins --target ${{ matrix.target }}
+      - name: Build libcurl and libarchive
+        if: runner.os == 'Windows'
+        run: |
+          "$VCPKG_INSTALLATION_ROOT/vcpkg.exe" install "curl[core,ssl]" "libarchive[core,bzip2,lzma,zstd]" \
+            --triplet x64-windows-cmake-rust --overlay-triplets scripts/vcpkg-triplets \
+            --x-install-root target/vcpkg
+      - name: Package
+        run: |
+          python -c "" 2>/dev/null && py=python || py=python3
+          extra=()
+          if [ "$RUNNER_OS" = Windows ]; then extra=(--dll-prefix target/vcpkg/x64-windows-cmake-rust); fi
+          $py scripts/package-native.py ${{ matrix.name }} --kitware target/kitware \
+            --target ${{ matrix.target }} --output target/package ${extra[@]+"${extra[@]}"}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: target/package/${{ matrix.name }}.*
+      - name: Fetch Kitware's release
+        run: |
+          mkdir -p target/oracle && cd target/oracle
+          curl -fsSLO https://github.com/Kitware/CMake/releases/download/v4.1.0/${{ matrix.oracle }}
+          echo "${{ matrix.sha256 }}  ${{ matrix.oracle }}" > sum
+          if [ "$RUNNER_OS" = macOS ]; then shasum -a 256 -c sum; tar xzf ${{ matrix.oracle }}; else sha256sum -c sum; unzip -q ${{ matrix.oracle }}; fi
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the package
+        run: |
+          python -c "" 2>/dev/null && py=python || py=python3
+          mkdir -p "target/unpacked here"
+          if [ "$RUNNER_OS" = macOS ]; then
+            tar xzf target/package/${{ matrix.name }}.tar.gz -C "target/unpacked here"
+            generators=(--generator Ninja --generator "Unix Makefiles" --generator Xcode)
+          else
+            unzip -q target/package/${{ matrix.name }}.zip -d "target/unpacked here"
+            generators=(--generator Ninja --generator "NMake Makefiles" --generator "Visual Studio 17 2022")
+          fi
+          $py scripts/verify-native-package.py --candidate "target/unpacked here/${{ matrix.name }}/bin" \
+            --oracle "target/oracle/${{ matrix.bin }}/bin" --work "target/package check" "${generators[@]}"
+      - name: Script-mode comparison
+        run: |
+          python -c "" 2>/dev/null && py=python || py=python3
+          suffix=""; if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
+          export CMAKE_RUST_DATA_ROOT="$PWD/target/oracle/${{ matrix.bin }}/share/cmake-4.1"
+          if [ "$RUNNER_OS" = Windows ]; then export CMAKE_RUST_DATA_ROOT="$(cygpath -m "$CMAKE_RUST_DATA_ROOT")" CMAKE_RUST_TEST_PATH="$(cygpath -w /c/Windows/System32)"; fi
+          rc=0
+          $py scripts/difftest.py --candidate "target/unpacked here/${{ matrix.name }}/bin/cmake$suffix" \
+            --oracle "target/oracle/${{ matrix.bin }}/bin/cmake$suffix" -j 4 -v > target/difftest.log 2>&1 || rc=$?
+          grep '^FAIL' target/difftest.log | head -40 || true
+          tail -1 target/difftest.log
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ${{ matrix.name }}-log
+          path: target/difftest.log
+          if-no-files-found: ignore
