@@ -72,6 +72,7 @@ def normalized(data, prefix, build, short):
         # Kitware orders the dependencies by memory address too.
         text = f"{text.count(chr(13))} line ends\n{canonical_fileapi_target(text)}"
     # The tools' paths may differ in whether they need quotes.
+    text = re.sub(r'\\"(<CMAKE>[^" ]*)\\"', r"\1", text)  # in JSON
     return re.sub(r'"(<CMAKE>[^" ]*)"', r"\1", text)
 
 
