@@ -1,0 +1,15 @@
+# Script cases whose output legitimately differs from Kitware's official
+# binary on macOS. The expected text is what the Linux reference prints.
+# libc++ hashes and normalizes std::filesystem paths differently.
+macOS tests/scripts/cmake_path/hash-dot-dot.cmake
+macOS tests/scripts/cmake_path/hash-empty.cmake
+macOS tests/scripts/cmake_path/hash-normal.cmake
+macOS tests/scripts/cmake_path/hash-root.cmake
+macOS tests/scripts/cmake_path/normal-dot-dot.cmake
+# libc++ opens and reads directories as streams differently.
+macOS tests/scripts/file/create-link-copy-on-error-missing.cmake
+macOS tests/scripts/file/read-directory.cmake
+# Error text of macOS's libcurl instead of the bundled one.
+macOS tests/scripts/file/download-upload.cmake
+# std::sort leaves equal keys in another order.
+macOS tests/scripts/misc/list-sort-equal-keys.cmake
