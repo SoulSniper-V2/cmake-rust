@@ -76,7 +76,7 @@ def main():
         assert len(tests(tested)) >= 1 and "out of 2" in tested, tested
         run(candidate / "cmake", "--install", build, *config, "--prefix", work / ("in " + generator))
         assert len(installed(work / ("in " + generator))) == 1
-        run(candidate / "cmake", "--build", build, *config, "--target", "PACKAGE" if multi else "package")
+        run(candidate / "cmake", "--build", build, *config, "--target", "PACKAGE" if generator.startswith("Visual Studio") else "package")
         assert list(build.glob("tools-0.1.1-*.tar.gz")), "no package"
         print(f"PASS {generator}: build, test, install and package targets", flush=True)
 

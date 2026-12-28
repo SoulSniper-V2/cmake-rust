@@ -105,6 +105,7 @@ jobs:
           $py scripts/verify-native-package.py --candidate "target/unpacked here/${{ matrix.name }}/bin" \
             --oracle "target/oracle/${{ matrix.bin }}/bin" --work "target/package check" "${generators[@]}"
       - name: Script-mode comparison
+        if: success() || failure()
         run: |
           python -c "" 2>/dev/null && py=python || py=python3
           suffix=""; if [ "$RUNNER_OS" = Windows ]; then suffix=.exe; fi
