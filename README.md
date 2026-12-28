@@ -15,12 +15,15 @@ Configure LLVM + Clang 20.1.8 with it, build with Ninja, and `clang-20` comes ou
 Linux x86-64 with glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, RHEL 9+):
 
 ```sh
-curl -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.1.0/cmake-rust-linux-x86_64.tar.gz
+curl -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.1.1/cmake-rust-linux-x86_64.tar.gz
 tar xzf cmake-rust-linux-x86_64.tar.gz
 export PATH="$PWD/cmake-rust-linux-x86_64/bin:$PATH"
 cmake -S path/to/project -B build -G Ninja
 cmake --build build
+ctest --test-dir build
 ```
+
+The archive has the Rust `cmake`, `ctest` and `cpack`, so the `test` and `package` targets work too.
 
 Downloads (`file(DOWNLOAD)`, FetchContent) and archive commands (`cmake -E tar`, ExternalProject) load the system's `libcurl.so.4` and `libarchive.so.13` when first used. Desktop installs usually have both; minimal containers may need their distribution's libcurl and libarchive packages (`libcurl4 libarchive13` on Debian and Ubuntu 22.04, `libcurl libarchive` on Fedora and RHEL). Configuring also needs a build tool (Ninja or make) and compilers, as with Kitware's CMake.
 
@@ -104,8 +107,8 @@ For a relocatable Linux x86-64 archive, run
 clean pinned Git checkout. Extract the reported archive and keep `bin`
 and `share` together. The package discovers its modules, templates and help
 relative to the executable. Unset `CMAKE_RUST_DATA_ROOT` to use that data.
-The package contains only the Rust `cmake` executable in `bin`. Supply Ninja,
-compilers and any separate test or packaging tools your project needs.
+The package contains the Rust `cmake`, `ctest` and `cpack` executables in
+`bin`. Supply Ninja or make and your compilers.
 Downloads and archive operations use host libcurl and libarchive.
 Run `scripts/verify-linux-package.sh ARCHIVE` with `CMAKE_RUST_VALIDATION`
 set as in [the Linux checks](docs/conformance.md) to compare installations
@@ -206,7 +209,7 @@ The first scored run of the full RunCMake suite reached 5,866 / 5,866 on Novembe
 
 **Why?** To find out whether agents could port a large, heavily used C++ program if they had a strict oracle. CMake has a huge upstream test suite and deterministic outputs, so "done" can be checked byte by byte.
 
-**Should I switch my builds to it?** Not yet. It is a research result, not a supported replacement. It is useful for checking a project, and bug reports on real projects are welcome.
+**Can I use it in production?** That is the goal, and Linux with Ninja is the closest: LLVM, CMake itself and about 95 other real projects configure the same as with Kitware CMake 4.1.0. It is also a new release with few users so far, so try it beside your current CMake first: configure the same source with both and compare the builds and test results. It implements CMake 4.1.0, so projects that need a newer CMake will not configure. Any difference from 4.1.0 is a bug; please [open an issue](https://github.com/SoulSniper-V2/cmake-rust/issues).
 
 **Is it faster?** About the same. CMake only configures; Ninja runs the build, so build times are identical. Configure times were close in three-run medians on one machine (early December): LLVM + Clang fresh configure 7.0 s vs 7.9 s for Kitware, CMake configuring itself 14.8 s vs 19.9 s, no-change reconfigure within noise. Details in [docs/performance.md](docs/performance.md). Speed was not the goal.
 
