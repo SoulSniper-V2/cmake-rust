@@ -12,22 +12,40 @@ Configure LLVM + Clang 20.1.8 with it, build with Ninja, and `clang-20` comes ou
 
 ## Try it
 
-Linux x86-64 with glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, RHEL 9+):
-
 ```sh
-curl -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.1.1/cmake-rust-linux-x86_64.tar.gz
-tar xzf cmake-rust-linux-x86_64.tar.gz
-export PATH="$PWD/cmake-rust-linux-x86_64/bin:$PATH"
+name=cmake-rust-linux-x86_64    # or cmake-rust-macos-arm64, cmake-rust-macos-x86_64
+curl -LO https://github.com/SoulSniper-V2/cmake-rust/releases/download/v0.2.0/$name.tar.gz
+tar xzf $name.tar.gz
+export PATH="$PWD/$name/bin:$PATH"
 cmake -S path/to/project -B build -G Ninja
 cmake --build build
 ctest --test-dir build
 ```
 
-The archive has the Rust `cmake`, `ctest` and `cpack`, so the `test` and `package` targets work too.
+The Linux build needs glibc 2.31 or newer (Ubuntu 20.04+, Debian 11+, RHEL 9+), the macOS builds need macOS 11 or newer. The archive has the Rust `cmake`, `ctest` and `cpack`, so the `test` and `package` targets work too. There is no Windows download yet; see [Known gaps](#known-gaps).
 
-Downloads (`file(DOWNLOAD)`, FetchContent) and archive commands (`cmake -E tar`, ExternalProject) load the system's `libcurl.so.4` and `libarchive.so.13` when first used. Desktop installs usually have both; minimal containers may need their distribution's libcurl and libarchive packages (`libcurl4 libarchive13` on Debian and Ubuntu 22.04, `libcurl libarchive` on Fedora and RHEL). Configuring also needs a build tool (Ninja or make) and compilers, as with Kitware's CMake.
+On Linux, downloads (`file(DOWNLOAD)`, FetchContent) and archive commands (`cmake -E tar`, ExternalProject) load the system's `libcurl.so.4` and `libarchive.so.13` when first used. Desktop installs usually have both; minimal containers may need their distribution's libcurl and libarchive packages (`libcurl4 libarchive13` on Debian and Ubuntu 22.04, `libcurl libarchive` on Fedora and RHEL). Configuring also needs a build tool (Ninja or make) and compilers, as with Kitware's CMake.
 
-It reads unmodified `CMakeLists.txt` files, presets and caches. Ninja is the most tested generator. Anything it doesn't support fails with an explicit error rather than silently. If your project configures differently than with Kitware CMake 4.1.0, that is a bug: please [open an issue](https://github.com/SoulSniper-V2/cmake-rust/issues) with a link to the project. macOS and Windows: build from source (see [Build from source](#build-from-source)).
+It reads unmodified `CMakeLists.txt` files, presets and caches. Ninja is the most tested generator. Anything it doesn't support fails with an explicit error rather than silently. If your project configures differently than with Kitware CMake 4.1.0, that is a bug: please [open an issue](https://github.com/SoulSniper-V2/cmake-rust/issues) with a link to the project.
+
+### Faster repeat configures (Linux, Ninja)
+
+Most of a fresh configure goes into compiling small feature checks. Point `CMAKE_RUST_CHECK_CACHE` at a directory, and later fresh configures reuse those results instead of compiling them again:
+
+```sh
+export CMAKE_RUST_CHECK_CACHE="$HOME/.cache/cmake-rust"
+```
+
+| Fresh configure | Kitware CMake 4.1.0 | cmake-rust | cmake-rust, filled cache |
+|---|---:|---:|---:|
+| curl 8.11.1 | 6.84 s | 5.42 s | 1.22 s (5.6x faster than Kitware) |
+| SDL 2.30.9 | 9.68 s | 7.90 s | 1.54 s (6.3x) |
+| zlib-ng 2.2.2 | 2.58 s | 2.32 s | 0.40 s (6.4x) |
+| OpenCV 4.10.0 (core, imgproc) | 10.46 s | 9.28 s | 2.20 s (4.7x) |
+
+These are medians of 3 or 5 runs on a Core i7-12700H; [`scripts/check_cache_benchmark.py`](scripts/check_cache_benchmark.py) repeats them. Only the configure step gets faster, not the build itself.
+
+The cache is off unless you set the variable. A stored result is used only if everything the check can see is unchanged: its generated build files and sources, the compiler and linker, the related environment variables, and every header and library directory it can search. Installing or removing a library makes the affected checks run again. It covers C, C++ and Objective-C checks with GCC or Clang; everything else is built as usual. Delete the directory to clear it. [`scripts/verify-check-cache.sh`](scripts/verify-check-cache.sh) changes a system in 24 steps and compares every answer with an uncached configure.
 
 ## Results
 
@@ -171,8 +189,7 @@ The candidate is staged as an installed CMake: `bin/cmake`, plus `share/cmake-4.
 
 ## Known gaps
 
-Each of these fails with an explicit error, never silently:
-
+- Windows: with the Visual Studio generators, projects that generate sources with `add_custom_command` can be missing the rule that makes them, and some other project settings differ from Kitware's. Until that is fixed there is no Windows download. If you build from source on Windows, use Ninja or NMake.
 - Unix Makefiles: Kitware's own configured tree matches the reference file for file except `Makefile.cmake` (CMake-root module paths, because the reference reads its modules from its source tree) and the configure log (random try-compile names). All 194 `tests/projects` cases match in both the Ninja and Unix Makefiles lanes; `Makefile2` dependency lines, which upstream orders by object pointer value, are compared sorted. [`docs/unix-makefiles-status.md`](docs/unix-makefiles-status.md) has the details.
 
 Some upstream outputs are ordered by pointer or hash value and can't be reproduced exactly: the file-API `dependencies` order, the order of some reserved-name build-database errors, and the order of multiple linked Swift module dependencies in one target.
@@ -211,7 +228,7 @@ The first scored run of the full RunCMake suite reached 5,866 / 5,866 on Novembe
 
 **Can I use it in production?** That is the goal, and Linux with Ninja is the closest: LLVM, CMake itself and about 95 other real projects configure the same as with Kitware CMake 4.1.0. It is also a new release with few users so far, so try it beside your current CMake first: configure the same source with both and compare the builds and test results. It implements CMake 4.1.0, so projects that need a newer CMake will not configure. Any difference from 4.1.0 is a bug; please [open an issue](https://github.com/SoulSniper-V2/cmake-rust/issues).
 
-**Is it faster?** About the same. CMake only configures; Ninja runs the build, so build times are identical. Configure times were close in three-run medians on one machine (early December): LLVM + Clang fresh configure 7.0 s vs 7.9 s for Kitware, CMake configuring itself 14.8 s vs 19.9 s, no-change reconfigure within noise. Details in [docs/performance.md](docs/performance.md). Speed was not the goal.
+**Is it faster?** Configuring is, a little by default and about 5x with the [check cache](#faster-repeat-configures-linux-ninja) filled. CMake only configures; Ninja runs the build, so build times are identical. In three-run medians on one machine (early December), a fresh LLVM + Clang configure took 7.0 s vs 7.9 s for Kitware, CMake configuring itself 14.8 s vs 19.9 s, and a no-change reconfigure was within noise. Details in [docs/performance.md](docs/performance.md).
 
 **Why does `cmake --version` print the Kitware text?** Generated files and many tests depend on CMake's exact version output, so it reports itself as CMake 4.1.0 for compatibility. It is not Kitware's CMake (see below).
 

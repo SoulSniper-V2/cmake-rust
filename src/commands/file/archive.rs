@@ -285,10 +285,10 @@ pub(super) fn archive_extract(interp: &mut Interp, args: &[String]) -> CmdResult
             ));
         }
         if !is_full_path(&input) {
-            let cwd = std::env::current_dir()
-                .map(|dir| dir.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            input = format!("{cwd}/{input}");
+            input = format!(
+                "{}/{input}",
+                crate::pathresolver::logical_working_directory()
+            );
         }
     }
     // cmWorkingDirectory workdir(destDir).

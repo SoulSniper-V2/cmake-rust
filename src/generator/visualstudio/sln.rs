@@ -62,9 +62,10 @@ pub fn write_solution(
     ctx: &GenCtx,
     state: &VsGeneratorState,
     configs: &[String],
+    name: &str,
+    root_binary: &str,
     projects: &[SlnProject],
 ) -> std::io::Result<()> {
-    let name = ctx.var_safe(0, "CMAKE_PROJECT_NAME");
     let mut out =
         String::from("\u{feff}\nMicrosoft Visual Studio Solution File, Format Version 12.00\n");
     // cmGlobalVisualStudioGenerator::WriteSLNHeader: VS 2015/2017 use
@@ -97,7 +98,7 @@ pub fn write_solution(
     }
     for project in projects {
         let target = project.target;
-        let relative = crate::util::relative_path(&ctx.interp.home_binary, &target.dir);
+        let relative = crate::util::relative_path(root_binary, &target.dir);
         let relative = if relative.is_empty() || relative == "." {
             String::new()
         } else {
@@ -168,8 +169,5 @@ pub fn write_solution(
     out.push_str("\tEndGlobalSection\n");
     out.push_str("\tGlobalSection(ExtensibilityAddIns) = postSolution\n");
     out.push_str("\tEndGlobalSection\nEndGlobal\n");
-    write_if_different(
-        &format!("{}/{name}.sln", ctx.interp.home_binary),
-        out.as_bytes(),
-    )
+    write_if_different(&format!("{root_binary}/{name}.sln"), out.as_bytes())
 }

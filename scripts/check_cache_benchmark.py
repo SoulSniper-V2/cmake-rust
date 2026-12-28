@@ -27,11 +27,14 @@ def main():
     parser.add_argument("--candidate", type=Path, required=True)
     parser.add_argument("--sources", type=Path, required=True, help="clones are kept here")
     parser.add_argument("--repetitions", type=int, default=5)
+    parser.add_argument("--project", action="append", choices=PROJECTS)
     args = parser.parse_args()
     args.sources.mkdir(parents=True, exist_ok=True)
     print("| project | Kitware CMake 4.1.0 | cmake-rust | cmake-rust, filled cache |\n|---|---:|---:|---:|")
     with tempfile.TemporaryDirectory(prefix="check-cache-bench.") as temporary:
         for name, (url, tag, options) in PROJECTS.items():
+            if args.project and name not in args.project:
+                continue
             source = args.sources / name
             if not source.is_dir():
                 subprocess.run(["git", "clone", "-q", "--depth", "1", "--branch", tag, url, source],

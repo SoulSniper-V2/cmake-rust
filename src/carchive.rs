@@ -1007,6 +1007,17 @@ fn extract_tar_inner(
             // point. Besides Unicode paths, its _wopen open callback has the
             // upstream directory-open failure semantics.
             let wide = crate::platform::wide_os(out_file_name, true);
+            if std::path::Path::new(out_file_name).is_dir() {
+                // Some builds of libarchive open it and fail later, with
+                // another message.
+                crate::cmcmd::error(format!(
+                    "Problem with archive_read_open_file(): Failed to open '{out_file_name}'"
+                ));
+                (la.write_free)(ext);
+                (la.read_free)(a);
+                (la.match_free)(matching);
+                return false;
+            }
             (la.read_open_filename_w)(a, wide.as_ptr(), 10240)
         };
         #[cfg(not(windows))]

@@ -1148,7 +1148,7 @@ fn write_target(ctx: &GenCtx, target: &Target) -> std::io::Result<()> {
     Ok(())
 }
 
-fn project_name(ctx: &GenCtx, dir: usize) -> String {
+pub(super) fn project_name(ctx: &GenCtx, dir: usize) -> String {
     ctx.interp.makefiles[dir]
         .props
         .get("PROJECT_NAME")
@@ -1158,7 +1158,7 @@ fn project_name(ctx: &GenCtx, dir: usize) -> String {
 
 /// `cmGlobalGenerator::FillProjectMap`: each local generator belongs to the
 /// project of every buildsystem parent whose project name changes.
-fn project_map(ctx: &GenCtx) -> BTreeMap<String, Vec<usize>> {
+pub(super) fn project_map(ctx: &GenCtx) -> BTreeMap<String, Vec<usize>> {
     let mut result: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for dir in 0..ctx.interp.makefiles.len() {
         let mut current = Some(dir);

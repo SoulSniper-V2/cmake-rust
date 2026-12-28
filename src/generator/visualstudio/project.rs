@@ -362,7 +362,7 @@ impl<'a> ProjectWriter<'a> {
                     format!(
                         "{}/{}.sln",
                         self.ctx.interp.home_binary,
-                        self.ctx.var_safe(0, "CMAKE_PROJECT_NAME")
+                        crate::generator::ghs::project_name(self.ctx, 0)
                     ),
                 ]);
                 self.write_custom_build(
@@ -376,17 +376,18 @@ impl<'a> ProjectWriter<'a> {
                     true,
                 );
             }
-            UtilityRule::RegenerateNormal { list_file, inputs } => {
+            UtilityRule::RegenerateNormal { dir, inputs } => {
+                let list_file = self.list_file(dir);
                 let existing =
-                    crate::commands::target::find_known_source(self.ctx.interp, 0, &list_file)
+                    crate::commands::target::find_known_source(self.ctx.interp, dir, &list_file)
                         .and_then(|index| {
-                            self.ctx.interp.ext.sources[&0][index]
+                            self.ctx.interp.ext.sources[&dir][index]
                                 .custom_command
                                 .as_ref()
                                 .map(|command| (index, command))
                         });
                 if let Some((index, command)) = existing {
-                    let generated = self.ctx.interp.ext.sources[&0][index].generated;
+                    let generated = self.ctx.interp.ext.sources[&dir][index].generated;
                     depfile_import |=
                         self.write_custom_rule(&mut xml, &list_file, generated, command)?;
                 } else {
@@ -395,8 +396,10 @@ impl<'a> ProjectWriter<'a> {
                         .filter(|input| **input != list_file)
                         .cloned()
                         .collect();
-                    let stamp =
-                        format!("{}/CMakeFiles/generate.stamp", self.ctx.interp.home_binary);
+                    let stamp = format!(
+                        "{}/CMakeFiles/generate.stamp",
+                        self.ctx.interp.makefiles[dir].binary_dir
+                    );
                     let command = self
                         .regeneration_command(&["--check-stamp-file".to_owned(), stamp.clone()]);
                     let message = format!(
@@ -446,8 +449,8 @@ impl<'a> ProjectWriter<'a> {
         xml.push_str("</Project>");
         write_if_different(&project.project_path(), xml.as_bytes())?;
         match &rule {
-            UtilityRule::RegenerateNormal { list_file, .. } => {
-                self.write_utility_filters(project, list_file, false)
+            UtilityRule::RegenerateNormal { dir, .. } => {
+                self.write_utility_filters(project, &self.list_file(*dir), false)
             }
             UtilityRule::RegenerateZero { rule_file, .. }
             | UtilityRule::Force { rule_file, .. } => {
@@ -455,6 +458,13 @@ impl<'a> ProjectWriter<'a> {
             }
             UtilityRule::Phantom(_) => self.write_empty_filters(project),
         }
+    }
+
+    fn list_file(&self, dir: usize) -> String {
+        format!(
+            "{}/CMakeLists.txt",
+            self.ctx.interp.makefiles[dir].source_dir
+        )
     }
 
     fn configuration_type(&self, target: &Target) -> &'static str {
@@ -1053,25 +1063,17 @@ impl<'a> ProjectWriter<'a> {
         }
         let object_dir = target::object_directory(&ctx, target, config);
         let objects_file = format!("{object_dir}/objects.txt");
-        let working = windows_slashes(&self.ctx.interp.makefiles[target.makefile].binary_dir);
         let cmake = windows_slashes(&self.ctx.interp.cmake_command);
-        let mut commands = format!(
-            "cd {}\nif %errorlevel% neq 0 goto :cmEnd\n",
-            shell_command_line(std::slice::from_ref(&working))
+        let commands = in_directory(
+            &self.ctx.interp.makefiles[target.makefile].binary_dir,
+            &shell_command_line(&[
+                cmake,
+                "-E".to_owned(),
+                "__create_def".to_owned(),
+                info.def_file.clone(),
+                objects_file,
+            ]),
         );
-        if working.len() > 1 && working.as_bytes()[1] == b':' {
-            commands.push_str(&format!(
-                "{}:\nif %errorlevel% neq 0 goto :cmEnd\n",
-                &working[..1]
-            ));
-        }
-        commands.push_str(&shell_command_line(&[
-            cmake,
-            "-E".to_owned(),
-            "__create_def".to_owned(),
-            info.def_file.clone(),
-            objects_file,
-        ]));
         xml.push_str("    <PreLinkEvent>\n");
         self.write_stdout_encoding(xml);
         xml.push_str("      <Message>Auto build dll exports</Message>\n");
@@ -2475,7 +2477,7 @@ pub enum UtilityRule<'a> {
         inputs: Vec<String>,
     },
     RegenerateNormal {
-        list_file: String,
+        dir: usize,
         inputs: Vec<String>,
     },
     Force {
@@ -2557,6 +2559,23 @@ pub(super) fn shell_command_line(argv: &[String]) -> String {
         }
     }
     line
+}
+
+/// Lines that enter a directory and its drive before a command
+/// (`cmLocalVisualStudioGenerator::ConstructScript`).
+pub(super) fn in_directory(directory: &str, command: &str) -> String {
+    let directory = windows_slashes(directory);
+    let mut lines = format!(
+        "cd {}\nif %errorlevel% neq 0 goto :cmEnd\n",
+        shell_command_line(std::slice::from_ref(&directory))
+    );
+    if directory.as_bytes().get(1) == Some(&b':') {
+        lines.push_str(&format!(
+            "{}:\nif %errorlevel% neq 0 goto :cmEnd\n",
+            &directory[..1]
+        ));
+    }
+    lines + command
 }
 
 fn batch_script(_config: &str, command: &str) -> String {

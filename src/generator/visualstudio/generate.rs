@@ -1,5 +1,7 @@
 //! Generation entry point for the Visual Studio generator family.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use md5::{Digest, Md5};
 
 use super::project::{ProjectWriter, UtilityRule, VsTarget};
@@ -47,69 +49,39 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
 
     let zero = (!ctx.is_per_config_false("CMAKE_SUPPRESS_REGENERATION"))
         .then(|| VsTarget::new(ctx, "ZERO_CHECK", None, root_bin.clone()));
-    let all_build = VsTarget::new(ctx, "ALL_BUILD", None, root_bin.clone());
-    let testing = ctx.var_safe(0, "CMAKE_TESTING_ENABLED") == "1"
-        || ctx.interp.ext.tests.iter().any(|t| !t.name.is_empty());
-    let run_tests = testing.then(|| VsTarget::new(ctx, "RUN_TESTS", None, root_bin.clone()));
-    // cmGlobalGenerator copies each enabled global target into every
-    // directory.  InstallTargetEnabled is global: any install rule enables
-    // INSTALL everywhere, while an empty cmake_install.cmake does not.
-    let skip_install = crate::util::is_on(&ctx.var_safe(0, "CMAKE_SKIP_INSTALL_RULES"));
-    let install_dirs: Vec<usize> = if skip_install || ctx.interp.ext.install.rules.is_empty() {
-        Vec::new()
-    } else {
-        (0..ctx.interp.makefiles.len()).collect()
+    // cmGlobalVisualStudioGenerator::AddExtraIDETargets gives the first
+    // directory of every project an ALL_BUILD.
+    let projects = crate::generator::ghs::project_map(ctx);
+    let mut all_builds: BTreeMap<usize, VsTarget> = BTreeMap::new();
+    let mut last_all_build = 0;
+    for dirs in projects.values() {
+        let dir = ctx.interp.makefiles[dirs[0]].binary_dir.clone();
+        all_builds.insert(dirs[0], VsTarget::new(ctx, "ALL_BUILD", None, dir));
+        last_all_build = dirs[0];
+    }
+    // A directory without its own ALL_BUILD finds the last one by name.
+    let all_build_of = |dir: usize| {
+        all_builds
+            .get(&dir)
+            .unwrap_or_else(|| &all_builds[&last_all_build])
+            .clone()
     };
-    let installs: Vec<VsTarget> = install_dirs
-        .iter()
-        .map(|dir| {
-            VsTarget::new(
-                ctx,
-                "INSTALL",
-                None,
-                ctx.interp.makefiles[*dir].binary_dir.clone(),
-            )
-        })
-        .collect();
+    let globals = global_targets(ctx);
 
-    let mut projects: Vec<&VsTarget> = Vec::new();
-    if let Some(z) = &zero {
-        projects.push(z);
-    }
-    projects.push(&all_build);
-    for i in &installs {
-        if i.dir == root_bin {
-            projects.push(i);
-        }
-    }
-    if let Some(r) = &run_tests {
-        projects.push(r);
-    }
-    for target in &normal {
-        projects.push(target);
-    }
-
-    // Write normal targets.  Their references are ordered by name, with
-    // ZERO_CHECK first because uppercase letters precede lowercase target
-    // names in upstream's OrderedTargetDependSet.
     for project in &normal {
         let target = project.target.expect("normal");
         let mut refs = Vec::new();
         if let Some(z) = &zero {
             refs.push(z.clone());
         }
-        for dep in crate::generator::link::target_graph::direct_depends(ctx, target).iter() {
-            if let Some(candidate) = normal.iter().find(|candidate| {
-                candidate
-                    .target
-                    .is_some_and(|t| ctx.target_key(t) == dep.key || t.name == dep.key)
-            }) && candidate.name != project.name
+        for candidate in direct_depends(ctx, &normal, target) {
+            if candidate.name != project.name
                 && !refs.iter().any(|r: &VsTarget| r.name == candidate.name)
             {
                 refs.push(candidate.clone());
             }
         }
-        refs.sort_by(|a, b| a.name.cmp(&b.name));
+        sort_references(&mut refs);
         refs.dedup_by(|a, b| a.name == b.name);
         if target.kind == TargetKind::Utility {
             writer.write_user_utility(project, &refs)?;
@@ -123,7 +95,6 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
         )?;
     }
 
-    let inputs = list_inputs(ctx);
     if let Some(z) = &zero {
         let stamp = format!("{}/CMakeFiles/generate.stamp", root_bin);
         let rule_file = rule_path(&root_bin, &stamp);
@@ -134,167 +105,221 @@ pub fn generate(ctx: &GenCtx) -> std::io::Result<()> {
             None,
             UtilityRule::RegenerateZero {
                 rule_file,
-                inputs: inputs.clone(),
+                inputs: list_inputs(ctx),
             },
         )?;
     }
-    let mut all_refs = Vec::new();
-    if let Some(z) = &zero {
-        all_refs.push(z.clone());
-    }
-    for target in &normal {
-        if target
-            .target
-            .is_some_and(|target| !target_is_excluded(ctx, 0, target))
-        {
-            all_refs.push(target.clone());
-        }
-    }
-    all_refs.sort_by(|a, b| a.name.cmp(&b.name));
-    let list_file = format!("{}/CMakeLists.txt", ctx.interp.home_source);
-    writer.write_utility(
-        &all_build,
-        &all_refs,
-        None,
-        UtilityRule::RegenerateNormal {
-            list_file,
-            inputs: directory_list_inputs(ctx, 0),
-        },
-    )?;
-
-    for install in &installs {
-        let force = format!("{}/CMakeFiles/INSTALL_force", install.dir);
-        let rule_file = rule_path(&root_bin, &force);
-        write_rule_file(&rule_file)?;
-        let cmake = super::windows_slashes(&ctx.interp.cmake_command);
-        let command = super::project::shell_command_line(&[
-            cmake,
-            "-DBUILD_TYPE=$(Configuration)".to_owned(),
-            "-P".to_owned(),
-            "cmake_install.cmake".to_owned(),
-        ]);
-        let mut refs = Vec::new();
-        if let Some(z) = &zero {
-            refs.push(z.clone());
-        }
-        refs.push(all_build.clone());
+    // The targets each ALL_BUILD builds.
+    let mut built: BTreeMap<usize, Vec<&VsTarget>> = BTreeMap::new();
+    for dirs in projects.values() {
+        let root = dirs[0];
+        let targets: Vec<&VsTarget> = normal
+            .iter()
+            .filter(|project| {
+                project.target.is_some_and(|target| {
+                    dirs.contains(&target.makefile) && !target_is_excluded(ctx, root, target)
+                })
+            })
+            .collect();
+        let mut refs: Vec<VsTarget> = zero
+            .iter()
+            .chain(targets.iter().copied())
+            .cloned()
+            .collect();
+        sort_references(&mut refs);
         writer.write_utility(
-            install,
+            &all_builds[&root],
             &refs,
-            Some((&command, true)),
-            UtilityRule::Force { rule_file, force },
+            None,
+            UtilityRule::RegenerateNormal {
+                dir: root,
+                inputs: directory_list_inputs(ctx, root),
+            },
         )?;
+        built.insert(root, targets);
     }
-    if let Some(run_tests) = &run_tests {
-        let force = format!("{}/CMakeFiles/RUN_TESTS_force", root_bin);
-        let rule_file = rule_path(&root_bin, &force);
-        write_rule_file(&rule_file)?;
-        let ctest = super::windows_slashes(&format!(
-            "{}/ctest.exe",
+
+    for (dir, makefile) in ctx.interp.makefiles.iter().enumerate() {
+        for global in &globals {
+            let project = VsTarget::new(ctx, global.name, None, makefile.binary_dir.clone());
+            let force = format!("{}/CMakeFiles/{}_force", makefile.binary_dir, global.name);
+            let rule_file = rule_path(&root_bin, &force);
+            write_rule_file(&rule_file)?;
+            let mut refs: Vec<VsTarget> = zero.iter().cloned().collect();
+            if global.after_all {
+                refs.push(all_build_of(dir));
+            }
+            sort_references(&mut refs);
+            writer.write_utility(
+                &project,
+                &refs,
+                Some((&global.command, global.name == "INSTALL")),
+                UtilityRule::Force { rule_file, force },
+            )?;
+        }
+    }
+    write_summary(ctx, &normal, &globals, &all_builds, zero.is_some())?;
+
+    for (name, dirs) in &projects {
+        let root = dirs[0];
+        let root_dir = &ctx.interp.makefiles[root].binary_dir;
+        let global_projects: Vec<VsTarget> = globals
+            .iter()
+            .map(|global| VsTarget::new(ctx, global.name, None, root_dir.clone()))
+            .collect();
+        // cmGlobalGenerator::GetTargetSets: the targets of the directories
+        // that belong to this project, and everything they depend on.
+        let mut members: BTreeMap<&str, &VsTarget> = BTreeMap::new();
+        let mut pending: Vec<&VsTarget> = normal
+            .iter()
+            .filter(|project| {
+                project.target.is_some_and(|target| {
+                    dirs.contains(&target.makefile)
+                        && !directory_is_excluded(ctx, root, target.makefile)
+                })
+            })
+            .collect();
+        while let Some(project) = pending.pop() {
+            if members.insert(&project.name, project).is_none()
+                && let Some(target) = project.target
+            {
+                pending.extend(direct_depends(ctx, &normal, target));
+            }
+        }
+        let with_zero = |mut dependencies: Vec<String>| {
+            dependencies.extend(zero.iter().map(|zero| zero.name.clone()));
+            dependencies
+        };
+        let mut sln = Vec::new();
+        let mut add = |project, dependencies| {
+            sln.push(SlnProject {
+                target: project,
+                dependencies,
+                active_configs: Default::default(),
+                folder: solution_folder(ctx, project),
+            });
+        };
+        add(
+            &all_builds[&root],
+            with_zero(built[&root].iter().map(|t| t.name.clone()).collect()),
+        );
+        for (global, project) in globals.iter().zip(&global_projects) {
+            let all = global.after_all.then(|| "ALL_BUILD".to_owned());
+            add(project, with_zero(all.into_iter().collect()));
+        }
+        if let Some(zero) = &zero {
+            add(zero, Vec::new());
+        }
+        for project in members.into_values() {
+            let depends = direct_depends(ctx, &normal, project.target.expect("normal"));
+            add(
+                project,
+                with_zero(depends.iter().map(|t| t.name.clone()).collect()),
+            );
+        }
+        let depended: BTreeSet<String> = sln
+            .iter()
+            .flat_map(|project| project.dependencies.iter().cloned())
+            .collect();
+        for project in &mut sln {
+            project.active_configs = active_configs(ctx, project.target, root, &configs, &depended);
+        }
+        // Projects are ordered by name, with ALL_BUILD first.
+        sln[1..].sort_by(|a, b| a.target.name.cmp(&b.target.name));
+        write_solution(ctx, &state, &configs, name, root_dir, &sln)?;
+    }
+    Ok(())
+}
+
+/// A target that cmGlobalGenerator adds to every directory.
+struct GlobalTarget {
+    name: &'static str,
+    command: String,
+    /// Whether it builds ALL_BUILD first.
+    after_all: bool,
+}
+
+/// `cmGlobalGenerator::CreateDefaultGlobalTargets`, in upstream's order.
+fn global_targets(ctx: &GenCtx) -> Vec<GlobalTarget> {
+    let tool = |name: &str| {
+        super::windows_slashes(&format!(
+            "{}/{name}.exe",
             crate::util::filename_path(&ctx.interp.cmake_command)
-        ));
-        let mut argv = vec![ctest];
+        ))
+    };
+    let shell = super::project::shell_command_line;
+    let configuration = ["-C".to_owned(), "$(Configuration)".to_owned()];
+    let mut out = Vec::new();
+    let root = &ctx.interp.home_binary;
+    if std::path::Path::new(&format!("{root}/CPackConfig.cmake")).exists() {
+        let mut argv = vec![tool("cpack")];
+        argv.extend(configuration.clone());
+        argv.extend(["--config".to_owned(), "./CPackConfig.cmake".to_owned()]);
+        out.push(GlobalTarget {
+            name: "PACKAGE",
+            command: super::project::in_directory(root, &shell(&argv)),
+            after_all: crate::util::is_off(&ctx.var_safe(0, "CMAKE_SKIP_PACKAGE_ALL_DEPENDENCY")),
+        });
+    }
+    if crate::util::is_on(&ctx.var_safe(0, "CMAKE_TESTING_ENABLED")) {
+        let mut argv = vec![tool("ctest")];
         argv.extend(crate::util::expand_list(
             &ctx.var_safe(0, "CMAKE_CTEST_ARGUMENTS"),
             false,
         ));
-        argv.extend(["-C".to_owned(), "$(Configuration)".to_owned()]);
-        let command = super::project::shell_command_line(&argv);
-        let mut refs = zero.iter().cloned().collect::<Vec<_>>();
-        if ctx
-            .var(0, "CMAKE_SKIP_TEST_ALL_DEPENDENCY")
-            .is_some_and(|value| crate::util::is_off(&value))
-        {
-            refs.push(all_build.clone());
-        }
-        writer.write_utility(
-            run_tests,
-            &refs,
-            Some((&command, false)),
-            UtilityRule::Force { rule_file, force },
-        )?;
-    }
-
-    // Solution projects are ordered lexicographically, with ALL_BUILD first.
-    let mut sln = Vec::new();
-    for project in projects {
-        let deps = if project.name == "ALL_BUILD" {
-            let mut d = Vec::new();
-            if zero.is_some() {
-                d.push("ZERO_CHECK".to_owned());
-            }
-            d.extend(
-                normal
-                    .iter()
-                    .filter(|t| {
-                        t.target
-                            .is_some_and(|target| !target_is_excluded(ctx, 0, target))
-                    })
-                    .map(|t| t.name.clone()),
-            );
-            d
-        } else if project.name == "INSTALL" {
-            let mut d = vec!["ALL_BUILD".to_owned()];
-            if zero.is_some() {
-                d.push("ZERO_CHECK".to_owned());
-            }
-            d
-        } else if project.name == "RUN_TESTS" {
-            let mut d = zero
-                .as_ref()
-                .map(|_| vec!["ZERO_CHECK".to_owned()])
-                .unwrap_or_default();
-            if ctx
+        argv.extend(configuration);
+        out.push(GlobalTarget {
+            name: "RUN_TESTS",
+            command: shell(&argv),
+            after_all: ctx
                 .var(0, "CMAKE_SKIP_TEST_ALL_DEPENDENCY")
-                .is_some_and(|value| crate::util::is_off(&value))
-            {
-                d.push("ALL_BUILD".to_owned());
-            }
-            d
-        } else if project.name == "ZERO_CHECK" {
-            Vec::new()
-        } else if let Some(target) = project.target {
-            let mut d = Vec::new();
-            if zero.is_some() {
-                d.push("ZERO_CHECK".to_owned());
-            }
-            for dep in crate::generator::link::target_graph::direct_depends(ctx, target).iter() {
-                if let Some(candidate) = normal.iter().find(|candidate| {
-                    candidate
-                        .target
-                        .is_some_and(|t| ctx.target_key(t) == dep.key || t.name == dep.key)
-                }) {
-                    d.push(candidate.name.clone());
-                }
-            }
-            d
-        } else {
-            Vec::new()
-        };
-        let folder = solution_folder(ctx, project);
-        sln.push(SlnProject {
-            target: project,
-            dependencies: deps,
-            active_configs: Default::default(),
-            folder,
+                .is_some_and(|value| crate::util::is_off(&value)),
         });
     }
-    let depended: std::collections::BTreeSet<String> = sln
-        .iter()
-        .flat_map(|project| project.dependencies.iter().cloned())
-        .collect();
-    for project in &mut sln {
-        project.active_configs = active_configs(ctx, project.target, &configs, &depended);
+    // InstallTargetEnabled is global: any install rule enables INSTALL in
+    // every directory, while an empty cmake_install.cmake does not.
+    if !crate::util::is_on(&ctx.var_safe(0, "CMAKE_SKIP_INSTALL_RULES"))
+        && !ctx.interp.ext.install.rules.is_empty()
+    {
+        out.push(GlobalTarget {
+            name: "INSTALL",
+            command: shell(&[
+                super::windows_slashes(&ctx.interp.cmake_command),
+                "-DBUILD_TYPE=$(Configuration)".to_owned(),
+                "-P".to_owned(),
+                "cmake_install.cmake".to_owned(),
+            ]),
+            after_all: true,
+        });
     }
-    sln.sort_by(|a, b| a.target.name.cmp(&b.target.name));
-    write_summary(
-        ctx,
-        &normal,
-        run_tests.is_some(),
-        &install_dirs,
-        zero.is_some(),
-    )?;
-    write_solution(ctx, &state, &configs, &sln)
+    out
+}
+
+/// `cmVisualStudio10TargetGenerator::WriteProjectReferences` orders projects
+/// by name, after ZERO_CHECK.
+fn sort_references(references: &mut [VsTarget]) {
+    references.sort_by(|a, b| {
+        let key = |project: &VsTarget| (project.name != "ZERO_CHECK", project.name.clone());
+        key(a).cmp(&key(b))
+    });
+}
+
+/// The Visual Studio projects a target directly depends on.
+fn direct_depends<'p, 'a>(
+    ctx: &GenCtx,
+    normal: &'p [VsTarget<'a>],
+    target: &crate::state::Target,
+) -> Vec<&'p VsTarget<'a>> {
+    crate::generator::link::target_graph::direct_depends(ctx, target)
+        .iter()
+        .filter_map(|dep| {
+            normal.iter().find(|candidate| {
+                candidate
+                    .target
+                    .is_some_and(|t| ctx.target_key(t) == dep.key || t.name == dep.key)
+            })
+        })
+        .collect()
 }
 
 fn target_is_excluded(ctx: &GenCtx, root: usize, target: &crate::state::Target) -> bool {
@@ -313,7 +338,12 @@ fn target_is_excluded(ctx: &GenCtx, root: usize, target: &crate::state::Target) 
             return true;
         }
     }
-    let mut at = Some(target.makefile);
+    directory_is_excluded(ctx, root, target.makefile)
+}
+
+/// `cmGlobalGenerator::IsExcluded` for a directory below a project's root.
+fn directory_is_excluded(ctx: &GenCtx, root: usize, dir: usize) -> bool {
+    let mut at = Some(dir);
     while let Some(dir) = at {
         if dir == root {
             return false;
@@ -365,10 +395,11 @@ fn solution_folder(ctx: &GenCtx, project: &VsTarget) -> String {
 fn active_configs(
     ctx: &GenCtx,
     project: &VsTarget,
+    root: usize,
     configs: &[String],
-    depended: &std::collections::BTreeSet<String>,
-) -> std::collections::BTreeSet<String> {
-    let mut active = std::collections::BTreeSet::new();
+    depended: &BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut active = BTreeSet::new();
     if let Some(target) = project.target {
         if target.kind == TargetKind::GlobalTarget {
             if target.name == "INSTALL" {
@@ -408,13 +439,13 @@ fn active_configs(
             active.extend(configs.iter().cloned());
         }
         "INSTALL" => {
-            let value = ctx.var_safe(0, "CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD");
+            let value = ctx.var_safe(root, "CMAKE_VS_INCLUDE_INSTALL_TO_DEFAULT_BUILD");
             if crate::util::is_on(&value) {
                 active.extend(configs.iter().cloned());
             }
         }
         "PACKAGE" => {
-            let value = ctx.var_safe(0, "CMAKE_VS_INCLUDE_PACKAGE_TO_DEFAULT_BUILD");
+            let value = ctx.var_safe(root, "CMAKE_VS_INCLUDE_PACKAGE_TO_DEFAULT_BUILD");
             if crate::util::is_on(&value) {
                 active.extend(configs.iter().cloned());
             }
@@ -425,7 +456,7 @@ fn active_configs(
 }
 
 fn directory_list_inputs(ctx: &GenCtx, dir: usize) -> Vec<String> {
-    let mut files: std::collections::BTreeSet<String> = ctx.interp.makefiles[dir]
+    let mut files: BTreeSet<String> = ctx.interp.makefiles[dir]
         .list_files
         .iter()
         .cloned()
@@ -438,7 +469,7 @@ fn directory_list_inputs(ctx: &GenCtx, dir: usize) -> Vec<String> {
 }
 
 fn list_inputs(ctx: &GenCtx) -> Vec<String> {
-    let mut files = std::collections::BTreeSet::new();
+    let mut files = BTreeSet::new();
     for mf in &ctx.interp.makefiles {
         for file in &mf.list_files {
             files.insert(file.clone());
@@ -588,36 +619,28 @@ pub(crate) fn write_labels(
 fn write_summary(
     ctx: &GenCtx,
     normal: &[VsTarget],
-    run_tests: bool,
-    install_dirs: &[usize],
+    globals: &[GlobalTarget],
+    all_builds: &BTreeMap<usize, VsTarget>,
     zero: bool,
 ) -> std::io::Result<()> {
     // cmGlobalGenerator::WriteSummary iterates local generators in directory
-    // order.  Within the root, Visual Studio's global utility projects follow
-    // user targets in RUN_TESTS, INSTALL, ALL_BUILD, ZERO_CHECK order.
+    // order.  Visual Studio's global projects follow the user's targets.
     let mut out = String::new();
     for (dir, mf) in ctx.interp.makefiles.iter().enumerate() {
-        for project in normal {
-            if project.dir == mf.binary_dir {
-                out.push_str(&format!(
-                    "{}/CMakeFiles/{}.dir\n",
-                    project.dir, project.name
-                ));
-            }
+        let mut names: Vec<&str> = normal
+            .iter()
+            .filter(|project| project.dir == mf.binary_dir)
+            .map(|project| project.name.as_str())
+            .collect();
+        names.extend(globals.iter().map(|global| global.name));
+        if all_builds.contains_key(&dir) {
+            names.push("ALL_BUILD");
         }
-        if dir == 0 {
-            if run_tests {
-                out.push_str(&format!("{}/CMakeFiles/RUN_TESTS.dir\n", mf.binary_dir));
-            }
-            if install_dirs.contains(&dir) {
-                out.push_str(&format!("{}/CMakeFiles/INSTALL.dir\n", mf.binary_dir));
-            }
-            out.push_str(&format!("{}/CMakeFiles/ALL_BUILD.dir\n", mf.binary_dir));
-            if zero {
-                out.push_str(&format!("{}/CMakeFiles/ZERO_CHECK.dir\n", mf.binary_dir));
-            }
-        } else if install_dirs.contains(&dir) {
-            out.push_str(&format!("{}/CMakeFiles/INSTALL.dir\n", mf.binary_dir));
+        if dir == 0 && zero {
+            names.push("ZERO_CHECK");
+        }
+        for name in names {
+            out.push_str(&format!("{}/CMakeFiles/{name}.dir\n", mf.binary_dir));
         }
     }
     write_if_different(

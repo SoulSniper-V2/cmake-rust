@@ -858,7 +858,8 @@ impl HostInformation {
             "HAS_MMX_PLUS" => boolean(flag("mmxext")),
             "HAS_SSE" => boolean(flag("sse")),
             "HAS_SSE2" => boolean(flag("sse2")),
-            "HAS_SSE_FP" | "HAS_SSE_MMX" | "HAS_IA64" => boolean(false),
+            "HAS_SSE_MMX" => boolean(flag("ssemmx")),
+            "HAS_SSE_FP" | "HAS_IA64" => boolean(false),
             "HAS_AMD_3DNOW" => boolean(flag("3dnow")),
             "HAS_AMD_3DNOW_PLUS" => boolean(flag("3dnowext")),
             "HAS_SERIAL_NUMBER" => boolean(flag("pn")),
@@ -1131,11 +1132,10 @@ fn windows_cpu_identity(info: &mut HostInformation) {
             flags.push("3dnowext");
         }
         if extended & 0x00400000 != 0 {
-            flags.push(if vendor == "AuthenticAMD" || vendor == "HygonGenuine" {
-                "mmxext"
-            } else {
-                "ssemmx"
-            });
+            flags.push("ssemmx");
+            if vendor == "AuthenticAMD" || vendor == "HygonGenuine" {
+                flags.push("mmxext");
+            }
         }
     }
     info.cpu.insert("flags".into(), flags.join(" "));
