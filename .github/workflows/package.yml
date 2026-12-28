@@ -88,7 +88,7 @@ jobs:
           mkdir -p target/oracle && cd target/oracle
           curl -fsSLO https://github.com/Kitware/CMake/releases/download/v4.1.0/${{ matrix.oracle }}
           echo "${{ matrix.sha256 }}  ${{ matrix.oracle }}" > sum
-          if [ "$RUNNER_OS" = macOS ]; then shasum -a 256 -c sum; tar xzf ${{ matrix.oracle }}; else sha256sum -c sum; unzip -q ${{ matrix.oracle }}; fi
+          if [ "$RUNNER_OS" = macOS ]; then shasum -a 256 -c sum; tar xzf ${{ matrix.oracle }}; else sha256sum -c sum; python -m zipfile -e ${{ matrix.oracle }} .; fi
       - uses: ilammy/msvc-dev-cmd@v1
         if: runner.os == 'Windows'
       - name: Use the package
@@ -99,7 +99,7 @@ jobs:
             tar xzf target/package/${{ matrix.name }}.tar.gz -C "target/unpacked here"
             generators=(--generator Ninja --generator "Unix Makefiles" --generator Xcode)
           else
-            unzip -q target/package/${{ matrix.name }}.zip -d "target/unpacked here"
+            python -m zipfile -e target/package/${{ matrix.name }}.zip "target/unpacked here"
             generators=(--generator Ninja --generator "NMake Makefiles" --generator "Visual Studio 17 2022")
           fi
           $py scripts/verify-native-package.py --candidate "target/unpacked here/${{ matrix.name }}/bin" \
