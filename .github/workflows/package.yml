@@ -74,6 +74,8 @@ jobs:
             --x-install-root target/vcpkg
       - name: Package
         run: |
+          # The build cache can bring back an earlier run's output.
+          rm -rf target/package "target/unpacked here" "target/package check"
           python -c "" 2>/dev/null && py=python || py=python3
           extra=()
           if [ "$RUNNER_OS" = Windows ]; then extra=(--dll-prefix target/vcpkg/x64-windows-cmake-rust); fi
